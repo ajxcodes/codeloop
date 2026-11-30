@@ -421,10 +421,10 @@ function formatCritiqueTierOneCommand(
   // critique's own default is exactly the wrong-diff defect this closes.
   const resolveBase =
     `git rev-parse --verify --quiet ${quotedBase}^{commit} >/dev/null || ` +
-    `{ echo "reviewed base ${quotedBase} does not resolve here; no report written" >&2; exit 1; }; `;
+    `{ echo ${shellQuote(`reviewed base ${baseRef} does not resolve here; no report written`)} >&2; exit 1; }; `;
   const enterCwd =
     `cd ${quotedCwd} || ` +
-    `{ echo "review cwd ${quotedCwd} is unavailable; no report written" >&2; exit 1; }; `;
+    `{ echo ${shellQuote(`review cwd ${reviewCwd} is unavailable; no report written`)} >&2; exit 1; }; `;
   if (!reportPath) return `${enterCwd}${resolveBase}${command}`;
 
   // Issue #400 (D2): stage into a sibling temp file and publish only on
@@ -466,7 +466,7 @@ function formatCritiqueTierOneCommand(
     `${command} > "$tmp"; code=$?; ` +
     `if [ "$code" -ne 0 ]; then rm -f "$tmp"; echo "critique failed (exit $code); no report written" >&2; exit $code; fi; ` +
     `if [ ! -s "$tmp" ]; then rm -f "$tmp"; echo "critique exited 0 but wrote no evidence; no report written" >&2; exit 1; fi; ` +
-    `head_sha=$(git rev-parse HEAD) || { rm -f "$tmp"; echo "cannot read HEAD in ${quotedCwd}; no report written" >&2; exit 1; }; ` +
+    `head_sha=$(git rev-parse HEAD) || { rm -f "$tmp"; echo ${shellQuote(`cannot read HEAD in ${reviewCwd}; no report written`)} >&2; exit 1; }; ` +
     `change_set_digest=$({ ${digestCommand}; }) || ` +
     `{ rm -f "$tmp" "$prov"; echo "cannot read the reviewed change set; no report written" >&2; exit 1; }; ` +
     `printf '{"baseRef":"%s","headCommit":"%s","changeSetDigest":"%s"}\\n' ${jsonBase} "$head_sha" "$change_set_digest" > "$prov" || ` +

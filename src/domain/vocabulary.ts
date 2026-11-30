@@ -1729,6 +1729,11 @@ export const HINT_VERDICT_STDIN_INPUT =
  *   critique report carried a blocking/error finding. The source names BOTH
  *   contributors: plain `reviewer-output` would claim that the reviewer asked
  *   for changes the reviewer never asked for.
+ * - `reviewer-output+unverifiable-evidence-escalation` — the reviewer APPROVED,
+ *   but the TWO-TIER INVARIANT escalated the verdict to CHANGES_REQUESTED
+ *   because at least one acceptance criterion cited evidence outside the
+ *   delivered change set. Distinct from the critique escalation so the two
+ *   contributors can never be conflated.
  */
 export const REVIEW_SOURCE_REVIEWER_OUTPUT = 'reviewer-output' as const;
 
@@ -1738,12 +1743,15 @@ export const REVIEW_SOURCE_SKIPPED = 'skipped' as const;
 
 export const REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED = 'reviewer-output+critique-escalation' as const;
 
+export const REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_UNVERIFIABLE = 'reviewer-output+unverifiable-evidence-escalation' as const;
+
 
 export type ReviewSource =
   | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT)
   | (typeof REVIEW_SOURCE_CRITIQUE_REPORT)
   | (typeof REVIEW_SOURCE_SKIPPED)
-  | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED);
+  | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED)
+  | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_UNVERIFIABLE);
 
 
 export const FORGE_GITHUB = 'github' as const;
