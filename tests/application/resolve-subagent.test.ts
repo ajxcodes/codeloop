@@ -46,7 +46,10 @@ const {
   NOTE_SMOKE_FIXTURE_ISSUE_RULE,
   NOTE_GATE_REPORT_TEST_COUNT_TOKEN,
   TOKEN_TEST_METRICS,
-  SmokeProtocol
+  SmokeProtocol,
+  ROLE_IMPLEMENTER,
+  resolveHostToolVocabulary,
+  formatWriteCapabilitySummary
 } = require('../../dist/domain');
 
 import type { ConfigRepository, CritiquePort, CritiqueResolution } from '../../src/ports';
@@ -1442,5 +1445,35 @@ describe('Gate prompt → parser vocabulary contract (issue #311)', () => {
       assert.strictEqual(report.notRun.length, 1);
       assert.strictEqual(report.notRun[0].reason, 'no fixtures');
     }
+  });
+});
+
+describe('ResolveSubagentUseCase - one descriptor, one tool vocabulary (issue #554)', () => {
+  test('SD1 the descriptor\'s write-tool summary and whitelist derive from one config scope', () => {
+    const useCase = new ResolveSubagentUseCase(new ConfigRepositoryDouble() as any);
+
+    const opencode = useCase.execute({
+      role: ROLE_IMPLEMENTER,
+      customConfig: { ...DEFAULT_CONFIG, runner: 'opencode' }
+    });
+
+    assert.strictEqual(opencode.writeCapabilitySummary, 'write, edit, shell');
+    assert.deepStrictEqual(opencode.tools, ['read', 'grep', 'glob', 'write', 'edit', 'shell']);
+
+    // `auto` resolves no host vocabulary, so both fields must name the same
+    // Antigravity fallback — never a mixture.
+    const auto = useCase.execute({
+      role: ROLE_IMPLEMENTER,
+      customConfig: { ...DEFAULT_CONFIG, runner: 'auto' }
+    });
+
+    assert.strictEqual(auto.writeCapabilitySummary, formatWriteCapabilitySummary(null));
+    for (const tool of auto.writeCapabilitySummary.split(', ')) {
+      assert.ok(
+        auto.tools.includes(tool),
+        `the write summary must only name the descriptor's own tools: ${tool} not in ${auto.tools.join(', ')}`
+      );
+    }
+    assert.strictEqual(resolveHostToolVocabulary('auto'), null);
   });
 });

@@ -52,9 +52,11 @@ const PLAN_PHASE_STAGES: ReadonlySet<string> = new Set<string>([
  *
  * `missing` is the meaningful case: the branch was pushed and the checkpoint
  * still reached COMPLETED, so the report must say the run is NOT delivered
- * rather than let a terminal stage imply it was.
+ * rather than let a terminal stage imply it was. `merged` records that the
+ * delivery PR is proven merged, so a completed run must not read as merely
+ * created (issue #554, AC2).
  */
-export type RecordedPullRequestStatus = 'created' | 'existing' | 'missing';
+export type RecordedPullRequestStatus = 'created' | 'existing' | 'merged' | 'missing';
 
 export interface RecordedPullRequest {
   readonly number: number | null;
@@ -962,6 +964,7 @@ export class StateMachine {
             status:
               rawPullRequest.status === 'created' ||
               rawPullRequest.status === 'existing' ||
+              rawPullRequest.status === 'merged' ||
               rawPullRequest.status === 'missing'
                 ? rawPullRequest.status
                 : 'missing'

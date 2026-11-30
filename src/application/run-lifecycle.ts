@@ -105,6 +105,7 @@ import {
   WorktreeError,
   ValidationError,
   InvalidTransitionError,
+  PreFlightHaltError,
   isSamePath
 } from '../domain';
 import {
@@ -503,6 +504,10 @@ export class RunLifecycleUseCase {
     // pure READ and the "just look" path needs its answer before anything with
     // a side effect (network / `gh`) can run.
     const snapshot = await this.stateRepo.load();
+    // Issue #554, AC4: this invocation CREATED the checkpoint. Until the first
+    // lifecycle leg succeeds the file is provisional, so a refusal must roll it
+    // back instead of leaving a phantom at INITIALIZED.
+    const createdNewCheckpoint = snapshot === null && params.dryRun !== true;
     const requestedMode: ExecutionMode = params.mode || MODE_STANDARD;
     const isNewIssue =
       params.issue !== undefined &&
@@ -722,6 +727,9 @@ export class RunLifecycleUseCase {
           return withAdvisory(await this.executeStandardMode(sm, params, commitAfter, workspace, preflightResult));
       }
     } catch (err: unknown) {
+      if (createdNewCheckpoint) {
+        await this.rollbackRefusedNewCheckpoint(err);
+      }
       if (!(err instanceof QuotaExhaustedError)) {
         throw err;
       }
@@ -2284,6 +2292,40 @@ export class RunLifecycleUseCase {
       pausedAtGate: GATE_CIRCUIT_BREAKER,
       message: `${fullMsg} ${NOTE_PAUSED_CIRCUIT_BREAKER_GATE}: state persisted — re-run after the blocking condition clears.`
     };
+  }
+
+  /**
+   * Rolls back a checkpoint this invocation created when a refusal prevents the
+   * first lifecycle leg from running (issue #554, AC4).
+   *
+   * The guards are the contract: only a refusal type, only a checkpoint that
+   * still rehydrates at `INITIALIZED`, only when the repository path is exactly
+   * that issue's task path, and only when `resetTask` exists. A legitimately
+   * parked `INITIALIZED` checkpoint (created by an earlier invocation) is
+   * protected by `createdNewCheckpoint` at the call site; this helper's other
+   * guards catch a file that has since moved past INITIALIZED.
+   */
+  private async rollbackRefusedNewCheckpoint(err: unknown): Promise<void> {
+    if (
+      !(err instanceof ValidationError) &&
+      !(err instanceof PreFlightHaltError) &&
+      !(err instanceof InvalidTransitionError)
+    ) {
+      return;
+    }
+    if (typeof this.stateRepo.resetTask !== 'function') return;
+    if (typeof this.stateRepo.forIssue !== 'function') return;
+    try {
+      const onDisk = await this.stateRepo.load();
+      if (!onDisk || onDisk.currentStage !== STAGE_INITIALIZED) return;
+      const issue = onDisk.issue;
+      if (typeof issue !== 'number' || !Number.isInteger(issue)) return;
+      const taskRepo = this.stateRepo.forIssue(issue);
+      if (taskRepo.getStateFilePath() !== this.stateRepo.getStateFilePath()) return;
+      await this.stateRepo.resetTask(issue);
+    } catch {
+      // Swallow: the refusal remains the operator's message.
+    }
   }
 
   /**
