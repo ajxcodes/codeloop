@@ -14,6 +14,15 @@
  *        saved, no worktree is provisioned (issue #418)
  * ABG7 - each surface's refusal names the cwd IT measured in, and the two
  *        directories differ
+ * ABG8 - `IMPLEMENT -> PLAN -> APPROVAL` completes by comparing the revised
+ *        plan against the pre-state snapshot recorded at the first approval,
+ *        without re-measuring the implemented tree (issue #541)
+ * ABG9 - a revised baseline claim on re-approval is refused, and the recorded
+ *        snapshot is kept (issue #541)
+ * ABG10 - a LEGACY checkpoint (approved digest, no pre-state snapshot) enters
+ *        IMPLEMENT without a false migration refusal, and its re-approval hits
+ *        the migration refusal instead of re-measuring the post-state tree
+ *        (issue #555 review remediation)
  *
  * The plan mirrors the #382 `DA-METRICS-1` shape: `{ additions: 3 }` declared,
  * `{ additions: 4 }` measured.
@@ -33,6 +42,7 @@ const {
   STAGE_DISCOVERY,
   STAGE_PLAN,
   STAGE_APPROVAL,
+  STAGE_IMPLEMENT,
   MODE_STANDARD,
   ValidationError
 } = require('../../dist/domain');
@@ -117,6 +127,50 @@ function failingPlan(): string {
     '- **Output:** `measured`',
     ''
   ].join('\n');
+}
+
+/**
+ * A pre-state baseline probe whose measurement CHANGES after implementation
+ * (issue #541): the first call prints the pre-state 14, every later call prints
+ * the post-state 1. A re-approval that re-measured would therefore refuse a
+ * plan whose approved text never changed.
+ */
+function countPlan(declared: string): string {
+  return [
+    '# [Implementation] - pre-state probe',
+    '',
+    '## Implementation Steps',
+    '- [ ] **Step 1:** hold',
+    '',
+    '### Baseline Evidence',
+    '',
+    '#### count-claim',
+    '',
+    `- **Declared:** \`${declared}\``,
+    '- **Command:** `grep -c . count.txt`',
+    `- **Output:** \`${declared}\``,
+    ''
+  ].join('\n');
+}
+
+function makeSequencedExecutor(outputs: readonly string[]): any {
+  const calls: any[] = [];
+  return {
+    calls,
+    execute: async (command: string, options: any) => {
+      calls.push({ command, options });
+      const stdout = outputs[Math.min(calls.length - 1, outputs.length - 1)];
+      return {
+        command,
+        exitCode: 0,
+        stdout,
+        stderr: '',
+        combinedOutput: stdout,
+        durationMs: 1,
+        timedOut: false
+      };
+    }
+  };
 }
 
 class StateRepositoryDouble {
@@ -695,5 +749,184 @@ describe('Approval baseline guard (issue #388)', () => {
       }
     );
     assert.strictEqual(implementExecutor.calls.length, 1, 'the failing claim is measured once');
+  });
+
+  // -------------------------------------------------------------------------
+  // Issue #541: APPROVAL measures the PRE-state. A plan revised through
+  // IMPLEMENT -> PLAN -> APPROVAL must be compared against what the first
+  // approval recorded, never re-measured against the implemented tree.
+  // -------------------------------------------------------------------------
+
+  test('ABG8: IMPLEMENT -> PLAN -> APPROVAL completes with the recorded pre-state snapshot (#541)', async () => {
+    fs.writeFileSync(planPath, countPlan('14'), 'utf8');
+    fs.writeFileSync(
+      path.join(root, 'count.txt'),
+      Array.from({ length: 14 }, (_value, index) => `line ${index}`).join('\n') + '\n',
+      'utf8'
+    );
+
+    const sm = StateMachine.createInitial({ issue: ISSUE, mode: MODE_STANDARD });
+    sm.setPlanDir(planDir);
+    sm.transition(STAGE_DISCOVERY);
+    sm.transition(STAGE_PLAN);
+
+    const stateRepo = new StateRepositoryDouble(sm.toSnapshot());
+    const executor = makeSequencedExecutor(['14\n', '1\n', '1\n']);
+    const useCase = new TransitionStageUseCase(
+      stateRepo as any,
+      undefined,
+      undefined,
+      makePlanGenerator(planDir, planPath),
+      undefined,
+      executor
+    );
+
+    const approved = await useCase.execute({ targetStage: STAGE_APPROVAL, workspaceDir: root });
+    assert.strictEqual(approved.currentStage, STAGE_APPROVAL);
+    assert.strictEqual(executor.calls.length, 1, 'the first approval measures once');
+    assert.strictEqual(stateRepo.snapshot.planBaselineSnapshot.claims[0].measured, '14');
+
+    // Implementation shrinks the file the claim measures.
+    fs.writeFileSync(path.join(root, 'count.txt'), 'line 0\n', 'utf8');
+    const implemented = StateMachine.fromSnapshot(stateRepo.snapshot);
+    implemented.transition(STAGE_IMPLEMENT);
+    implemented.transition(STAGE_PLAN);
+    stateRepo.save(implemented.toSnapshot());
+
+    const reapproved = await useCase.execute({ targetStage: STAGE_APPROVAL, workspaceDir: root });
+
+    assert.strictEqual(reapproved.currentStage, STAGE_APPROVAL);
+    assert.strictEqual(executor.calls.length, 1, 'the re-approval re-measures nothing');
+    assert.strictEqual(stateRepo.snapshot.planBaselineSnapshot.claims.length, 1);
+    assert.strictEqual(stateRepo.snapshot.planBaselineSnapshot.claims[0].measured, '14');
+  });
+
+  test('ABG9: a revised baseline claim on re-approval is refused and the snapshot is kept (#541)', async () => {
+    fs.writeFileSync(planPath, countPlan('14'), 'utf8');
+    fs.writeFileSync(
+      path.join(root, 'count.txt'),
+      Array.from({ length: 14 }, (_value, index) => `line ${index}`).join('\n') + '\n',
+      'utf8'
+    );
+
+    const sm = StateMachine.createInitial({ issue: ISSUE, mode: MODE_STANDARD });
+    sm.setPlanDir(planDir);
+    sm.transition(STAGE_DISCOVERY);
+    sm.transition(STAGE_PLAN);
+
+    const stateRepo = new StateRepositoryDouble(sm.toSnapshot());
+    const executor = makeSequencedExecutor(['14\n', '99\n']);
+    const useCase = new TransitionStageUseCase(
+      stateRepo as any,
+      undefined,
+      undefined,
+      makePlanGenerator(planDir, planPath),
+      undefined,
+      executor
+    );
+
+    await useCase.execute({ targetStage: STAGE_APPROVAL, workspaceDir: root });
+    const approvedSnapshot = stateRepo.snapshot.planBaselineSnapshot;
+    assert.strictEqual(approvedSnapshot.claims[0].declared, '14');
+
+    const implemented = StateMachine.fromSnapshot(stateRepo.snapshot);
+    implemented.transition(STAGE_IMPLEMENT);
+    implemented.transition(STAGE_PLAN);
+    stateRepo.save(implemented.toSnapshot());
+
+    // The revised plan restates the pre-state claim with a post-state value.
+    fs.writeFileSync(planPath, countPlan('99'), 'utf8');
+
+    await assert.rejects(
+      () => useCase.execute({ targetStage: STAGE_APPROVAL, workspaceDir: root }),
+      (err: any) => {
+        assert.ok(err instanceof ValidationError, `expected ValidationError, got ${err}`);
+        assert.strictEqual(err.field, 'planBaseline');
+        assert.ok(err.message.includes('count-claim'), err.message);
+        return true;
+      }
+    );
+
+    assert.strictEqual(stateRepo.snapshot.currentStage, STAGE_PLAN, 'a refusal stays at PLAN');
+    assert.strictEqual(stateRepo.snapshot.planBaselineSnapshot.claims[0].declared, '14');
+    assert.strictEqual(executor.calls.length, 1, 'the refusal executes nothing');
+  });
+
+  // -------------------------------------------------------------------------
+  // Issue #555 review remediation: the "already implemented" predicate must be
+  // read BEFORE `sm.transition`, or `APPROVAL -> IMPLEMENT` looks implemented
+  // (false migration refusal) and `IMPLEMENT -> ... -> APPROVAL` looks
+  // unimplemented (unreachable migration refusal, post-state re-measurement).
+  // -------------------------------------------------------------------------
+
+  test('ABG10: a legacy digest-only checkpoint enters IMPLEMENT and refuses re-approval as a migration (#555)', async () => {
+    fs.writeFileSync(planPath, countPlan('14'), 'utf8');
+    fs.writeFileSync(
+      path.join(root, 'count.txt'),
+      Array.from({ length: 14 }, (_value, index) => `line ${index}`).join('\n') + '\n',
+      'utf8'
+    );
+
+    const legacy = StateMachine.createInitial({ issue: ISSUE, mode: MODE_STANDARD });
+    legacy.setPlanDir(planDir);
+    legacy.transition(STAGE_DISCOVERY);
+    legacy.transition(STAGE_PLAN);
+    legacy.transition(STAGE_APPROVAL);
+    // An older build recorded the digest WITHOUT the pre-state evidence.
+    legacy.recordApprovedPlan(planPath, `sha256:${fs.readFileSync(planPath, 'utf8')}`);
+    assert.strictEqual(legacy.planBaselineSnapshot, null, 'the fixture must carry no snapshot');
+
+    const stateRepo = new StateRepositoryDouble(legacy.toSnapshot());
+    const executor = makeSequencedExecutor(['14\n', '1\n']);
+    const useCase = new TransitionStageUseCase(
+      stateRepo as any,
+      undefined,
+      undefined,
+      makePlanGenerator(planDir, planPath),
+      undefined,
+      executor
+    );
+
+    // `codeloop implement` allows this identical checkpoint; `transition
+    // IMPLEMENT` must not disagree.
+    const implemented = await useCase.execute({
+      targetStage: STAGE_IMPLEMENT,
+      workspaceDir: root,
+      noWorktree: true
+    });
+    assert.strictEqual(implemented.currentStage, STAGE_IMPLEMENT);
+    assert.strictEqual(stateRepo.snapshot.currentStage, STAGE_IMPLEMENT);
+    assert.strictEqual(
+      stateRepo.snapshot.planBaselineSnapshot ?? null,
+      null,
+      'entering IMPLEMENT records no snapshot for a legacy checkpoint'
+    );
+    assert.strictEqual(executor.calls.length, 1, 'the legacy entry measures live once');
+
+    const inPlan = StateMachine.fromSnapshot(stateRepo.snapshot);
+    inPlan.transition(STAGE_PLAN);
+    stateRepo.save(inPlan.toSnapshot());
+
+    await assert.rejects(
+      () => useCase.execute({ targetStage: STAGE_APPROVAL, workspaceDir: root }),
+      (err: any) => {
+        assert.ok(err instanceof ValidationError, `expected ValidationError, got ${err}`);
+        assert.strictEqual(err.field, 'planBaseline');
+        assert.ok(err.message.includes('count-claim'), err.message);
+        assert.ok(
+          err.message.includes('cannot be reconstructed after implementation'),
+          err.message
+        );
+        return true;
+      }
+    );
+
+    assert.strictEqual(stateRepo.snapshot.currentStage, STAGE_PLAN, 'a refusal stays at PLAN');
+    assert.strictEqual(stateRepo.snapshot.planBaselineSnapshot ?? null, null);
+    assert.strictEqual(
+      executor.calls.length,
+      1,
+      'the migration refusal re-measures nothing against the post-state tree'
+    );
   });
 });

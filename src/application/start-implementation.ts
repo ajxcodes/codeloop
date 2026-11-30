@@ -40,7 +40,8 @@ import {
   ValidationError,
   WorktreeCreationError,
   SmokeProtocol,
-  isPlanContentSubstantive
+  isPlanContentSubstantive,
+  PlanBaselineSnapshot
 } from '../domain';
 import {
   StateRepository,
@@ -185,6 +186,12 @@ export class StartImplementationUseCase {
     // had already been approved.
     const enteredFromApproval =
       sm.currentStage === STAGE_APPROVAL && Boolean(sm.approvedPlanDigest);
+    // Issue #541: capture "already implemented" BEFORE the in-memory transition
+    // below pushes its own `IMPLEMENT` history row — otherwise a legacy APPROVAL
+    // checkpoint would look implemented and be refused as if its pre-state
+    // evidence had been lost.
+    const implementedBefore = sm.implementedSinceApproval;
+    const baselineSink: { measured: PlanBaselineSnapshot | null } = { measured: null };
     // Issue #376 (AC15): the stage the operator ANSWERED with this call. A
     // re-entry at IMPLEMENT resumed a run that already recorded its approval,
     // so it must not rewrite that row with `-`.
@@ -239,7 +246,7 @@ export class StartImplementationUseCase {
       // branch + checkpoint, only when it created them). The guards stay here
       // because the baseline MUST be measured in the task worktree (#418).
       this.assertSmokeProtocolContract(sm, params, workspace);
-      await this.assertPlanBaselineContract(sm, params, workspace);
+      await this.assertPlanBaselineContract(sm, params, workspace, implementedBefore, baselineSink);
       // Issue #432: the two new APPROVAL contracts, enforced here too so the
       // two approval entry points cannot drift.
       this.assertPlanTestRegisterContract(sm, params, workspace);
@@ -400,7 +407,11 @@ export class StartImplementationUseCase {
     ) {
       const digest = resolvePlanDigest(this.planGenerator, resolved.planPath);
       if (digest) {
-        sm.recordApprovedPlan(resolved.planPath, digest);
+        // Issue #541: the digest and the pre-state evidence measured in this
+        // step are recorded together, so neither can be bound without the other.
+        sm.recordApprovedPlan(resolved.planPath, digest, baselineSink.measured);
+      } else if (baselineSink.measured) {
+        sm.recordPlanBaselineSnapshot(baselineSink.measured);
       }
     }
 
@@ -633,7 +644,9 @@ export class StartImplementationUseCase {
   private async assertPlanBaselineContract(
     sm: StateMachine,
     params: StartImplementationParams,
-    workspace: string
+    workspace: string,
+    implementedBefore: boolean,
+    sink?: { measured: PlanBaselineSnapshot | null }
   ): Promise<void> {
     const resolved = this.resolvePlanForContract(sm, params, workspace);
     if (!resolved) return;
@@ -642,7 +655,16 @@ export class StartImplementationUseCase {
       planPath: resolved.planPath,
       workspaceDir: workspace,
       commandExecutor: this.commandExecutor,
-      dryRun: params.dryRun
+      dryRun: params.dryRun,
+      // Issue #541: the SAME contract and the SAME recorded snapshot as
+      // `transition APPROVAL`, so the two entry points cannot disagree on a
+      // re-approval. `implementedBefore` was captured before the in-memory
+      // `IMPLEMENT` row was pushed.
+      snapshot: sm.planBaselineSnapshot,
+      priorApprovalWithoutSnapshot: sm.approvedPlanDigest !== null && implementedBefore,
+      onMeasured: (snapshot) => {
+        if (sink) sink.measured = snapshot;
+      }
     });
   }
 

@@ -814,6 +814,68 @@ function scanCodeloopInvocation(text: string): number | null {
 }
 
 /**
+ * A launcher word as it appears INSIDE a quote (issue #519, absorbing #510).
+ * Mirrors `CLI_LAUNCHER_TOKEN` plus the bare binary names, without the
+ * `node <script>` / `bash <script>` wrapper spellings: those are prose shapes
+ * the whole-statement quoted fixtures rely on.
+ */
+const QUOTED_LAUNCHER_WORD = new RegExp(
+  String.raw`^(?:(?:[^\s'"();&|]*\/)?bin\/(?:codeloop|agyloop)(?:\.js)?|(?:codeloop|agyloop))$`
+);
+
+/** An `env`/`npx` prefix and its own words (`env -u AGY_SUBAGENT`). */
+const QUOTED_COMMAND_PREFIX = /^(?:env|npx)(?:\s+(?:-\S+|[\w=]+))*(?=\s)/;
+/** A leading `NAME=value` word of a command line. */
+const QUOTED_COMMAND_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S*)/;
+
+/**
+ * The offset of a quoted launcher occupying COMMAND position (issue #519).
+ *
+ * `"$ROOT/bin/codeloop" next --json` runs the CLI exactly like the unquoted
+ * spelling, so it must be held to the sandbox contract. Before this scan the
+ * launcher regex could not anchor after a `"`, so the quoted form certified
+ * clean from the worktree root — the #510 false certification.
+ *
+ * A quote that closes at end-of-statement is still PROSE (`"node bin/codeloop.js
+ * transition …"` as a whole), and a first word that is not a launcher spelling
+ * (an `echo` argument, a `node -e` seed) is never a command word.
+ */
+function quotedCommandLauncherOffset(statement: string): number | null {
+  let index = 0;
+
+  for (;;) {
+    while (index < statement.length && /[\s(]/.test(statement[index])) index++;
+    if (index >= statement.length) return null;
+
+    const rest = statement.slice(index);
+    const assignment = QUOTED_COMMAND_ASSIGNMENT.exec(rest);
+    if (assignment) {
+      index += assignment[0].length;
+      continue;
+    }
+    const prefix = QUOTED_COMMAND_PREFIX.exec(rest);
+    if (prefix) {
+      index += prefix[0].length;
+      continue;
+    }
+    break;
+  }
+
+  const quote = statement[index];
+  if (quote !== '"' && quote !== "'") return null;
+  const close = statement.indexOf(quote, index + 1);
+  if (close === -1) return null;
+
+  const word = statement.slice(index + 1, close);
+  if (!QUOTED_LAUNCHER_WORD.test(word)) return null;
+  // Arguments must follow the closing quote; a quote at end-of-statement is a
+  // quoted phrase the shell never runs as a command.
+  if (!/^\s+\S/.test(statement.slice(close + 1))) return null;
+
+  return index;
+}
+
+/**
  * The offset of the chain start of the FIRST real codeloop invocation on a
  * line, or `null` when the line does not invoke the CLI.
  *
@@ -825,6 +887,12 @@ function scanCodeloopInvocation(text: string): number | null {
  */
 function codeloopInvocationOffset(line: string): number | null {
   if (isCommentLineImpl(line)) return null;
+
+  // Issue #519: a QUOTED launcher in command position is a command word, not
+  // prose. Asked first so the sandbox rules judge it at the quote, before the
+  // unquoted scanner (which cannot anchor past a `"`) has a say.
+  const quotedCommand = quotedCommandLauncherOffset(line);
+  if (quotedCommand !== null) return quotedCommand;
 
   const direct = scanCodeloopInvocation(line);
   if (direct !== null) return direct;
@@ -1047,6 +1115,43 @@ function assignmentsByLine(
         const value = normalisePathText(match[2].trim());
         if (!PATH_SHAPED_VALUE.test(value)) continue;
         visible.set(match[1], value);
+      }
+    }
+    byLine.set(offset, new Map(visible));
+  });
+
+  return byLine;
+}
+
+/**
+ * The `VAR=<path>` assignments visible at each body line, each value expanded
+ * against the assignments already visible BEFORE it (issue #537, Finding 1).
+ *
+ * `assignmentsByLine` records only a value that is path-shaped AS WRITTEN, so
+ * `WS="$SBX/ws"` was dropped: `$SBX` is not one of the anchors the raw test
+ * accepts. The parent lint then could not see that `mkdir -p "$SBX"` fails to
+ * create `$SBX/ws`, and a genuinely missing parent certified clean.
+ *
+ * This resolver is a separate map on purpose: `sandbox-path` keeps consuming
+ * `assignmentsByLine`, so its frozen verdicts cannot shift. A value is recorded
+ * only when it is path-shaped AFTER resolution, which keeps the
+ * `hasUnresolvedVariable` guard in the creator/write paths meaningful.
+ */
+function resolvedAssignmentsByLine(
+  bodyLines: readonly string[],
+  base: ReadonlyMap<string, string> = new Map<string, string>()
+): ReadonlyMap<number, ReadonlyMap<string, string>> {
+  const byLine = new Map<number, ReadonlyMap<string, string>>();
+  const visible = new Map<string, string>(base);
+
+  bodyLines.forEach((line, offset) => {
+    if (!isCommentLineImpl(line)) {
+      for (const statement of splitStatements(line)) {
+        const match = ASSIGNMENT_PATTERN.exec(statement);
+        if (!match) continue;
+        const resolved = resolveVariables(normalisePathText(match[2].trim()), visible);
+        if (!PATH_SHAPED_VALUE.test(resolved)) continue;
+        visible.set(match[1], resolved);
       }
     }
     byLine.set(offset, new Map(visible));
@@ -1670,6 +1775,12 @@ interface CreatedDirectory {
   readonly path: string;
   /** `mkdir -p` guarantees every ancestor; plain `mkdir` guarantees only itself. */
   readonly recursive: boolean;
+  /**
+   * True for a creator that only creates its LAST component (issue #519's
+   * `cp -a`): crediting it is honest only when its own parent already exists,
+   * because `cp` cannot create a missing ancestor.
+   */
+  readonly requiresParent?: boolean;
 }
 
 /** The set of body-line offsets that are heredoc DATA (never executed). */
@@ -2087,7 +2198,49 @@ function writeTargets(statement: string, offset: number, statementIndex: number)
   ];
 }
 
-/** Every directory a statement creates: all `mkdir` args, `mktemp -d`, `git clone`. */
+/**
+ * The destination directory a recursive/archive `cp` creates (issue #519,
+ * absorbing #470).
+ *
+ * `cp -a "$ROOT/base" "$ROOT/worktree-git-file"` creates the last component of
+ * its destination, so the write beneath it has a creator. The rule is
+ * deliberately narrow: a recursive/archive flag is required, a `-t` /
+ * `--target-directory` form is never guessed (the positional target would be a
+ * source), and a target ending in `/`, `.`, `..` or `-` is refused because `cp`
+ * writes INTO it rather than creating it.
+ */
+const CP_RECURSIVE_FLAG = /^(?:-[a-zA-Z]*[aRr][a-zA-Z]*|--archive|--recursive)$/;
+const CP_TARGET_DIRECTORY_FLAG = /^(?:-t|--target-directory)(?:=|$)|^-[a-zA-Z]*t[a-zA-Z]*$/;
+
+function cpCreatedDirectory(statement: string): string | null {
+  const tokens = splitShellTokens(statement);
+  const start = tokens.findIndex((token) => token === 'cp' || token.endsWith('/cp'));
+  if (start === -1) return null;
+
+  let recursive = false;
+  const positional: string[] = [];
+  for (let index = start + 1; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token === '--') {
+      positional.push(...tokens.slice(index + 1));
+      break;
+    }
+    if (CP_TARGET_DIRECTORY_FLAG.test(token)) return null;
+    if (token.startsWith('-') && token !== '-') {
+      if (CP_RECURSIVE_FLAG.test(token)) recursive = true;
+      continue;
+    }
+    positional.push(token);
+  }
+
+  if (!recursive || positional.length < 2) return null;
+  const target = normalisePathText(positional[positional.length - 1]);
+  if (target.length === 0) return null;
+  if (target.endsWith('/') || target === '.' || target === '..' || target === '-') return null;
+  return target;
+}
+
+/** Every directory a statement creates: all `mkdir` args, `mktemp -d`, `git clone`, `cp`. */
 function createdDirectories(statement: string, offset: number, statementIndex: number): CreatedDirectory[] {
   const created: CreatedDirectory[] = [];
   const tokens = splitShellTokens(statement);
@@ -2116,6 +2269,9 @@ function createdDirectories(statement: string, offset: number, statementIndex: n
 
   const clone = gitCloneCandidate(statement, offset, statementIndex);
   if (clone !== null) created.push({ path: clone.createdPath, recursive: false });
+
+  const copy = cpCreatedDirectory(statement);
+  if (copy !== null) created.push({ path: copy, recursive: false, requiresParent: true });
 
   return created;
 }
@@ -2186,6 +2342,15 @@ function addCreatedDirectory(
 
   const segments = resolved.split('/');
   if (!directory.recursive) {
+    // A creator that only makes its last component cannot invent a missing
+    // ancestor (issue #519's `cp -a`): credit it only when the parent the
+    // command needs is already there.
+    if (directory.requiresParent) {
+      const parent = parentDirectory(resolved);
+      if (parent !== null && !covered.has(parent) && !isAlwaysPresentParent(parent)) {
+        return;
+      }
+    }
     covered.add(resolved);
     return;
   }
@@ -2197,6 +2362,266 @@ function addCreatedDirectory(
     prefix = prefix === null ? segment : `${prefix}/${segment}`;
     if (prefix.length > 0) covered.add(prefix);
   }
+}
+
+/** One line of a shell function body, carrying its real check-body offset. */
+interface ShellFunctionLine {
+  readonly text: string;
+  /** 0-based offset of the line inside the check body. */
+  readonly offset: number;
+}
+
+/** A top-level `name() { … }` / `function name { … }` definition (issue #519). */
+interface ShellFunctionDefinition {
+  readonly name: string;
+  readonly lines: readonly ShellFunctionLine[];
+}
+
+/** `function name {` without a `()` pair; `name() {` reuses `FUNCTION_OPEN`. */
+const FUNCTION_KEYWORD_HEADER = /^\s*function\s+([A-Za-z_][\w-]*)\s*(?:\(\))?\s*\{/;
+/** A statement that is exactly a helper call (`seed`), never `seed && x`. */
+const BARE_HELPER_CALL = /^([A-Za-z_][\w-]*)$/;
+
+/**
+ * The lines of a function body, header brace through closing brace.
+ *
+ * The header's text AFTER its `{` and the closing line's text BEFORE its `}` are
+ * kept, so a one-line definition (`seed() { mkdir -p x; }`) is replayed too.
+ */
+function functionBodyLines(
+  bodyLines: readonly string[],
+  headerOffset: number,
+  bodyColumn: number,
+  closeOffset: number,
+  closeColumn: number
+): readonly ShellFunctionLine[] {
+  if (headerOffset === closeOffset) {
+    return [
+      { text: bodyLines[headerOffset].slice(bodyColumn, closeColumn), offset: headerOffset }
+    ];
+  }
+  const lines: ShellFunctionLine[] = [
+    { text: bodyLines[headerOffset].slice(bodyColumn), offset: headerOffset }
+  ];
+  for (let offset = headerOffset + 1; offset < closeOffset; offset++) {
+    lines.push({ text: bodyLines[offset], offset });
+  }
+  lines.push({ text: bodyLines[closeOffset].slice(0, closeColumn), offset: closeOffset });
+  return lines;
+}
+
+/**
+ * Indexes the top-level shell functions of one check body (issue #519).
+ *
+ * A quote/comment/heredoc-aware brace scan finds each definition's own closing
+ * brace, so a `{ … }` redirect group or a JSON payload inside the body cannot
+ * end the function early. `offsets` is every line the definitions occupy, so the
+ * top-level walk never judges a definition body as if it ran in place — a
+ * definition that is never called contributes nothing.
+ */
+function shellFunctionDefinitions(bodyLines: readonly string[]): {
+  readonly definitions: ReadonlyMap<string, ShellFunctionDefinition>;
+  readonly offsets: ReadonlySet<number>;
+} {
+  const definitions = new Map<string, ShellFunctionDefinition>();
+  const offsets = new Set<number>();
+  const heredocData = heredocDataLines(bodyLines);
+  let open: { name: string; headerOffset: number; bodyColumn: number; depth: number } | null = null;
+  let quote: string | null = null;
+
+  for (let offset = 0; offset < bodyLines.length; offset++) {
+    if (heredocData.has(offset)) continue;
+    const line = bodyLines[offset];
+    let column = 0;
+
+    if (open === null) {
+      if (isCommentLineImpl(line)) continue;
+      const match = FUNCTION_OPEN.exec(line) ?? FUNCTION_KEYWORD_HEADER.exec(line);
+      if (!match) continue;
+      const brace = match.index + match[0].lastIndexOf('{');
+      open = { name: match[1], headerOffset: offset, bodyColumn: brace + 1, depth: 1 };
+      offsets.add(offset);
+      column = brace + 1;
+    } else {
+      offsets.add(offset);
+    }
+
+    let closeColumn: number | null = null;
+    for (; column < line.length; column++) {
+      const char = line[column];
+      if (char === '\\' && quote !== "'") {
+        column++;
+        continue;
+      }
+      if (quote !== null) {
+        if (char === quote) quote = null;
+        continue;
+      }
+      if (char === "'" || char === '"' || char === '`') {
+        quote = char;
+        continue;
+      }
+      if (char === '#' && (column === 0 || /\s/.test(line[column - 1]))) break;
+      if (char === '{') {
+        open.depth++;
+        continue;
+      }
+      if (char !== '}') continue;
+      open.depth--;
+      if (open.depth > 0) continue;
+      closeColumn = column;
+      break;
+    }
+
+    if (open !== null && closeColumn !== null) {
+      definitions.set(open.name, {
+        name: open.name,
+        lines: functionBodyLines(
+          bodyLines,
+          open.headerOffset,
+          open.bodyColumn,
+          offset,
+          closeColumn
+        )
+      });
+      open = null;
+    }
+  }
+
+  return { definitions, offsets };
+}
+
+/** The state the parent lint carries ACROSS checks: one script, executed once. */
+interface ParentLintShared {
+  readonly covered: Set<string>;
+  readonly cliRoots: Set<string>;
+  cliInUnknownCwd: boolean;
+}
+
+/** The assignment/cwd state the parent lint carries through one body walk. */
+interface ParentLintCursor {
+  visible: ReadonlyMap<string, string>;
+  cwd: string | null;
+}
+
+/** Everything one check's parent-lint walk needs (issue #519). */
+interface ParentLintContext {
+  readonly check: SmokeCheck;
+  readonly shared: ParentLintShared;
+  readonly definitions: ReadonlyMap<string, ShellFunctionDefinition>;
+  readonly heredocData: ReadonlySet<number>;
+  readonly quotedContinuation: ReadonlySet<number>;
+  readonly reportedOffsets: Set<number>;
+  readonly activeHelpers: Set<string>;
+  readonly findings: SmokeFinding[];
+}
+
+/**
+ * Applies one statement to the parent-lint state, in execution order.
+ *
+ * `covered` is the LIVE set, so a `mkdir` run by a helper replayed earlier
+ * covers a write in the caller, and a write that runs before its creator is
+ * still judged before it (issue #519's ordering guarantee).
+ */
+function applyParentLintStatement(
+  statement: string,
+  offset: number,
+  line: string,
+  context: ParentLintContext,
+  cursor: ParentLintCursor
+): void {
+  const { shared } = context;
+
+  const assignment = ASSIGNMENT_PATTERN.exec(statement);
+  if (assignment) {
+    const visible = new Map(cursor.visible);
+    const resolved = resolveVariables(normalisePathText(assignment[2].trim()), visible);
+    if (PATH_SHAPED_VALUE.test(resolved)) {
+      visible.set(assignment[1], resolved);
+      cursor.visible = visible;
+    }
+  }
+
+  const statementInvokesCli = invokesCodeloopCli(statement);
+
+  for (const directory of createdDirectories(statement, offset, 0)) {
+    addCreatedDirectory(shared.covered, directory, cursor.cwd, cursor.visible);
+  }
+
+  for (const target of writeTargets(statement, offset, 0)) {
+    const resolved = resolveComparable(
+      cursor.cwd,
+      resolveVariables(target.path, cursor.visible)
+    );
+    if (resolved === null || hasUnresolvedVariable(resolved)) continue;
+    const parent = parentDirectory(resolved);
+    // No directory component: the write lands in the current directory.
+    if (parent === null) continue;
+    if (isAlwaysPresentParent(parent)) continue;
+    if (shared.covered.has(parent)) continue;
+    if (isToolScaffolded(parent, shared.cliRoots, shared.cliInUnknownCwd)) continue;
+    if (context.reportedOffsets.has(offset)) continue;
+
+    context.reportedOffsets.add(offset);
+    context.findings.push({
+      rule: SMOKE_RULE_MISSING_PARENT_DIRECTORY,
+      checkIndex: context.check.index,
+      label: context.check.label,
+      line: context.check.planLine + 1 + offset,
+      excerpt: `${truncateImpl(line)} — required parent: ${parent}`
+    });
+  }
+
+  if (statementInvokesCli) {
+    // The CLI creates `.agyloop/`, the plan scaffold and the task worktree in
+    // ITS OWN sandbox — never in a sibling sandbox a later check uses.
+    if (cursor.cwd === null) shared.cliInUnknownCwd = true;
+    else shared.cliRoots.add(normaliseLexicalPath(cursor.cwd));
+  }
+
+  // A `cd` applies only to the statements that FOLLOW it.
+  const cd = cdTarget(statement, cursor.visible);
+  if (cd !== undefined) {
+    cursor.cwd = cd === null ? null : resolvePathAgainstCwd(cursor.cwd, cd);
+  }
+
+  // A bare call replays the helper's events HERE, with this live state. A
+  // recursive edge is not re-expanded, so the replay is bounded.
+  const call = BARE_HELPER_CALL.exec(statement.trim());
+  if (call === null) return;
+  const definition = context.definitions.get(call[1]);
+  if (!definition || context.activeHelpers.has(call[1])) return;
+  context.activeHelpers.add(call[1]);
+  walkParentLintBody(definition.lines, context, cursor);
+  context.activeHelpers.delete(call[1]);
+}
+
+/**
+ * Walks one body — the check itself, or a helper body replayed at its call
+ * site — carrying the assignment and cwd state through a single event stream
+ * (issue #519). Line comments, heredoc data and multi-line-quote data are
+ * skipped exactly like the other static rules.
+ */
+function walkParentLintBody(
+  lines: readonly ShellFunctionLine[],
+  context: ParentLintContext,
+  cursor: ParentLintCursor
+): void {
+  const inherited = new Map(cursor.visible);
+  const assignments = resolvedAssignmentsByLine(
+    lines.map((entry) => entry.text),
+    inherited
+  );
+
+  lines.forEach(({ text: line, offset }, index) => {
+    if (context.heredocData.has(offset) || context.quotedContinuation.has(offset)) return;
+    if (isCommentLineImpl(line)) return;
+
+    cursor.visible = new Map([...inherited, ...(assignments.get(index) ?? new Map())]);
+    for (const statement of splitStatements(line)) {
+      applyParentLintStatement(statement, offset, line, context, cursor);
+    }
+  });
 }
 
 /**
@@ -2211,61 +2636,31 @@ function collectMissingParentFindings(
   checks: readonly SmokeCheck[],
   findings: SmokeFinding[]
 ): void {
-  const covered = new Set<string>();
-  const cliRoots = new Set<string>();
-  let cliInUnknownCwd = false;
+  const shared: ParentLintShared = {
+    covered: new Set<string>(),
+    cliRoots: new Set<string>(),
+    cliInUnknownCwd: false
+  };
 
   for (const check of checks) {
     const bodyLines = check.body.split('\n');
-    const heredocData = heredocDataLines(bodyLines);
-    const quotedContinuation = quotedContinuationLines(bodyLines);
-    const assignments = assignmentsByLine(bodyLines);
-    const cwds = cwdByStatement(bodyLines, assignments);
-    // One finding per offending write LINE, even when a line carries two writes.
-    const reportedOffsets = new Set<number>();
-
-    bodyLines.forEach((line, offset) => {
-      if (isCommentLineImpl(line) || heredocData.has(offset) || quotedContinuation.has(offset)) return;
-      const lineAssignments = assignments.get(offset) ?? new Map<string, string>();
-
-      splitStatements(line).forEach((statement, statementIndex) => {
-        const key = statementKey(offset, statementIndex);
-        const cwd = cwds.get(key) ?? null;
-        const statementInvokesCli = invokesCodeloopCli(statement);
-
-        for (const directory of createdDirectories(statement, offset, statementIndex)) {
-          addCreatedDirectory(covered, directory, cwd, lineAssignments);
-        }
-
-        for (const target of writeTargets(statement, offset, statementIndex)) {
-          const resolved = resolveComparable(cwd, resolveVariables(target.path, lineAssignments));
-          if (resolved === null || hasUnresolvedVariable(resolved)) continue;
-          const parent = parentDirectory(resolved);
-          // No directory component: the write lands in the current directory.
-          if (parent === null) continue;
-          if (isAlwaysPresentParent(parent)) continue;
-          if (covered.has(parent)) continue;
-          if (isToolScaffolded(parent, cliRoots, cliInUnknownCwd)) continue;
-          if (reportedOffsets.has(offset)) continue;
-
-          reportedOffsets.add(offset);
-          findings.push({
-            rule: SMOKE_RULE_MISSING_PARENT_DIRECTORY,
-            checkIndex: check.index,
-            label: check.label,
-            line: check.planLine + 1 + offset,
-            excerpt: `${truncateImpl(line)} — required parent: ${parent}`
-          });
-        }
-
-        if (statementInvokesCli) {
-          // The CLI creates `.agyloop/`, the plan scaffold and the task worktree
-          // in ITS OWN sandbox — never in a sibling sandbox a later check uses.
-          if (cwd === null) cliInUnknownCwd = true;
-          else cliRoots.add(normaliseLexicalPath(cwd));
-        }
-      });
-    });
+    const { definitions, offsets } = shellFunctionDefinitions(bodyLines);
+    const context: ParentLintContext = {
+      check,
+      shared,
+      definitions,
+      heredocData: heredocDataLines(bodyLines),
+      quotedContinuation: quotedContinuationLines(bodyLines),
+      // One finding per offending write LINE, even when a line carries two.
+      reportedOffsets: new Set<number>(),
+      activeHelpers: new Set<string>(),
+      findings
+    };
+    const cursor: ParentLintCursor = { visible: new Map<string, string>(), cwd: null };
+    const topLevel = bodyLines
+      .map((text, offset) => ({ text, offset }))
+      .filter((entry) => !offsets.has(entry.offset));
+    walkParentLintBody(topLevel, context, cursor);
   }
 }
 

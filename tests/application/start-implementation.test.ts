@@ -1515,6 +1515,105 @@ describe('StartImplementationUseCase - approved plan digest (issue #298)', () =>
     assert.ok(refusal.includes(actual as string), warnings.join('\n'));
     assert.strictEqual(stateRepo.saveCallCount, 0, '--dry-run must write nothing');
   });
+
+  // -------------------------------------------------------------------------
+  // Issue #541: a checkpoint revised through IMPLEMENT -> PLAN carries the
+  // pre-state snapshot recorded at its first approval, so `codeloop implement`
+  // compares the plan text against it — exactly like `transition APPROVAL` —
+  // and never re-measures the implemented tree.
+  // -------------------------------------------------------------------------
+
+  test('SI-SNAP: codeloop implement after IMPLEMENT -> PLAN reuses the gate snapshot (#541)', async () => {
+    const capturedAt = '2026-11-30T00:00:00.000Z';
+    const plan = [
+      '# [Implementation] - pre-state probe',
+      '',
+      '## Implementation Steps',
+      '- [ ] **Step 1:** hold',
+      '',
+      '### Baseline Evidence',
+      '',
+      '#### count-claim',
+      '',
+      '- **Declared:** `14`',
+      '- **Command:** `grep -c . count.txt`',
+      '- **Output:** `14`',
+      ''
+    ].join('\n');
+    fs.writeFileSync(planPath, plan, 'utf8');
+
+    const planGen = new PlanGeneratorDouble(planDir);
+    const baselineSnapshot = {
+      planPath,
+      capturedAt,
+      stage: STAGE_APPROVAL,
+      claims: [
+        {
+          id: 'count-claim',
+          line: 9,
+          command: 'grep -c . count.txt',
+          declared: '14',
+          output: '14',
+          measured: '14',
+          workspaceDir: tempDir,
+          capturedAt
+        }
+      ]
+    };
+    const stamp = new Date().toISOString();
+    const stateRepo = new StateRepositoryDouble(
+      snapshotAt(STAGE_PLAN, {
+        approvedPlanDigest: 'gate-digest',
+        approvedPlanPath: planPath,
+        planBaselineSnapshot: baselineSnapshot,
+        history: [
+          { stage: STAGE_DISCOVERY, timestamp: stamp },
+          { stage: STAGE_PLAN, timestamp: stamp },
+          { stage: STAGE_APPROVAL, timestamp: stamp },
+          { stage: STAGE_IMPLEMENT, timestamp: stamp },
+          { stage: STAGE_PLAN, timestamp: stamp }
+        ]
+      })
+    );
+
+    const calls: any[] = [];
+    const executor = {
+      calls,
+      execute: async (command: string, options: any) => {
+        calls.push({ command, options });
+        return {
+          command,
+          exitCode: 0,
+          stdout: '1\n',
+          stderr: '',
+          combinedOutput: '1\n',
+          durationMs: 1,
+          timedOut: false
+        };
+      }
+    };
+    const worktreeManager = new WorktreeManagerDouble(tempDir);
+    const useCase = new StartImplementationUseCase(
+      stateRepo,
+      new ConfigRepositoryDouble(),
+      planGen,
+      undefined,
+      undefined,
+      worktreeManager,
+      undefined,
+      executor as any
+    );
+
+    const result = await useCase.execute({ issue: 16, workspaceDir: tempDir });
+
+    assert.strictEqual(result.stateMachine.currentStage, STAGE_IMPLEMENT);
+    assert.strictEqual(executor.calls.length, 0, 'the recorded snapshot decides; nothing re-measures');
+    assert.strictEqual(
+      stateRepo.snapshot?.planBaselineSnapshot?.claims[0].declared,
+      '14',
+      'the pre-state snapshot is preserved'
+    );
+  });
 });
 
 describe('StartImplementationUseCase - frozen smoke directive (issue #388)', () => {

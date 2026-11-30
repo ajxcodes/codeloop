@@ -120,6 +120,23 @@ export const MSG_PLAN_BASELINE_WORKSPACE_BUILD_OUTPUT =
 export const MSG_PLAN_BASELINE_BODY_MISMATCH =
   'Plan baseline claim "{claim}" at plan line {line} is restated in the plan body as {restated}, but its evidence declares {declared}: {excerpt}. The body and the evidence must state the same value; correct one of them and re-run approval.' as const;
 
+/**
+ * A revised plan's baseline claim no longer matches the pre-state evidence the
+ * first approval recorded (issue #541). The comparison runs over the plan TEXT
+ * and executes nothing, so an implemented tree can never be mistaken for the
+ * pre-state it was certified against.
+ */
+export const MSG_PLAN_BASELINE_SNAPSHOT_MISMATCH =
+  'Plan baseline claim "{claim}" at plan line {line} no longer matches the pre-state evidence recorded at approval: {field} was {approved}, but the revised plan has {revised}. The values measured before implementation cannot be rewritten after it; restore the approved claim, or reset the run with `codeloop reset` so its baselines are measured again from a fresh pre-state.' as const;
+
+/**
+ * A checkpoint that has already implemented carries no pre-state snapshot
+ * (issue #541). Re-measuring would compare the post-state tree with a pre-state
+ * claim, so the honest answer is a migration refusal rather than a guess.
+ */
+export const MSG_PLAN_BASELINE_SNAPSHOT_MISSING =
+  'Plan baseline claim "{claim}" has no recorded pre-state snapshot, but this checkpoint has already implemented: the pre-state evidence cannot be reconstructed after implementation. Restore the approved plan, or reset the run with `codeloop reset` so its baselines are measured again before implementation begins.' as const;
+
 export const MSG_GATE_LINT_MISSING =
   'Lint is mandatory for this Node project, but no resolved gate command is a lint command.' as const;
 
