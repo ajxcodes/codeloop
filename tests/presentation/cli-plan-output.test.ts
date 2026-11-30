@@ -537,3 +537,31 @@ describe('audit extra E4: one path, one label', () => {
     }
   });
 });
+
+describe('issue #533: plan --no-sync is observable at the CLI', () => {
+  test('T-SYNC1: plan --no-sync reports the skip on stderr (#533)', async () => {
+    const dir = makePlanOutputSandbox();
+    try {
+      const planDir = seedPlanDir(dir, 33933, { populatedRca: true });
+      seedPlanModeCheckpoint(dir, 33933, {
+        currentStage: 'DISCOVERY',
+        planDir,
+        history: [{ stage: 'DISCOVERY', timestamp: new Date().toISOString() }]
+      });
+
+      const run = await runCliInSandboxCanonical(
+        ['plan', '--issue', '33933', '--skip-discovery', '--no-sync'],
+        { dir: dir, stripAnsi: true }
+      );
+
+      assert.strictEqual(run.code, 0, run.stderr);
+      assert.match(run.stderr, /Skipping collector sync before planning \(--no-sync\)\./);
+      assert.ok(
+        !/Syncing .+ before planning/.test(run.stdout + run.stderr),
+        `--no-sync must not announce a sync:\n${run.stdout}\n${run.stderr}`
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

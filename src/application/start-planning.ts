@@ -88,6 +88,16 @@ export interface StartPlanningParams {
   readonly planPath?: string | null;
   /** An operator-supplied plan directory (issue #267). */
   readonly planDir?: string | null;
+  /**
+   * Issue #533 AC3: skip the best-effort collector sync before planning; the
+   * same contract as `implement --no-sync`.
+   */
+  readonly noSync?: boolean;
+  /**
+   * Issue #533 AC2: where the sync progress/skip/failure lines go; omitted
+   * means `console.error`, so stdout stays the report.
+   */
+  readonly onProgress?: (message: string) => void;
 }
 
 /**
@@ -216,25 +226,6 @@ export class StartPlanningUseCase {
 
   public async execute(params: StartPlanningParams = {}): Promise<StartPlanningResult> {
     const workspace = params.workspaceDir || process.cwd();
-
-    // 0. Best-effort remote sync of the base collector branch
-    if (this.commandExecutor && this.worktreeManager && !params.dryRun) {
-      try {
-        const syncUseCase = new SyncUseCase(
-          this.commandExecutor,
-          this.githubGateway,
-          this.stateRepo,
-          this.worktreeManager
-        );
-        const syncResult = await syncUseCase.execute({ workspaceDir: workspace });
-        if (!syncResult.success) {
-          // Best-effort: never abort, but never claim success either (#328).
-          console.warn(`Auto-sync before planning is incomplete: ${syncResult.message}`);
-        }
-      } catch (e) {
-        console.warn('Auto-sync before planning failed:', e instanceof Error ? e.message : String(e));
-      }
-    }
 
     // 1. Rehydrate or initialize StateMachine
     const snapshot = await this.stateRepo.load();
@@ -435,6 +426,63 @@ export class StartPlanningUseCase {
         scaffoldInfo?.checkpointDirIgnored === true;
       if (shouldAdopt && scaffoldInfo?.planDir && sm.planDir !== scaffoldInfo.planDir) {
         sm.setPlanDir(scaffoldInfo.planDir);
+      }
+    }
+
+    // 3b. Best-effort remote sync of the base collector branch (issues #514,
+    //     #533).
+    //     Deliberately AFTER the checkpoint load, the rehydration/reset and
+    //     every guard that can refuse or park: a closed issue, an unusable
+    //     label set, a missing/blank supplied plan and a DISCOVERY park all
+    //     cost no merged-PR history walk, and `codeloop plan` no longer looks
+    //     hung before it refuses. Best-effort semantics are unchanged (#328):
+    //     a failure or an incomplete sync never aborts planning and never
+    //     claims success — only where the line goes changed, from a bare
+    //     `console.warn` to the caller's `onProgress` (stderr by default).
+    let syncRan = false;
+    if (!params.dryRun && !willPark) {
+      const report = params.onProgress ?? ((message: string) => console.error(message));
+      if (params.noSync) {
+        report('Skipping collector sync before planning (--no-sync).');
+      } else if (this.commandExecutor && this.worktreeManager) {
+        syncRan = true;
+        const syncBase = sm.baseBranch || 'the collector branch';
+        report(`Syncing ${syncBase} before planning…`);
+        try {
+          const syncUseCase = new SyncUseCase(
+            this.commandExecutor,
+            this.githubGateway,
+            this.stateRepo,
+            this.worktreeManager
+          );
+          const syncResult = await syncUseCase.execute({
+            workspaceDir: workspace,
+            onProgress: report
+          });
+          if (!syncResult.success) {
+            // Best-effort: never abort, but never claim success either (#328).
+            report(`Auto-sync before planning is incomplete: ${syncResult.message}`);
+          }
+        } catch (e) {
+          report(
+            `Auto-sync before planning failed: ${e instanceof Error ? e.message : String(e)}`
+          );
+        }
+      }
+    }
+
+    // 3c. Issue #554, AC3: the best-effort sync above may have just recorded a
+    //     `merged` delivery on the checkpoint this run loaded into `sm`. Re-read
+    //     and adopt it before the final `stateRepo.save(sm.toSnapshot())`, or
+    //     that save would overwrite the proof. A read failure is swallowed.
+    if (syncRan && sm.pullRequest?.status !== 'merged') {
+      try {
+        const reloaded = await this.stateRepo.load();
+        if (reloaded?.pullRequest?.status === 'merged') {
+          sm.recordPullRequest(reloaded.pullRequest);
+        }
+      } catch {
+        // Best effort: an unreadable checkpoint must not block planning.
       }
     }
 

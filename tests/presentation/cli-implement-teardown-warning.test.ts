@@ -5,6 +5,10 @@
  * writes to, and before this change no call site passed a callback: a retained
  * branch was reported to nobody. The pin is a source contract because the wiring
  * is the whole fix — a behavioural test cannot observe an unreachable callback.
+ *
+ * Issue #533 deliberately extends the channel to `plan` (sync progress, skip
+ * and failure lines), so this contract now pins BOTH wirings to stderr instead
+ * of asserting implement exclusivity.
  */
 
 const { describe, test } = require('node:test');
@@ -35,11 +39,17 @@ describe('implement wires onProgress to stderr (issue #426 WIRE-426-1)', () => {
     assert.match(implement, /onProgress:\s*\(?\s*\w+\s*\)?\s*=>/, implement.slice(0, 400));
     assert.match(implement, /console\.error\(/, 'the warning must reach stderr');
 
-    for (const other of ['plan', 'yolo', 'commit', 'gates']) {
+    // Issue #533: `plan` wires the same channel for its sync progress/skip
+    // lines, also on stderr, so plan's stdout report stays parseable.
+    const plan = caseSlice(cli, 'plan');
+    assert.match(plan, /onProgress:\s*\(?\s*\w+\s*\)?\s*=>/, plan.slice(0, 400));
+    assert.match(plan, /console\.error\(/, 'the planning progress must reach stderr');
+
+    for (const other of ['yolo', 'commit', 'gates']) {
       const slice = caseSlice(cli, other);
       assert.ok(
         !slice.includes('onProgress'),
-        `only the implement entry point writes to onProgress; \`${other}\` must not wire it`
+        `only the implement and plan entry points write to onProgress; \`${other}\` must not wire it`
       );
     }
   });

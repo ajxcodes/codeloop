@@ -859,6 +859,52 @@ describe('RunLifecycleUseCase & Operational Modes Orchestration', () => {
       assert.strictEqual(planGenerator.scaffoldCalls.length, 1);
     });
 
+    test('threads --no-sync and the progress channel into the plan leg (#533)', async () => {
+      const stubCalls: any[] = [];
+      const report = (message: string): void => {
+        void message;
+      };
+      const stubbed = new RunLifecycleUseCase({
+        stateRepo,
+        configRepo,
+        planGenerator,
+        githubGateway,
+        commandExecutor,
+        buildDetector,
+        standardsRepo,
+        critique,
+        confirmationPrompt,
+        worktreeManager,
+        startPlanningUseCase: {
+          execute: async (params: any) => {
+            stubCalls.push(params);
+            const sm = StateMachine.createInitial({ mode: MODE_PLAN, issue: 32 });
+            sm.transition(STAGE_PLAN);
+            return {
+              stateMachine: sm,
+              discoveryParked: false,
+              plannerDef: { name: 'planner', model: 'pro' },
+              discoveryDef: { name: 'discovery', model: 'flash' }
+            };
+          }
+        } as any
+      });
+
+      const result = await stubbed.execute({
+        mode: MODE_PLAN,
+        issue: 32,
+        title: 'Plan Title',
+        noSync: true,
+        onProgress: report,
+        workspaceDir: '/mock/workspace'
+      });
+
+      assert.strictEqual(result.success, true);
+      assert.strictEqual(stubCalls.length, 1);
+      assert.strictEqual(stubCalls[0].noSync, true);
+      assert.strictEqual(stubCalls[0].onProgress, report);
+    });
+
     test('mode "implement" resumes execution directly from approved plan', async () => {
       const sm = StateMachine.createInitial({ mode: MODE_PLAN, issue: 32, worktree: mockWorktree });
       sm.transition(STAGE_DISCOVERY);

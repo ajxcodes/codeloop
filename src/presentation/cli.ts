@@ -692,7 +692,7 @@ Operational Flags:
       --model <name> Override agent runner model (e.g. ornith:9b-128k)
       --worktree     Enable git worktree isolation for task execution (default: true)
       --no-worktree  Disable worktree isolation and execute directly in root workspace
-      --no-sync      Skip the automatic collector sync before implementation
+      --no-sync      Skip the automatic collector sync before implementation or planning
       --keep-worktree Keep git worktree after commit completion (prevent auto-teardown)
       --subagents    Prune external Antigravity subagent worktrees (used with worktree prune/clean)
       --all          Include/prune all worktrees (used with worktree list/prune/clean)
@@ -840,8 +840,8 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
       options.worktree = false;
       options.noWorktree = true;
     } else if (arg === '--no-sync') {
-      // Issue #514 AC3: opt out of the automatic collector sync before
-      // implementation, so the APPROVAL-consuming command never waits on a full
+      // Issues #514 AC3, #533 AC3: opt out of the automatic collector sync
+      // before implementation or planning, so neither command waits on a full
       // merged-PR history walk.
       options.noSync = true;
     } else if (arg === '--keep-worktree') {
@@ -4205,6 +4205,11 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
           skipDiscovery: options.skipDiscovery,
           planPath: options.planPath,
           planDir: options.planDir,
+          // Issue #533 AC2/AC3: the same `--no-sync` contract as `implement`.
+          // The progress channel is stderr because plan's stdout is the
+          // operator report and `--json` consumers may parse it.
+          noSync: options.noSync,
+          onProgress: (message) => console.error(message),
           interactive: promptsAllowed
         });
 
