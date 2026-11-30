@@ -33,7 +33,6 @@ import {
   // only resolves it once at the composition root and renders the label.
   SUBAGENT_ROLES,
   resolveHostToolVocabulary,
-  formatWriteCapabilitySummary,
   VERDICT_SKIPPED,
   DEFAULT_PROMPTS_DIR,
   DEFAULT_STATE_DIR,
@@ -208,13 +207,15 @@ import {
   // Issue #445 (AC2): the provenance sidecar read beside `--critique-report`.
   parseCritiqueProvenance,
   CRITIQUE_PROVENANCE_SUFFIX,
-  type CritiqueProvenance
+  type CritiqueProvenance,
+  type RecordedPullRequest
 } from '../domain';
 import type {
   StateRepository,
   ConfigRepository,
   PlanGeneratorPort,
   GitHubGateway,
+  GitHubPullRequestData,
   WorktreeManagerPort,
   BuildDetectorPort,
   CritiquePort
@@ -1305,6 +1306,14 @@ export function lifecycleHaltExitCode(err: unknown): number | null {
     return EXIT_CODE_FAILURE;
   }
 
+  // Issue #554, AC5: a pre-flight refusal is a FAILURE, not a clean no-op. It
+  // still prints the operator-facing refusal line, but the process must say so
+  // in its exit status.
+  if (err instanceof PreFlightHaltError) {
+    console.log(`\n🛑 CodeLoop Pre-Flight Check: ${err.message}\n`);
+    return EXIT_CODE_FAILURE;
+  }
+
   return null;
 }
 
@@ -1628,14 +1637,7 @@ function formatStaleWorktreeNote(worktreePath: string, issue?: number | null): s
  * therefore says so explicitly rather than implying the milestone has the work.
  */
 function formatPullRequestDelivery(
-  pullRequest:
-    | {
-        readonly number: number | null;
-        readonly url: string | null;
-        readonly status: 'created' | 'existing' | 'missing';
-      }
-    | null
-    | undefined,
+  pullRequest: RecordedPullRequest | null | undefined,
   disposition?: { readonly prNumber: number } | null
 ): string {
   if (!pullRequest || pullRequest.status === 'missing') {
@@ -1648,10 +1650,34 @@ function formatPullRequestDelivery(
     return 'pushed, NOT delivered (no PR recorded)';
   }
   const ref = pullRequest.number !== null ? `PR #${pullRequest.number}` : 'PR';
+  if (pullRequest.status === 'merged') {
+    return pullRequest.url ? `${ref} (merged; ${pullRequest.url})` : `${ref} (merged)`;
+  }
   if (pullRequest.url) {
     return `${ref} (${pullRequest.url})`;
   }
   return pullRequest.status === 'created' ? `${ref} (created; URL unavailable)` : ref;
+}
+
+/**
+ * Upgrades a recorded delivery when GitHub MEASURES the PR as merged (issue
+ * #554, AC2).
+ *
+ * `status` is a read: the checkpoint is never rewritten, so a stale `created`
+ * record is upgraded in the ANSWER only. Anything but a measured merge keeps
+ * the recorded value, so an unavailable lookup or a non-merged PR changes
+ * nothing.
+ */
+function mergeMeasuredPullRequest(
+  recorded: RecordedPullRequest | null,
+  measured: GitHubPullRequestData | null | undefined
+): RecordedPullRequest | null {
+  if (!measured || measured.merged !== true) return recorded;
+  return {
+    number: measured.number || recorded?.number || null,
+    url: measured.url || recorded?.url || null,
+    status: 'merged'
+  };
 }
 
 /**
@@ -2330,7 +2356,7 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
       if (snapshot) {
         StateMachine.fromSnapshot(snapshot);
       }
-      const currentBranch = await worktreeManager.resolveBaseBranch();
+      const currentBranch = await worktreeManager.resolveBaseBranch(lifecycleWorkspaceDir);
       // #333 AC4: a configured base is the milestone target, and the
       // "(none - direct from X)" line must name the branch worktrees are cut
       // from instead of claiming `main` unconditionally.
@@ -2341,7 +2367,7 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
         // Inference only — the result is REPORTED, never written back.
         issue =
           IssueNumber.inferFromPath(snapshot?.worktree?.worktreePath as string | undefined) ??
-          IssueNumber.inferFromPath(process.cwd()) ??
+          IssueNumber.inferFromPath(lifecycleWorkspaceDir) ??
           IssueNumber.inferFromBranch(currentBranch);
       }
 
@@ -2438,6 +2464,31 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
         // target keep reading `stateFilePath`).
         const checkpointExists = fs.existsSync(result.stateFilePath);
 
+        // Issue #554, AC2: `status` is a READ. One delivery value feeds BOTH
+        // surfaces: the recorded snapshot value, upgraded only when GitHub
+        // MEASURES the PR merged (and only under the narrow gate). Every error
+        // is swallowed — an offline operator still sees the recorded value —
+        // and the checkpoint is never rewritten.
+        let deliveryPullRequest: RecordedPullRequest | null =
+          result.resolvedSnapshot?.pullRequest ?? null;
+        if (
+          result.status.currentStage === STAGE_COMPLETED &&
+          (deliveryPullRequest?.status === 'created' ||
+            deliveryPullRequest?.status === 'existing') &&
+          result.status.issue !== null &&
+          typeof githubGateway.findPullRequest === 'function'
+        ) {
+          try {
+            const measured = await githubGateway.findPullRequest({
+              issueNumber: result.status.issue,
+              cwd: lifecycleWorkspaceDir
+            });
+            deliveryPullRequest = mergeMeasuredPullRequest(deliveryPullRequest, measured);
+          } catch {
+            // Keep the recorded value: `status` must still report.
+          }
+        }
+
         // A skipped row is a diagnostic, not a payload field to swallow: tell
         // the operator on stderr so stdout stays a single JSON document.
         for (const skipped of result.skippedCorrupt) {
@@ -2464,8 +2515,10 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
                 pausedAtGate: statusPause?.gate ?? null,
                 pause: statusPause,
                 // Issue #315 (AC-24 / #332): what the run recorded about its
-                // delivery PR. `null` means "not recorded" — never "delivered".
-                pullRequest: result.resolvedSnapshot?.pullRequest ?? null,
+                // delivery PR, upgraded by the guarded live measurement
+                // (issue #554, AC2). `null` means "not recorded" — never
+                // "delivered".
+                pullRequest: deliveryPullRequest,
                 // Issue #336 (Defect 2): the disposition the checkpoint holds,
                 // under the name the checkpoint uses. `next` already read this
                 // field; `status` dropping it is how the two surfaces
@@ -2520,7 +2573,7 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
         // DELIVERED. Before this, the terminal badge was the only signal, and a
         // pushed branch with no PR looked exactly like a merged one.
         if (result.status.currentStage === STAGE_COMPLETED) {
-          console.log(`Delivery      : ${formatPullRequestDelivery(result.resolvedSnapshot?.pullRequest, triageDisposition)}`);
+          console.log(`Delivery      : ${formatPullRequestDelivery(deliveryPullRequest, triageDisposition)}`);
         }
 
         // Issue #336 (Defect 2): a disposition is recorded by every routing
@@ -4038,7 +4091,7 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
         ? `${config.runner} (${hostVocabulary.displayName})`
         : `${config.runner} unresolved — Antigravity vocabulary is the default`;
       const writeToolsLabel = def.capabilities.enable_write_tools
-        ? `ENABLED (${formatWriteCapabilitySummary(hostVocabulary)})`
+        ? `ENABLED (${def.writeCapabilitySummary})`
         : 'DISABLED (Read-Only)';
       console.log('\n=== CodeLoop: Subagent Definition ===');
       console.log(`Subagent Name : ${def.name}`);
@@ -4297,10 +4350,6 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
         if (haltCode !== null) {
           return haltCode;
         }
-        if (err instanceof PreFlightHaltError) {
-          console.log(`\n🛑 CodeLoop Pre-Flight Check: ${err.message}\n`);
-          return EXIT_CODE_SUCCESS;
-        }
         if (err instanceof MilestoneSealedError) {
           console.error(`\n🛑 ${err.message}\n`);
           return EXIT_CODE_FAILURE;
@@ -4362,7 +4411,7 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
         if (impl?.implementerDef) {
           console.log(`Subagent     : ${impl.implementerDef.name} (${impl.implementerDef.role})`);
           console.log(`Model Tier   : ${impl.implementerDef.model}`);
-          console.log(`Write Tools  : ENABLED (${formatWriteCapabilitySummary(hostVocabulary)})`);
+          console.log(`Write Tools  : ENABLED (${impl.implementerDef.writeCapabilitySummary})`);
           console.log(`Whitelisted  : ${impl.implementerDef.tools.join(', ')}\n`);
         }
         console.log(`Next Step    : Execute checklist items and run 'codeloop next' when complete.\n`);
@@ -4371,10 +4420,6 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
         const haltCode = lifecycleHaltExitCode(err);
         if (haltCode !== null) {
           return haltCode;
-        }
-        if (err instanceof PreFlightHaltError) {
-          console.log(`\n🛑 CodeLoop Pre-Flight Check: ${err.message}\n`);
-          return EXIT_CODE_SUCCESS;
         }
         if (err instanceof MilestoneSealedError) {
           console.error(`\n🛑 ${err.message}\n`);
@@ -4819,10 +4864,6 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
         if (haltCode !== null) {
           return haltCode;
         }
-        if (err instanceof PreFlightHaltError) {
-          console.log(`\n🛑 CodeLoop Pre-Flight Check: ${err.message}\n`);
-          return EXIT_CODE_SUCCESS;
-        }
         if (err instanceof MilestoneSealedError) {
           console.error(`\n🛑 ${err.message}\n`);
           return EXIT_CODE_FAILURE;
@@ -5026,10 +5067,6 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
         const haltCode = lifecycleHaltExitCode(err);
         if (haltCode !== null) {
           return haltCode;
-        }
-        if (err instanceof PreFlightHaltError) {
-          console.log(`\n🛑 CodeLoop Pre-Flight Check: ${err.message}\n`);
-          return EXIT_CODE_SUCCESS;
         }
         if (err instanceof MilestoneSealedError) {
           console.error(`\n🛑 ${err.message}\n`);

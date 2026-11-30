@@ -62,6 +62,7 @@ import {
   resolveHostToolVocabulary,
   renderSystemPromptForHost,
   translateToolNames,
+  formatWriteCapabilitySummary,
   type HostToolVocabulary,
   TOOL_CAPABILITY_READ,
   TOOL_CAPABILITY_SEARCH,
@@ -236,6 +237,13 @@ export interface SubagentDescriptor {
   readonly model: string;
   readonly apiModel: string;
   readonly tools: readonly string[];
+  /**
+   * The write-tool vocabulary summary, derived from the SAME `vocabulary` as
+   * `tools` (issue #554, AC6). Carrying both on one descriptor makes the
+   * `Write Tools` and `Whitelisted` banner lines structurally incapable of
+   * naming different hosts.
+   */
+  readonly writeCapabilitySummary: string;
   readonly capabilities: SubagentCapabilities;
   readonly system_prompt: string;
 }
@@ -702,6 +710,7 @@ export class ResolveSubagentUseCase {
         model: resolved.tier,
         apiModel: resolved.apiModel,
         tools: translateToolNames(whitelist.toArray(), vocabulary),
+        writeCapabilitySummary: formatWriteCapabilitySummary(vocabulary),
         capabilities: {
           enable_write_tools: true,
           enable_subagent_tools: false,
@@ -724,6 +733,7 @@ export class ResolveSubagentUseCase {
         model: resolved.tier,
         apiModel: resolved.apiModel,
         tools: translateToolNames(whitelist.toArray(), vocabulary),
+        writeCapabilitySummary: formatWriteCapabilitySummary(vocabulary),
         capabilities: {
           enable_write_tools: true,
           enable_subagent_tools: false,
@@ -746,6 +756,7 @@ export class ResolveSubagentUseCase {
         model: resolved.tier,
         apiModel: resolved.apiModel,
         tools: translateToolNames(whitelist.toArray(), vocabulary),
+        writeCapabilitySummary: formatWriteCapabilitySummary(vocabulary),
         capabilities: {
           enable_write_tools: false,
           enable_subagent_tools: false,
@@ -768,6 +779,7 @@ export class ResolveSubagentUseCase {
         model: resolved.tier,
         apiModel: resolved.apiModel,
         tools: translateToolNames(whitelist.toArray(), vocabulary),
+        writeCapabilitySummary: formatWriteCapabilitySummary(vocabulary),
         capabilities: {
           enable_write_tools: false,
           enable_subagent_tools: false,
@@ -789,6 +801,7 @@ export class ResolveSubagentUseCase {
         model: resolved.tier,
         apiModel: resolved.apiModel,
         tools: translateToolNames(TRIAGE_TOOLS, vocabulary),
+        writeCapabilitySummary: formatWriteCapabilitySummary(vocabulary),
         capabilities: {
           enable_write_tools: false,
           enable_subagent_tools: false,
@@ -817,6 +830,7 @@ export class ResolveSubagentUseCase {
       model: resolved.tier,
       apiModel: resolved.apiModel,
       tools: translateToolNames(whitelist.toArray(), vocabulary),
+      writeCapabilitySummary: formatWriteCapabilitySummary(vocabulary),
       capabilities: {
         enable_write_tools: true,
         enable_subagent_tools: false,

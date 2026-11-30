@@ -4,7 +4,7 @@
  * Rehydrates StateMachine and returns current pipeline status summary and history.
  */
 
-import { StateMachine, StateStatusSummary, StateHistoryEntry, StateMachineSnapshot, MODE_STANDARD, ValidationError } from '../domain';
+import { StateMachine, StateStatusSummary, StateHistoryEntry, StateMachineSnapshot, MODE_STANDARD, STAGE_COMPLETED, ValidationError } from '../domain';
 import { StateRepository } from '../ports';
 import { resolveAuthoritativeCheckpoint } from './resolve-task-checkpoint';
 
@@ -30,6 +30,11 @@ export interface PipelineStatusResult {
   readonly status: StateStatusSummary;
   readonly history: readonly StateHistoryEntry[];
   readonly stateFilePath: string;
+  /**
+   * In-flight checkpoints only (`currentStage !== COMPLETED`). A completed run
+   * is still fully described by `status` and `resolvedSnapshot`, but it is not
+   * "active" (issue #554, AC1).
+   */
   readonly activeTasks: readonly TaskStatusSummary[];
   /**
    * Task checkpoints that were dropped from the matrix because they could not
@@ -98,6 +103,12 @@ export class GetPipelineStatusUseCase {
             ? this.stateRepo.forIssue(taskIssue).getStateFilePath()
             : this.stateRepo.getStateFilePath();
         const taskSm = StateMachine.fromSnapshot(s);
+        // Completed is the single "not active" predicate (issue #554, AC1): the
+        // filter lives here so the text matrix and `status --json` cannot
+        // diverge.
+        if (taskSm.currentStage === STAGE_COMPLETED) {
+          continue;
+        }
         activeTasks.push({
           issue: taskIssue,
           status: taskSm.getStatus(),

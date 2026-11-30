@@ -284,6 +284,22 @@ export class StartImplementationUseCase {
       }
     }
 
+    // 2b. Issue #554, AC3: the best-effort sync above may have just recorded a
+    //     `merged` delivery on the checkpoint this run loaded into `sm`. Re-read
+    //     and adopt it before any later save, or the final
+    //     `stateRepo.save(sm.toSnapshot())` would overwrite the proof. A read
+    //     failure is ignored: this is never allowed to block implementation.
+    if (!params.dryRun && sm.pullRequest?.status !== 'merged') {
+      try {
+        const reloaded = await this.stateRepo.load();
+        if (reloaded?.pullRequest?.status === 'merged') {
+          sm.recordPullRequest(reloaded.pullRequest);
+        }
+      } catch {
+        // Best effort: an unreadable checkpoint must not block implementation.
+      }
+    }
+
     // 3. Worktree Guardrail: auto-provision worktree if needed when entering IMPLEMENT.
     //    `dryRun` is part of `skipWorktree`, not just `noWorktree`: `resolveWorktree`
     //    (run-lifecycle.ts:603) already returns null under `--dry-run` and the final
