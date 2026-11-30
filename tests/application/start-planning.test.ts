@@ -40,21 +40,43 @@ import type {
   PlanGeneratorPort,
   ScaffoldParams,
   ScaffoldResult,
-  CodeLoopConfig
+  CodeLoopConfig,
+  CommandExecutionResult,
+  CommandExecutorPort,
+  CreateWorktreeOptions,
+  RemoveWorktreeOptions,
+  WorktreeManagerPort
 } from '../../src/ports';
 
 class StateRepositoryDouble implements StateRepository {
   public savedSnapshot: any = null;
+  /** Issue #533 AC1: how many times the checkpoint was read. */
+  public loadCallCount = 0;
+  /**
+   * Issue #533 TR-6 (#554): what a SECOND (or later) `load()` returns when set,
+   * simulating a sync that recorded a `merged` delivery between the caller's
+   * load and its final save.
+   */
+  public mergedOnReload: any = null;
+  /** Issue #533 AC1: shared ordering log (`state:load` / `state:save`). */
+  private readonly events?: string[];
 
-  constructor(initialSnapshot: any = null) {
+  constructor(initialSnapshot: any = null, events?: string[]) {
     this.savedSnapshot = initialSnapshot;
+    this.events = events;
   }
 
   public async load(): Promise<any> {
+    this.loadCallCount++;
+    if (this.events) this.events.push('state:load');
+    if (this.mergedOnReload && this.loadCallCount > 1) {
+      return this.mergedOnReload;
+    }
     return this.savedSnapshot;
   }
 
   public async save(snapshot: any): Promise<void> {
+    if (this.events) this.events.push('state:save');
     this.savedSnapshot = snapshot;
   }
 
@@ -64,6 +86,97 @@ class StateRepositoryDouble implements StateRepository {
 
   public getStateFilePath(): string {
     return '/fake/state.json';
+  }
+}
+
+/**
+ * Records every command through the port (issue #533, mirroring #514): the
+ * ordering tests need to prove a refusal ran NO history walk, not merely that
+ * nothing printed.
+ */
+class SpyCommandExecutor implements CommandExecutorPort {
+  public readonly executedCommands: string[] = [];
+  private readonly events?: string[];
+
+  constructor(events?: string[]) {
+    this.events = events;
+  }
+
+  public async execute(command: string): Promise<CommandExecutionResult> {
+    this.executedCommands.push(command);
+    if (this.events) this.events.push(`exec:${command}`);
+    return {
+      command,
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      combinedOutput: '',
+      durationMs: 1,
+      timedOut: false
+    };
+  }
+}
+
+/**
+ * The worktree manager the sync block needs (issue #533). `resolveBaseBranch`
+ * answers `main`, so `SyncUseCase` performs the fetch walk without scanning
+ * merged PRs.
+ */
+class WorktreeManagerDouble implements WorktreeManagerPort {
+  public async createWorktree(options: CreateWorktreeOptions) {
+    return {
+      taskId: options.taskId,
+      worktreePath: `/fake/.worktrees/${String(options.taskId)}`,
+      branch: `task/${String(options.taskId)}`,
+      baseBranch: options.baseBranch || 'main',
+      createdAt: new Date().toISOString()
+    } as any;
+  }
+
+  public async removeWorktree(_options: RemoveWorktreeOptions): Promise<void> {}
+
+  public async resolveTaskWorktreePath(_dir: string, taskId: string | number): Promise<string> {
+    return `/fake/.worktrees/${String(taskId)}`;
+  }
+
+  public resolveTaskBranchName(taskId: string | number): string {
+    return `task/${taskId}`;
+  }
+
+  public async ensureGitIgnore(): Promise<boolean> {
+    return false;
+  }
+
+  public async resolveBaseBranch(): Promise<string> {
+    return 'main';
+  }
+
+  public async pruneWorktrees(): Promise<void> {}
+
+  public async listWorktrees(): Promise<any[]> {
+    return [];
+  }
+
+  public async cleanOrphanedWorktrees(): Promise<number> {
+    return 0;
+  }
+
+  public async listBranches(): Promise<string[]> {
+    return ['main'];
+  }
+
+  public async createBranch(): Promise<void> {}
+
+  public async isAncestor(): Promise<boolean> {
+    return false;
+  }
+
+  public async getCommitsBetween(): Promise<any[]> {
+    return [];
+  }
+
+  public async pushBranch(): Promise<boolean> {
+    return true;
   }
 }
 
@@ -969,6 +1082,275 @@ describe('StartPlanningUseCase (Application Layer)', () => {
       },
       PreFlightHaltError
     );
+  });
+
+  // -------------------------------------------------------------------------
+  // Issue #533: the auto-sync used to run as step 0, BEFORE the checkpoint was
+  // even loaded (#514's unlisted sibling). These six cases pin the ordering,
+  // the progress channel, the skip switch and the #554 delivery proof.
+  // -------------------------------------------------------------------------
+
+  /** A private workspace per case — never the repository root. */
+  function makeWorkspace(prefix: string): string {
+    return fsReal.mkdtempSync(pathReal.join(osReal.tmpdir(), `codeloop-start-planning-533-${prefix}-`));
+  }
+
+  function closeIssue(issue: number): void {
+    githubGateway.issueToReturn = {
+      repo: 'owner/repo',
+      number: issue,
+      title: 'Closed issue',
+      body: '',
+      labels: [],
+      comments: [],
+      state: 'CLOSED'
+    };
+  }
+
+  function bugIssue(issue: number): void {
+    githubGateway.issueToReturn = {
+      repo: 'owner/repo',
+      number: issue,
+      title: 'Fix crash on login screen',
+      body: 'App crashes when login button is clicked',
+      labels: ['bug', 'defect'],
+      comments: [],
+      state: 'OPEN'
+    };
+  }
+
+  test('refuses a closed issue before the auto-sync runs (AC1, #533)', async () => {
+    const workspace = makeWorkspace('closed');
+    closeIssue(533);
+    const events: string[] = [];
+    stateRepo = new StateRepositoryDouble(null, events);
+    const executor = new SpyCommandExecutor(events);
+    const capturedProgress: string[] = [];
+
+    try {
+      const useCase = new StartPlanningUseCase(
+        stateRepo,
+        githubGateway,
+        configRepo,
+        planGenerator,
+        executor,
+        new WorktreeManagerDouble()
+      );
+
+      await assert.rejects(
+        async () =>
+          useCase.execute({
+            issue: 533,
+            skipDiscovery: true,
+            workspaceDir: workspace,
+            onProgress: (message: string) => capturedProgress.push(message)
+          }),
+        PreFlightHaltError
+      );
+    } finally {
+      fsReal.rmSync(workspace, { recursive: true, force: true });
+    }
+
+    assert.deepStrictEqual(executor.executedCommands, [], 'a refusal must cost no sync work');
+    assert.ok(
+      !capturedProgress.some((message: string) => message.includes('Syncing')),
+      'a refusal must not announce a sync'
+    );
+    assert.ok(stateRepo.loadCallCount >= 1, 'the checkpoint must be loaded before the refusal');
+  });
+
+  test('parks at DISCOVERY without running the auto-sync (AC1, #533)', async () => {
+    const workspace = makeWorkspace('park');
+    bugIssue(533);
+    const sm = StateMachine.createInitial({ mode: MODE_YOLO, issue: 533 });
+    sm.transition(STAGE_DISCOVERY, { note: 'Initiated discovery mode for defect RCA' });
+    const repo = new StateRepositoryDouble(sm.toSnapshot());
+    const executor = new SpyCommandExecutor();
+    const capturedProgress: string[] = [];
+
+    let result: any;
+    try {
+      const useCase = new StartPlanningUseCase(
+        repo,
+        githubGateway,
+        configRepo,
+        planGenerator,
+        executor,
+        new WorktreeManagerDouble()
+      );
+
+      result = await useCase.execute({
+        issue: 533,
+        mode: MODE_YOLO,
+        workspaceDir: workspace,
+        onProgress: (message: string) => capturedProgress.push(message)
+      });
+    } finally {
+      fsReal.rmSync(workspace, { recursive: true, force: true });
+    }
+
+    assert.strictEqual(result.discoveryParked, true);
+    assert.deepStrictEqual(
+      executor.executedCommands,
+      [],
+      'a park writes nothing and must fetch nothing'
+    );
+  });
+
+  test('reports a Syncing progress line before the auto-sync on a valid checkpoint (AC2, #533)', async () => {
+    const workspace = makeWorkspace('progress');
+    const events: string[] = [];
+    const repo = new StateRepositoryDouble(null, events);
+    const executor = new SpyCommandExecutor(events);
+    const capturedProgress: string[] = [];
+
+    try {
+      const useCase = new StartPlanningUseCase(
+        repo,
+        githubGateway,
+        configRepo,
+        planGenerator,
+        executor,
+        new WorktreeManagerDouble()
+      );
+
+      await useCase.execute({
+        issue: 533,
+        title: 'Sync progress probe',
+        type: 'implementation',
+        workspaceDir: workspace,
+        onProgress: (message: string) => capturedProgress.push(message)
+      });
+    } finally {
+      fsReal.rmSync(workspace, { recursive: true, force: true });
+    }
+
+    assert.match(capturedProgress[0], /Syncing .+ before planning…/);
+    assert.ok(
+      executor.executedCommands.includes('git fetch origin'),
+      `the sync must actually fetch: ${JSON.stringify(executor.executedCommands)}`
+    );
+    assert.ok(
+      events.indexOf('state:load') < events.indexOf('exec:git fetch origin'),
+      `the checkpoint load must precede the first sync command: ${JSON.stringify(events)}`
+    );
+  });
+
+  test('skips the auto-sync when noSync is true (AC3, #533)', async () => {
+    const workspace = makeWorkspace('no-sync');
+    const repo = new StateRepositoryDouble();
+    const executor = new SpyCommandExecutor();
+    const capturedProgress: string[] = [];
+
+    try {
+      const useCase = new StartPlanningUseCase(
+        repo,
+        githubGateway,
+        configRepo,
+        planGenerator,
+        executor,
+        new WorktreeManagerDouble()
+      );
+
+      await useCase.execute({
+        issue: 533,
+        title: 'Skip sync probe',
+        type: 'implementation',
+        noSync: true,
+        workspaceDir: workspace,
+        onProgress: (message: string) => capturedProgress.push(message)
+      });
+    } finally {
+      fsReal.rmSync(workspace, { recursive: true, force: true });
+    }
+
+    assert.deepStrictEqual(executor.executedCommands, [], '--no-sync must run no command');
+    assert.strictEqual(
+      capturedProgress[0],
+      'Skipping collector sync before planning (--no-sync).'
+    );
+  });
+
+  test('reports the skip decision even when the sync dependencies are absent (AC3, #533)', async () => {
+    const unwiredWorkspace = makeWorkspace('unwired');
+    const skipWorkspace = makeWorkspace('unwired-skip');
+    const capturedProgress: string[] = [];
+    const skipProgress: string[] = [];
+
+    try {
+      // No command executor / worktree manager: nothing would sync, so nothing
+      // may be announced.
+      await new StartPlanningUseCase(
+        new StateRepositoryDouble(),
+        githubGateway,
+        configRepo,
+        planGenerator
+      ).execute({
+        issue: 533,
+        title: 'Unwired sync probe',
+        type: 'implementation',
+        workspaceDir: unwiredWorkspace,
+        onProgress: (message: string) => capturedProgress.push(message)
+      });
+
+      // The operator's explicit decision is still observable.
+      await new StartPlanningUseCase(
+        new StateRepositoryDouble(),
+        githubGateway,
+        configRepo,
+        planGenerator
+      ).execute({
+        issue: 533,
+        title: 'Unwired skip probe',
+        type: 'implementation',
+        noSync: true,
+        workspaceDir: skipWorkspace,
+        onProgress: (message: string) => skipProgress.push(message)
+      });
+    } finally {
+      fsReal.rmSync(unwiredWorkspace, { recursive: true, force: true });
+      fsReal.rmSync(skipWorkspace, { recursive: true, force: true });
+    }
+
+    assert.deepStrictEqual(capturedProgress, [], 'an unwired sync must not be announced');
+    assert.deepStrictEqual(skipProgress, [
+      'Skipping collector sync before planning (--no-sync).'
+    ]);
+  });
+
+  test('adopts a merged delivery the sync recorded instead of overwriting it (#533, #554)', async () => {
+    const workspace = makeWorkspace('adopt');
+    const repo = new StateRepositoryDouble();
+    // The sync writes a `merged` delivery for THIS issue between the caller's
+    // load and its final save.
+    repo.mergedOnReload = {
+      pullRequest: { number: 77, url: 'https://example.com/pr/77', status: 'merged' }
+    };
+    const executor = new SpyCommandExecutor();
+
+    let result: any;
+    try {
+      const useCase = new StartPlanningUseCase(
+        repo,
+        githubGateway,
+        configRepo,
+        planGenerator,
+        executor,
+        new WorktreeManagerDouble()
+      );
+
+      result = await useCase.execute({
+        issue: 533,
+        title: 'Delivery proof probe',
+        type: 'implementation',
+        workspaceDir: workspace
+      });
+    } finally {
+      fsReal.rmSync(workspace, { recursive: true, force: true });
+    }
+
+    assert.strictEqual(result.stateMachine.pullRequest?.status, 'merged');
+    assert.strictEqual(repo.savedSnapshot.pullRequest?.number, 77);
   });
 });
 

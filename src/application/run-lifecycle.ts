@@ -199,9 +199,11 @@ export interface RunLifecycleParams {
    */
   readonly skipDiscovery?: boolean;
   /**
-   * Issue #514 AC3: skip the best-effort collector sync that precedes
-   * implementation. Threaded to every `StartImplementationUseCase.execute` call
-   * site so `codeloop implement --no-sync` really has an effect.
+   * Issue #514 AC3, issue #533: skip the best-effort collector sync that
+   * precedes implementation or planning. Threaded to every
+   * `StartImplementationUseCase.execute` and `StartPlanningUseCase.execute`
+   * call site so `codeloop implement --no-sync` and `codeloop plan --no-sync`
+   * really have an effect.
    */
   readonly noSync?: boolean;
   readonly onProgress?: (message: string) => void;
@@ -768,6 +770,10 @@ export class RunLifecycleUseCase {
       skipDiscovery: params.skipDiscovery,
       planPath: params.planPath,
       planDir: params.planDir,
+      // Issue #533 AC2/AC3: the plan leg reports and can skip the collector
+      // sync exactly like `implement`.
+      noSync: params.noSync,
+      onProgress: params.onProgress,
       workspaceDir: workspace
     });
 
@@ -1618,6 +1624,8 @@ export class RunLifecycleUseCase {
           skipDiscovery: params.skipDiscovery,
           planPath: params.planPath,
           planDir: params.planDir,
+          noSync: params.noSync,
+          onProgress: params.onProgress,
           workspaceDir: workspace
         });
       }
@@ -1644,6 +1652,8 @@ export class RunLifecycleUseCase {
         skipDiscovery: params.skipDiscovery,
         planPath: params.planPath,
         planDir: params.planDir,
+        noSync: params.noSync,
+        onProgress: params.onProgress,
         workspaceDir: workspace
       });
 
@@ -2004,6 +2014,8 @@ export class RunLifecycleUseCase {
         skipDiscovery: params.skipDiscovery,
         planPath: params.planPath,
         planDir: params.planDir,
+        noSync: params.noSync,
+        onProgress: params.onProgress,
         workspaceDir: workspace
       });
 
