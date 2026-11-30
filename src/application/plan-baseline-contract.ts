@@ -41,6 +41,7 @@ import {
   BASELINE_RULE_MISSING_VALUE,
   BASELINE_VERDICT_OUTPUT_MISMATCH,
   BASELINE_VERDICT_PROSE_OUTPUT_VERIFIED,
+  BaselineClaim,
   BaselineEvidence,
   BaselineFinding,
   DEFAULT_BASELINE_TIMEOUT_SECONDS,
@@ -51,7 +52,12 @@ import {
   MSG_PLAN_BASELINE_MISMATCH,
   MSG_PLAN_BASELINE_OUTPUT_MISMATCH,
   MSG_PLAN_BASELINE_ROOT_BUILD,
+  MSG_PLAN_BASELINE_SNAPSHOT_MISMATCH,
+  MSG_PLAN_BASELINE_SNAPSHOT_MISSING,
   MSG_PLAN_BASELINE_WORKSPACE_BUILD_OUTPUT,
+  PlanBaselineClaimSnapshot,
+  PlanBaselineSnapshot,
+  STAGE_APPROVAL,
   ValidationError,
   detectRootBuildCommand,
   detectWorkspaceBuildOutputCommand,
@@ -65,6 +71,20 @@ export interface PlanBaselineContractParams {
   readonly workspaceDir: string;
   readonly commandExecutor?: CommandExecutorPort;
   readonly dryRun?: boolean;
+  /**
+   * The pre-state evidence a first approval recorded (issue #541). When
+   * present, the contract compares the revised plan text with it and executes
+   * NOTHING, so an implemented tree is never mistaken for the pre-state.
+   */
+  readonly snapshot?: PlanBaselineSnapshot | null;
+  /**
+   * True when this checkpoint already approved AND implemented but carries no
+   * snapshot (a legacy checkpoint, issue #541). Re-measuring would compare a
+   * post-state tree with a pre-state claim, so it is refused as a migration.
+   */
+  readonly priorApprovalWithoutSnapshot?: boolean;
+  /** Receives the measured evidence so the caller can record it with the digest. */
+  readonly onMeasured?: (snapshot: PlanBaselineSnapshot) => void;
 }
 
 const MAX_STDERR_IN_MESSAGE = 400;
@@ -74,6 +94,83 @@ function truncateDetail(text: string): string {
   return trimmed.length > MAX_STDERR_IN_MESSAGE
     ? `${trimmed.slice(0, MAX_STDERR_IN_MESSAGE)}…`
     : trimmed;
+}
+
+/** The refusal for one claim whose revised text drifted from approved evidence. */
+function snapshotMismatch(
+  claim: { readonly id: string; readonly line: number },
+  field: string,
+  approved: string,
+  revised: string
+): string {
+  return MSG_PLAN_BASELINE_SNAPSHOT_MISMATCH.replace('{claim}', () => claim.id)
+    .replace('{line}', () => String(claim.line))
+    .replace('{field}', () => field)
+    .replace('{approved}', () => approved)
+    .replace('{revised}', () => revised);
+}
+
+/**
+ * Refuses a revised plan whose baseline claims drifted from the pre-state
+ * evidence the first approval recorded (issue #541).
+ *
+ * The comparison is over PLAN TEXT only and executes nothing. The claim-id set
+ * must match, and each claim's `command`, `declared` and `output` must be
+ * byte-identical to what was approved.
+ */
+function assertBaselineSnapshotMatches(
+  snapshot: PlanBaselineSnapshot,
+  claims: readonly BaselineClaim[],
+  planPath: string
+): void {
+  const recorded = new Map(snapshot.claims.map((claim) => [claim.id, claim]));
+  const current = new Set(claims.map((claim) => claim.id));
+
+  for (const claim of claims) {
+    const approved = recorded.get(claim.id);
+    if (!approved) {
+      throw new ValidationError(
+        'planBaseline',
+        planPath,
+        snapshotMismatch(claim, 'the claim set', 'no such claim', `the new claim "${claim.id}"`)
+      );
+    }
+    if (approved.command !== claim.command) {
+      throw new ValidationError(
+        'planBaseline',
+        planPath,
+        snapshotMismatch(claim, 'the command', approved.command, claim.command)
+      );
+    }
+    if (approved.declared !== claim.declared) {
+      throw new ValidationError(
+        'planBaseline',
+        planPath,
+        snapshotMismatch(claim, 'the declared value', approved.declared, claim.declared)
+      );
+    }
+    if (approved.output !== claim.output) {
+      throw new ValidationError(
+        'planBaseline',
+        planPath,
+        snapshotMismatch(claim, 'the declared output', approved.output, claim.output)
+      );
+    }
+  }
+
+  for (const approved of snapshot.claims) {
+    if (current.has(approved.id)) continue;
+    throw new ValidationError(
+      'planBaseline',
+      planPath,
+      snapshotMismatch(
+        { id: approved.id, line: approved.line },
+        'the claim set',
+        `the approved claim "${approved.id}"`,
+        'no such claim'
+      )
+    );
+  }
 }
 
 function formatStructuralFindings(findings: readonly BaselineFinding[]): string {
@@ -176,19 +273,12 @@ export async function assertPlanBaselineContract(
     return;
   }
 
-  const executor = params.commandExecutor;
-  if (!executor) {
-    if (evidence.claims.length > 0) {
-      console.warn(
-        '[codeloop] Warning: plan baseline commands were not measured — no command executor is wired.'
-      );
-    }
-    return;
-  }
-
   // PRE-FLIGHT (issue #402, D2): a build-like baseline command is refused BY
   // NAME before anything executes, so the guard can never rebuild the root
   // build — the tool executing the pipeline — mid-run.
+  //
+  // Issue #541: this runs in BOTH modes. A snapshot comparison is still a
+  // plan-text verdict, so the same preflights decide it.
   for (const claim of evidence.claims) {
     if (claim.command.length === 0) continue;
     const match = detectRootBuildCommand(claim.command, {
@@ -226,6 +316,43 @@ export async function assertPlanBaselineContract(
     );
   }
 
+  // Issue #541: a recorded pre-state snapshot is compared against the REVISED
+  // PLAN TEXT — nothing executes. This is what makes
+  // `IMPLEMENT -> PLAN -> APPROVAL` complete: the first approval measured the
+  // pre-state, and a later approval must not re-measure the implemented tree.
+  const snapshot = params.snapshot ?? null;
+  if (snapshot !== null) {
+    assertBaselineSnapshotMatches(snapshot, evidence.claims, planPath);
+    return;
+  }
+
+  // Issue #541: a checkpoint that already implemented and carries no snapshot
+  // cannot reconstruct its pre-state. Refuse as a migration rather than
+  // measure the post-state tree against a pre-state claim.
+  if (params.priorApprovalWithoutSnapshot && evidence.claims.length > 0) {
+    const claim = evidence.claims[0];
+    throw new ValidationError(
+      'planBaseline',
+      planPath,
+      MSG_PLAN_BASELINE_SNAPSHOT_MISSING.replace('{claim}', () => claim.id).replace(
+        '{line}',
+        () => String(claim.line)
+      )
+    );
+  }
+
+  const executor = params.commandExecutor;
+  if (!executor) {
+    if (evidence.claims.length > 0) {
+      console.warn(
+        '[codeloop] Warning: plan baseline commands were not measured — no command executor is wired.'
+      );
+    }
+    return;
+  }
+
+  const measuredClaims: PlanBaselineClaimSnapshot[] = [];
+
   for (const claim of evidence.claims) {
     if (claim.command.length === 0) continue;
 
@@ -256,7 +383,19 @@ export async function assertPlanBaselineContract(
         `[codeloop] Warning: plan baseline claim "${claim.id}" was accepted on its verified Output, but its Declared label is prose. ${BASELINE_DECLARED_SHAPE_SENTENCE}`
       );
     }
-    if (verdict.accepted) continue;
+    if (verdict.accepted) {
+      measuredClaims.push({
+        id: claim.id,
+        line: claim.line,
+        command: claim.command,
+        declared: claim.declared,
+        output: claim.output,
+        measured: verdict.measured,
+        workspaceDir: params.workspaceDir,
+        capturedAt: new Date().toISOString()
+      });
+      continue;
+    }
 
     if (verdict.reason === BASELINE_VERDICT_OUTPUT_MISMATCH) {
       throw new ValidationError(
@@ -282,5 +421,16 @@ export async function assertPlanBaselineContract(
         .replace('{command}', () => claim.command)
         .replace('{cwd}', () => params.workspaceDir)
     );
+  }
+
+  // Issue #541: hand the pre-state evidence back so the caller records it in
+  // the SAME checkpoint write as the approved digest.
+  if (measuredClaims.length > 0 && params.onMeasured) {
+    params.onMeasured({
+      planPath,
+      capturedAt: new Date().toISOString(),
+      stage: STAGE_APPROVAL,
+      claims: measuredClaims
+    });
   }
 }

@@ -999,4 +999,87 @@ describe('assertPlanBaselineContract (issue #388)', () => {
       });
     }
   });
+
+  // -------------------------------------------------------------------------
+  // Issue #541: the first approval records its measurement, and a later
+  // approval compares the REVISED PLAN TEXT against it without executing
+  // anything — the implemented tree is never mistaken for the pre-state.
+  // -------------------------------------------------------------------------
+
+  test('PBC18 a recorded snapshot is compared without re-executing the command (#541)', async () => {
+    fs.writeFileSync(
+      planPath,
+      planWithClaim('{ additions: 4, deletions: 0 }', '{ additions: 4, deletions: 0 }'),
+      'utf8'
+    );
+    const executor = executorReturning({ stdout: '{ additions: 4, deletions: 0 }\n' });
+    const measured: any[] = [];
+
+    await assertPlanBaselineContract({
+      planGenerator: planGeneratorFor(planPath),
+      planPath,
+      workspaceDir: root,
+      commandExecutor: executor,
+      onMeasured: (snapshot: any) => measured.push(snapshot)
+    });
+    assert.strictEqual(measured.length, 1, 'a measured approval hands its evidence back');
+    assert.strictEqual(measured[0].claims[0].measured, '{ additions: 4, deletions: 0 }');
+    assert.strictEqual(executor.calls.length, 1);
+
+    // The same plan text, compared against the recorded evidence: nothing runs.
+    // The counter is reset first so the assertion measures THIS comparison.
+    executor.calls.length = 0;
+    await assertPlanBaselineContract({
+      planGenerator: planGeneratorFor(planPath),
+      planPath,
+      workspaceDir: root,
+      commandExecutor: executor,
+      snapshot: measured[0]
+    });
+    assert.strictEqual(executor.calls.length, 0);
+  });
+
+  test('PBC19 a revised claim is refused against the snapshot, naming the claim (#541)', async () => {
+    fs.writeFileSync(
+      planPath,
+      planWithClaim('{ additions: 4, deletions: 0 }', '{ additions: 4, deletions: 0 }'),
+      'utf8'
+    );
+    const executor = executorReturning({ stdout: '{ additions: 4, deletions: 0 }\n' });
+    const measured: any[] = [];
+
+    await assertPlanBaselineContract({
+      planGenerator: planGeneratorFor(planPath),
+      planPath,
+      workspaceDir: root,
+      commandExecutor: executor,
+      onMeasured: (snapshot: any) => measured.push(snapshot)
+    });
+    assert.strictEqual(executor.calls.length, 1);
+
+    // The revised plan declares a different value for the approved claim.
+    fs.writeFileSync(
+      planPath,
+      planWithClaim('{ additions: 99, deletions: 0 }', '{ additions: 4, deletions: 0 }'),
+      'utf8'
+    );
+
+    await assert.rejects(
+      () =>
+        assertPlanBaselineContract({
+          planGenerator: planGeneratorFor(planPath),
+          planPath,
+          workspaceDir: root,
+          commandExecutor: executor,
+          snapshot: measured[0]
+        }),
+      (err: any) => {
+        assert.ok(err instanceof ValidationError, `expected ValidationError, got ${err}`);
+        assert.strictEqual(err.field, 'planBaseline');
+        assert.ok(err.message.includes('DA-METRICS-1'), err.message);
+        return true;
+      }
+    );
+    assert.strictEqual(executor.calls.length, 1, 'the refusal executes nothing');
+  });
 });

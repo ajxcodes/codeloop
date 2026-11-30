@@ -19,6 +19,10 @@ import {
   isWorkspaceMutationBaseline
 } from '../value-objects/workspace-mutation';
 import {
+  PlanBaselineSnapshot,
+  isPlanBaselineSnapshot
+} from '../value-objects/plan-baseline-snapshot';
+import {
   RecordedPlanDeviation,
   hydrateRecordedPlanDeviations,
   planDeviationIdentity,
@@ -148,6 +152,13 @@ export interface StateMachineSnapshot {
    * to the pre-#432 checkpoint (AC7).
    */
   readonly planDeviations?: readonly RecordedPlanDeviation[];
+  /**
+   * The pre-state baseline evidence recorded by the first approval that
+   * measured (issue #541). OPTIONAL: a checkpoint written before this field —
+   * or one that never measured — loads as `null`, which the contract reports as
+   * "no pre-state evidence" rather than treating a post-state tree as one.
+   */
+  readonly planBaselineSnapshot?: PlanBaselineSnapshot | null;
 }
 
 export interface StateStatusSummary {
@@ -206,6 +217,7 @@ export class StateMachine {
   private _pullRequest: RecordedPullRequest | null;
   private _discoveryMutationBaseline: WorkspaceMutationBaseline | null;
   private _planDeviations: RecordedPlanDeviation[];
+  private _planBaselineSnapshot: PlanBaselineSnapshot | null;
 
   constructor(options: {
     stage?: Stage;
@@ -236,6 +248,7 @@ export class StateMachine {
     pullRequest?: RecordedPullRequest | null;
     discoveryMutationBaseline?: WorkspaceMutationBaseline | null;
     planDeviations?: readonly RecordedPlanDeviation[];
+    planBaselineSnapshot?: PlanBaselineSnapshot | null;
   } = {}) {
     this._stage = options.stage || new Stage(STAGE_INITIALIZED);
     this._mode = options.mode || MODE_STANDARD;
@@ -274,6 +287,10 @@ export class StateMachine {
         ? options.discoveryMutationBaseline
         : null;
     this._planDeviations = hydrateRecordedPlanDeviations(options.planDeviations);
+    this._planBaselineSnapshot =
+      options.planBaselineSnapshot && isPlanBaselineSnapshot(options.planBaselineSnapshot)
+        ? options.planBaselineSnapshot
+        : null;
 
     if (options.history && options.history.length > 0) {
       this._history = [...options.history];
@@ -343,11 +360,58 @@ export class StateMachine {
    * Records the approved plan's identity (issue #298). Called on a real
    * approval, and on entering IMPLEMENT from a fresh approval — never on a
    * retry/self-correction re-entry, which must preserve the frozen bytes.
+   *
+   * Issue #541: the pre-state baseline evidence measured in the SAME step is
+   * recorded here too, so the digest and the evidence can never diverge.
    */
-  public recordApprovedPlan(planPath: string | null | undefined, digest: string | null | undefined): void {
+  public recordApprovedPlan(
+    planPath: string | null | undefined,
+    digest: string | null | undefined,
+    baselineSnapshot?: PlanBaselineSnapshot | null
+  ): void {
     this._approvedPlanPath = planPath && planPath.trim() ? planPath.trim() : null;
     this._approvedPlanDigest = digest && digest.trim().length > 0 ? digest : null;
+    if (baselineSnapshot && isPlanBaselineSnapshot(baselineSnapshot)) {
+      this._planBaselineSnapshot = baselineSnapshot;
+    }
     this._updatedAt = new Date().toISOString();
+  }
+
+  /**
+   * The pre-state baseline evidence recorded at approval, or `null` when none
+   * was measured (issue #541).
+   */
+  public get planBaselineSnapshot(): PlanBaselineSnapshot | null {
+    return this._planBaselineSnapshot;
+  }
+
+  /**
+   * Records the pre-state baseline evidence (issue #541).
+   *
+   * Set-only: an omitted or malformed value is a no-op, never a clear, so a
+   * later approval can never erase the evidence it is supposed to compare
+   * against. `reset()` is the ONE place that clears it.
+   */
+  public recordPlanBaselineSnapshot(snapshot: PlanBaselineSnapshot | null | undefined): void {
+    if (!snapshot || !isPlanBaselineSnapshot(snapshot)) return;
+    this._planBaselineSnapshot = snapshot;
+    this._updatedAt = new Date().toISOString();
+  }
+
+  /**
+   * True when an `IMPLEMENT` history entry follows the LAST `APPROVAL` entry
+   * (issue #541): the tree may already carry the implementation, so a
+   * re-approval must compare the plan text with the recorded pre-state evidence
+   * instead of re-measuring live.
+   */
+  public get implementedSinceApproval(): boolean {
+    let lastApproval = -1;
+    let lastImplement = -1;
+    this._history.forEach((entry, index) => {
+      if (entry.stage === STAGE_APPROVAL) lastApproval = index;
+      if (entry.stage === STAGE_IMPLEMENT) lastImplement = index;
+    });
+    return lastApproval !== -1 && lastImplement > lastApproval;
   }
 
   public get triagePayload(): string | null {
@@ -844,6 +908,7 @@ export class StateMachine {
     this._pullRequest = null;
     this._discoveryMutationBaseline = null;
     this._planDeviations = [];
+    this._planBaselineSnapshot = null;
     this._updatedAt = now;
     this._history = [
       {
@@ -912,6 +977,9 @@ export class StateMachine {
       planEmptyParkCount: this._planEmptyParkCount,
       pullRequest: this._pullRequest,
       discoveryMutationBaseline: this._discoveryMutationBaseline,
+      // Issue #541: written only when measured, so a run that never measured a
+      // baseline serializes byte-identically to the pre-#541 checkpoint.
+      ...(this._planBaselineSnapshot ? { planBaselineSnapshot: this._planBaselineSnapshot } : {}),
       // Issue #432 (AC7): written ONLY when non-empty. A conditional spread
       // keeps a run with no deviation byte-identical to the pre-#432 snapshot.
       ...(this._planDeviations.length > 0
@@ -1008,7 +1076,13 @@ export class StateMachine {
         isWorkspaceMutationBaseline(snapshot.discoveryMutationBaseline)
           ? snapshot.discoveryMutationBaseline
           : null,
-      planDeviations: hydrateRecordedPlanDeviations(snapshot.planDeviations)
+      planDeviations: hydrateRecordedPlanDeviations(snapshot.planDeviations),
+      // A legacy checkpoint has no `planBaselineSnapshot` key: it loads as
+      // `null`, which is "no pre-state evidence", never "clean" (issue #541).
+      planBaselineSnapshot:
+        snapshot.planBaselineSnapshot && isPlanBaselineSnapshot(snapshot.planBaselineSnapshot)
+          ? snapshot.planBaselineSnapshot
+          : null
     });
   }
 

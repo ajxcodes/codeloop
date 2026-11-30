@@ -55,7 +55,8 @@ import {
   PreFlightHaltError,
   HALT_TYPE_MISSING_PLAN_DIR,
   formatGateReportSaveFaultNote,
-  formatTransitionRecoveryCommands
+  formatTransitionRecoveryCommands,
+  PlanBaselineSnapshot
 } from '../domain';
 import {
   StateRepository,
@@ -81,6 +82,15 @@ import {
   resolveTestRegisterBaseRef
 } from './plan-test-register-contract';
 import { assertPlanEvidenceContract as enforcePlanEvidenceContract } from './plan-evidence-contract';
+
+/** A mutable holder for the pre-state evidence measured in this transition. */
+interface BaselineSink {
+  measured: PlanBaselineSnapshot | null;
+}
+
+function createBaselineSink(): BaselineSink {
+  return { measured: null };
+}
 
 export interface TransitionParams {
   readonly targetStage: string | StageName;
@@ -171,6 +181,15 @@ export class TransitionStageUseCase {
     }
 
     const prevStage = sm.currentStage;
+    // Issue #541: capture "already implemented" BEFORE `sm.transition` below
+    // pushes THIS transition's own history row. Read after the transition, an
+    // `APPROVAL -> IMPLEMENT` hop would make a legacy digest-only checkpoint
+    // look implemented (a false migration refusal, disagreeing with
+    // `codeloop implement`), and an `IMPLEMENT -> PLAN -> APPROVAL` hop would
+    // look unimplemented (the migration refusal would be unreachable and the
+    // post-state tree would be re-measured). Mirrors
+    // `start-implementation.ts`'s own before-the-transition capture.
+    const implementedBefore = sm.implementedSinceApproval;
     // Issue #284 (AC5): ONE wait measurement, taken by the ONLY code that banks
     // wait. `resumeFromGate()` is already a no-op when there is no pause, so it
     // is called unconditionally — the two pause shapes (gate name + timestamp,
@@ -347,11 +366,18 @@ export class TransitionStageUseCase {
     // — the class an operator uses to tell "wrong stage" from "wrong plan".
     // Nothing is persisted and nothing is provisioned on either refusal.
     if (targetStageStr === STAGE_APPROVAL) {
+      const baselineSink = createBaselineSink();
       this.assertGateTargetContract(sm, params, { freshApproval: true });
       // Issues #388: a protocol that dies at seed can never be approved, and a
       // declared baseline must be measured before it becomes normative.
       this.assertSmokeProtocolContract(sm, params, { freshApproval: true });
-      await this.assertPlanBaselineContract(sm, params, { freshApproval: true });
+      await this.assertPlanBaselineContract(
+        sm,
+        params,
+        { freshApproval: true },
+        implementedBefore,
+        baselineSink
+      );
       // Issue #432: a Test Register literal the pinned test contradicts and an
       // AC/checklist target on a path the commit can never contain are both
       // refused HERE, before the digest records the plan as normative.
@@ -362,8 +388,11 @@ export class TransitionStageUseCase {
       // `codeloop implement` is compared against the bytes the operator saw.
       // A refused contract throws before this line, so a refused approval binds
       // no bytes. `--dry-run` records nothing.
+      //
+      // Issue #541: the pre-state baseline evidence rides the same call, so a
+      // later re-approval compares against what THIS gate measured.
       if (!params.dryRun) {
-        this.recordApprovedPlanDigest(sm, params, { freshApproval: true });
+        this.recordApprovedPlanDigest(sm, params, { freshApproval: true }, baselineSink.measured);
       }
     }
 
@@ -378,6 +407,7 @@ export class TransitionStageUseCase {
     // QUALITY_GATE -> REVIEW loop. Entering IMPLEMENT from a fresh approval
     // records the digest; entering from a retry/self-correction preserves it.
     if (targetStageStr === STAGE_IMPLEMENT) {
+      const baselineSink = createBaselineSink();
       const fromFreshApproval =
         prevStage === STAGE_PLAN || prevStage === STAGE_APPROVAL || prevStage === STAGE_COMPLETED;
       // Issue #421: a checkpoint parked at APPROVAL with a recorded digest is
@@ -399,7 +429,13 @@ export class TransitionStageUseCase {
         }
         this.assertGateTargetContract(sm, params, { freshApproval: true });
         this.assertSmokeProtocolContract(sm, params, { freshApproval: true });
-        await this.assertPlanBaselineContract(sm, params, { freshApproval: true });
+        await this.assertPlanBaselineContract(
+          sm,
+          params,
+          { freshApproval: true },
+          implementedBefore,
+          baselineSink
+        );
         this.assertPlanTestRegisterContract(sm, params, { freshApproval: true });
         this.assertPlanEvidenceContract(sm, params, { freshApproval: true });
       }
@@ -408,7 +444,12 @@ export class TransitionStageUseCase {
         !approvedAtGate &&
         (fromFreshApproval || !sm.approvedPlanDigest)
       ) {
-        this.recordApprovedPlanDigest(sm, params, { freshApproval: fromFreshApproval });
+        this.recordApprovedPlanDigest(
+          sm,
+          params,
+          { freshApproval: fromFreshApproval },
+          baselineSink.measured
+        );
       }
     }
 
@@ -901,7 +942,9 @@ export class TransitionStageUseCase {
   private async assertPlanBaselineContract(
     sm: StateMachine,
     params: TransitionParams,
-    resolvedOptions: { freshApproval?: boolean } = {}
+    resolvedOptions: { freshApproval?: boolean } = {},
+    implementedBefore: boolean,
+    sink?: BaselineSink
   ): Promise<void> {
     const resolved = this.resolveCurrentPlan(sm, params, resolvedOptions);
     if (!resolved) return;
@@ -910,7 +953,16 @@ export class TransitionStageUseCase {
       planPath: resolved.planPath,
       workspaceDir: params.workspaceDir || process.cwd(),
       commandExecutor: this.commandExecutor,
-      dryRun: params.dryRun
+      dryRun: params.dryRun,
+      // Issue #541: a recorded snapshot decides re-approval; a legacy checkpoint
+      // that already implemented is refused instead of re-measured.
+      // `implementedBefore` is captured BEFORE `sm.transition`, so this
+      // transition's own history row cannot invert the verdict.
+      snapshot: sm.planBaselineSnapshot,
+      priorApprovalWithoutSnapshot: sm.approvedPlanDigest !== null && implementedBefore,
+      onMeasured: (snapshot) => {
+        if (sink) sink.measured = snapshot;
+      }
     });
   }
 
@@ -972,13 +1024,18 @@ export class TransitionStageUseCase {
   private recordApprovedPlanDigest(
     sm: StateMachine,
     params: TransitionParams,
-    resolvedOptions: { freshApproval?: boolean } = {}
+    resolvedOptions: { freshApproval?: boolean } = {},
+    baselineSnapshot?: PlanBaselineSnapshot | null
   ): void {
     const resolved = this.resolveCurrentPlan(sm, params, resolvedOptions);
     if (!resolved) return;
     const digest = this.hashPlan(resolved.planPath);
     if (digest) {
-      sm.recordApprovedPlan(resolved.planPath, digest);
+      // Issue #541: the digest and the measured pre-state evidence are one
+      // in-memory step, so the checkpoint can never carry one without the other.
+      sm.recordApprovedPlan(resolved.planPath, digest, baselineSnapshot);
+      return;
     }
+    if (baselineSnapshot) sm.recordPlanBaselineSnapshot(baselineSnapshot);
   }
 }

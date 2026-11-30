@@ -507,6 +507,46 @@ describe('Approved plan digest state (issue #298)', () => {
     assert.strictEqual(sm.approvedPlanDigest, null);
     assert.strictEqual(sm.approvedPlanPath, null);
   });
+
+  // Issue #541: the pre-state baseline evidence is serialised with the digest
+  // it was measured alongside, and a legacy checkpoint has none.
+  test('SM-D4: the pre-state baseline snapshot round-trips and a legacy checkpoint loads none (#541)', () => {
+    const capturedAt = new Date().toISOString();
+    const snapshot = {
+      planPath: '/repo/artifacts/plans/41/implementation_plan.md',
+      capturedAt,
+      stage: STAGE_APPROVAL,
+      claims: [
+        {
+          id: 'DA-METRICS-1',
+          line: 9,
+          command: 'grep -c . count.txt',
+          declared: '14',
+          output: '14',
+          measured: '14',
+          workspaceDir: '/repo',
+          capturedAt
+        }
+      ]
+    };
+
+    const sm = StateMachine.fromSnapshot(snapshotWithoutDigest());
+    sm.recordApprovedPlan('/repo/plan.md', 'sha256-abc', snapshot);
+
+    const serialized = sm.toSnapshot();
+    assert.strictEqual(serialized.planBaselineSnapshot.claims.length, 1);
+
+    const reloaded = StateMachine.fromSnapshot(serialized);
+    assert.strictEqual(reloaded.planBaselineSnapshot.claims.length, 1);
+    assert.strictEqual(reloaded.planBaselineSnapshot.claims[0].declared, '14');
+
+    // A legacy checkpoint (no key at all) loads `null`: no pre-state evidence.
+    assert.strictEqual(StateMachine.fromSnapshot(snapshotWithoutDigest()).planBaselineSnapshot, null);
+
+    // `reset` is the ONE place that clears it.
+    reloaded.reset('standard', 41);
+    assert.strictEqual(reloaded.planBaselineSnapshot, null);
+  });
 });
 
 // #339 (item 11 / T10.1 / AC-3.5): `mode: plan` describes the PLAN phase. The

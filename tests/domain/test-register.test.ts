@@ -295,4 +295,65 @@ describe('Test Register (issue #432)', () => {
       ]
     );
   });
+
+  // -------------------------------------------------------------------------
+  // Issue #555 (#540): the brace scan must skip comments, so a comment
+  // apostrophe or a `}` inside a comment cannot fabricate a block over-run.
+  // -------------------------------------------------------------------------
+
+  test('TRD14 the brace scan skips line and block comments (#540)', () => {
+    const lineComment = [
+      'describe("d", () => {',
+      '  test("pinned", () => {',
+      "    // it's a comment with a } brace",
+      '    assert.strictEqual(result.currentStage, "STAGE_PLAN");',
+      '  });',
+      '  test("later", () => { assert.strictEqual(result.currentStage, "STAGE_COMMIT"); });',
+      '});'
+    ].join('\n');
+    const block = extractTestBlock(lineComment, 'pinned');
+    assert.ok(block);
+    assert.strictEqual(block.line, 2);
+    assert.strictEqual(block.text.includes('later'), false);
+
+    const blockComment = [
+      'test("braced", () => {',
+      '  /* } " an unbalanced quote in a block comment */',
+      '  assert.strictEqual(state, "OK");',
+      '});',
+      'test("after", () => { assert.strictEqual(state, "LATER"); });'
+    ].join('\n');
+    const braced = extractTestBlock(blockComment, 'braced');
+    assert.ok(braced);
+    assert.strictEqual(braced.text.includes('LATER'), false);
+
+    // A comment marker inside a string stays data.
+    const urlInString = [
+      'test("url", () => {',
+      '  const url = "http://example.test/a";',
+      '  assert.strictEqual(url.length > 0, true);',
+      '});'
+    ].join('\n');
+    assert.ok(extractTestBlock(urlInString, 'url'));
+  });
+
+  test('TRD15 a comment apostrophe no longer fabricates a contradiction (#540)', () => {
+    const source = [
+      'describe("d", () => {',
+      '  test("pinned-contradiction", () => {',
+      "    // it's a comment with a } brace",
+      '    assert.strictEqual(result.currentStage, "STAGE_PLAN");',
+      '  });',
+      '  test("later-contradiction", () => { assert.strictEqual(result.currentStage, "STAGE_COMMIT"); });',
+      '});'
+    ].join('\n');
+    const block = extractTestBlock(source, 'pinned-contradiction');
+    assert.ok(block);
+    const contradiction = findContradiction(
+      ['`assert.strictEqual(result.currentStage, STAGE_PLAN)`'],
+      block.text,
+      block.line
+    );
+    assert.strictEqual(contradiction, null);
+  });
 });
