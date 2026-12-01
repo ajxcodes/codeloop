@@ -54,6 +54,7 @@ export {
 export type { PrFeedbackClassification, PrFeedbackLike } from './triage-feedback';
 export * from './sync';
 export * from './abort-pipeline';
+export * from './signal-policy';
 export * from './init-project';
 
 
