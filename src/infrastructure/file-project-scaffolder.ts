@@ -43,6 +43,7 @@ import {
 import {
   classifyDirectory,
   discoverSubprojects,
+  normalizeCommand,
   scanDirectory,
   withWorkingDirectory
 } from './workspace-discovery';
@@ -239,6 +240,13 @@ export class FileProjectScaffolder implements ProjectScaffolderPort {
       subprojectAt(relDir)?.scripts ?? markers.packageScripts;
 
     const hasServices = markers.dockerCompose || markers.migrationTool !== null || markers.e2eTool !== null;
+
+    // #483: a smoke step that re-runs a gate command adds no evidence and made
+    // `codeloop init` schedule Playwright twice. The simple-project branch below
+    // deliberately reuses the test gate, so this comparison is scoped to the
+    // e2e-smoke step only.
+    const gateCommandKeys = new Set(gates.map((gate) => normalizeCommand(gate.command)));
+
     if (hasServices) {
       if (markers.dockerCompose) {
         setup = 'docker compose up -d';
@@ -270,11 +278,14 @@ export class FileProjectScaffolder implements ProjectScaffolderPort {
           : markers.e2eTool === 'cypress'
             ? 'npx cypress run'
             : 'npx playwright test --grep @smoke';
-        steps.push({
-          id: 'e2e-smoke',
-          label: 'E2E smoke test',
-          command: withWorkingDirectory(e2ePath ?? '', e2eCommand)
-        });
+        const command = withWorkingDirectory(e2ePath ?? '', e2eCommand);
+        if (!gateCommandKeys.has(normalizeCommand(command))) {
+          steps.push({
+            id: 'e2e-smoke',
+            label: 'E2E smoke test',
+            command
+          });
+        }
       }
     } else if (testGate) {
       steps.push({ id: testGate.id, label: testGate.label, command: testGate.command });

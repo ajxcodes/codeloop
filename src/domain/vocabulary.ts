@@ -516,6 +516,20 @@ export const DOTNET_EXTENSIONS = Object.freeze([
 ] as const);
 
 
+/**
+ * .NET project-file extensions a scoped `dotnet test` may target (#483).
+ *
+ * Derived from `DOTNET_EXTENSIONS` — the list the directory classifier itself
+ * produces — minus the solution marker, which `pickDotnetManifest` prefers
+ * above project files. Deriving (instead of re-declaring literals) stops the
+ * manifest list from naming an extension the classifier can never yield; the
+ * old list carried `.vbproj`, which `DOTNET_EXTENSIONS` never matches.
+ */
+export const DOTNET_PROJECT_EXTENSIONS: readonly string[] = Object.freeze(
+  DOTNET_EXTENSIONS.filter((extension) => extension !== MARKER_EXT_SLN)
+);
+
+
 // Ecosystem Priority Numbers
 export const PRIORITY_ECOSYSTEM_NODE = 1 as const;
 

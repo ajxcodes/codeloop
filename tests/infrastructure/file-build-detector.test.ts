@@ -25,7 +25,9 @@ const {
   ECOSYSTEM_UNKNOWN,
   DEFAULT_GATE_COMMANDS,
   CMD_ID_ACT,
-  CMD_LABEL_ACT
+  CMD_LABEL_ACT,
+  DOTNET_EXTENSIONS,
+  DOTNET_PROJECT_EXTENSIONS
 } = require('../../dist');
 
 describe('FileBuildDetector (Infrastructure Layer)', () => {
@@ -1354,5 +1356,57 @@ describe('FileBuildDetector - polyglot subproject discovery (#334)', () => {
     const detected = await new FileBuildDetector().detect(dir);
 
     assert.deepStrictEqual(commands(detected), ['npm run typecheck', 'npm test']);
+  });
+
+  test('FBD-483-1 a non-gate umbrella script cannot drop another stack gate (#483 AC2)', async () => {
+    write(
+      'package.json',
+      JSON.stringify({
+        name: 'hybrid',
+        scripts: { test: 'node --test', 'test:all': 'npm test && mvn test' }
+      })
+    );
+    write('pom.xml', '<project></project>');
+
+    const detected = await new FileBuildDetector().detect(dir);
+
+    assert.deepStrictEqual(commands(detected), ['npm test', 'mvn test']);
+  });
+
+  test('FBD-483-2 a script body an emitted gate runs still suppresses the duplicate gate (#483 AC2)', async () => {
+    write('package.json', JSON.stringify({ name: 'hybrid', scripts: { test: 'mvn test' } }));
+    write('pom.xml', '<project></project>');
+
+    const detected = await new FileBuildDetector().detect(dir);
+
+    assert.deepStrictEqual(commands(detected), ['npm test']);
+  });
+
+  test('FBD-483-3 the manifest list is the classifier list minus the solution marker (#483 AC3)', () => {
+    assert.deepStrictEqual(
+      [...DOTNET_PROJECT_EXTENSIONS],
+      DOTNET_EXTENSIONS.filter((extension: string) => extension !== '.sln')
+    );
+    assert.strictEqual(DOTNET_PROJECT_EXTENSIONS.includes('.vbproj'), false);
+  });
+
+  test('FBD-483-4 a scoped .NET gate targets a .fsproj the classifier produced (#483 AC3)', async () => {
+    write('projects/api/Z.csproj', '<Project></Project>');
+    write('projects/api/App.fsproj', '<Project></Project>');
+
+    const detected = await new FileBuildDetector().detect(dir);
+
+    assert.deepStrictEqual(commands(detected), ['dotnet test projects/api/App.fsproj']);
+  });
+
+  test('FBD-483-5 a .vbproj-only directory is not a .NET subproject (#483 AC3)', async () => {
+    write('projects/legacy/App.vbproj', '<Project></Project>');
+
+    const detected = await new FileBuildDetector().detect(dir);
+
+    assert.deepStrictEqual(
+      commands(detected).filter((command) => command.startsWith('dotnet')),
+      []
+    );
   });
 });
