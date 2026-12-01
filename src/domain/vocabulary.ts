@@ -272,6 +272,15 @@ export const ENV_NODE_TEST_CONTEXT = 'NODE_TEST_CONTEXT' as const;
 export const ENV_ALLOW_WORKTREE_ISSUE_MISMATCH = 'AGYLOOP_ALLOW_WORKTREE_ISSUE_MISMATCH' as const;
 
 /**
+ * The plan-directory ownership escape hatch (issue #525, #457 AC1).
+ *
+ * Set to `ENV_FLAG_ENABLED` (`1`) to acknowledge a write into a plan directory
+ * owned by another, already-completed issue. One source of truth: the refusal
+ * and acknowledgement messages interpolate THIS constant.
+ */
+export const ENV_ALLOW_FOREIGN_PLAN_DIR = 'AGYLOOP_ALLOW_FOREIGN_PLAN_DIR' as const;
+
+/**
  * The gate's smoke signal (issue #440): set ONLY on the frozen smoke script's
  * execution options, so a checkpoint mutation outside a recognised sandbox is
  * refused at runtime even for a block the static rule could not classify.

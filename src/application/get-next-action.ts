@@ -924,6 +924,12 @@ export class GetNextActionUseCase {
 
         if (sm.pausedAtGate === null) {
           sm.recordPlanDispatch();
+          // Issue #525 (#490): record WHICH subagent this round dispatched, so
+          // the summary can name it and a revision entry cannot inherit it.
+          sm.recordStageDispatch(STAGE_PLAN, {
+            role: subagent.name,
+            model: subagent.model
+          });
           await this.persistDispatchCounter(sm, 'plan', writesEnabled, wouldWrite);
         }
 
@@ -2060,6 +2066,11 @@ export class GetNextActionUseCase {
     // diagnostic, never a dispatch (#282).
     if (sm.currentStage === STAGE_IMPLEMENT && probeReadable && sm.pausedAtGate === null) {
       sm.recordImplementationDispatch();
+      // Issue #525 (#490): stamp the round with the subagent that actually ran.
+      sm.recordStageDispatch(STAGE_IMPLEMENT, {
+        role: subagent.name,
+        model: subagent.model
+      });
       await this.persistDispatchCounter(sm, 'implementation', writesEnabled, wouldWrite);
     }
 

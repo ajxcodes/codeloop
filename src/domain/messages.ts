@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import { STAGE_COMMIT, STAGE_IMPLEMENT, STAGE_QUALITY_GATE, STAGE_REVIEW } from './lifecycle-stages';
 import { GateSmokeCoverageRefusalParams, STATUS_FAILED, VERDICT_INPUT_SOURCE_STDIN } from './gate-verdicts';
-import { BASELINE_COMMAND_CWD_CONTRACT, BASELINE_DECLARED_SHAPE_SENTENCE, HEADING_BASELINE_EVIDENCE, NEW_LIFECYCLE_COMMAND, NODE_RUNTIME_BINARY, PATH_BUNDLED_CRITIQUE_JS, PATH_SIBLING_CRITIQUE_DIR, PATH_USER_DATA_CRITIQUE_DIR, PATH_USER_DATA_CRITIQUE_MAC, PATH_USER_LOCAL_CRITIQUE, REOPEN_COMPLETED_COMMAND, ROOT_BUILD_PROHIBITION_SENTENCE, WORKTREE_GUARD_SIGNAL } from './vocabulary';
+import { BASELINE_COMMAND_CWD_CONTRACT, BASELINE_DECLARED_SHAPE_SENTENCE, ENV_ALLOW_FOREIGN_PLAN_DIR, ENV_FLAG_ENABLED, HEADING_BASELINE_EVIDENCE, NEW_LIFECYCLE_COMMAND, NODE_RUNTIME_BINARY, PATH_BUNDLED_CRITIQUE_JS, PATH_SIBLING_CRITIQUE_DIR, PATH_USER_DATA_CRITIQUE_DIR, PATH_USER_DATA_CRITIQUE_MAC, PATH_USER_LOCAL_CRITIQUE, REOPEN_COMPLETED_COMMAND, ROOT_BUILD_PROHIBITION_SENTENCE, WORKTREE_GUARD_SIGNAL } from './vocabulary';
 import { SMOKE_PROTOCOL_NOT_DECLARED, SMOKE_SANDBOX_MANDATE, SMOKE_SANDBOX_RECOMMENDED_PATH } from './value-objects/smoke-protocol';
 import { COMMAND_CRITIQUE, COMMAND_TRANSITION, FLAG_REFUTE, TOKEN_TEST_METRICS } from './cli-contract';
 import { PLAN_DEVIATION_EXAMPLE, PLAN_DEVIATION_PROSE_LABELS } from './plan-contract';
@@ -78,6 +78,22 @@ export const MSG_PLAN_MODIFIED_DURING_GATE =
 
 export const MSG_PLAN_APPROVED_MISSING =
   'The approved plan is missing or unreadable: {path}. Expected digest {expected}. Restore the approved plan before re-running the gate.' as const;
+
+/**
+ * Appended to the digest refusal when the checkpoint preserved the approved
+ * BYTES (issue #525, #457 AC5). The live file drifted, but the approval it is
+ * compared against is still recoverable from the checkpoint.
+ */
+export const MSG_PLAN_APPROVED_BYTES_PRESERVED =
+  'The approved bytes are preserved in the checkpoint snapshot.' as const;
+
+/** A write into another, already-completed run's plan directory (issue #525). */
+export const MSG_PLAN_DIR_FOREIGN_OWNED =
+  `The plan directory is owned by issue #{owner}: {path}. A completed run's approved plan directory is immutable; choose a different --plan-dir, or set ${ENV_ALLOW_FOREIGN_PLAN_DIR}=${ENV_FLAG_ENABLED} to acknowledge the correction.` as const;
+
+/** The acknowledgement recorded when that escape is used (issue #525). */
+export const MSG_PLAN_DIR_FOREIGN_ACKNOWLEDGED =
+  `Acknowledged (${ENV_ALLOW_FOREIGN_PLAN_DIR}): writing into issue #{owner}'s completed plan directory {path}.` as const;
 
 export const MSG_SMOKE_PROTOCOL_NOT_EXECUTABLE =
   'Manual Smoke Test Protocol is not executable: check "{check}" at plan line {line} violates rule "{rule}": {excerpt}' as const;

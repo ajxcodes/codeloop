@@ -27,7 +27,9 @@ const {
   SUMMARY_STATUS_IN_PROGRESS,
   SUMMARY_STATUS_COMPLETED,
   SUMMARY_STATUS_PENDING,
-  SUMMARY_STATUS_SKIPPED
+  SUMMARY_STATUS_SKIPPED,
+  ENV_ALLOW_FOREIGN_PLAN_DIR,
+  planDirectoryIssue
 } = require('../../dist/domain');
 const { StartPlanningUseCase } = require('../../dist/application');
 const { DEFAULT_CONFIG } = require('../../dist/infrastructure');
@@ -86,6 +88,16 @@ class StateRepositoryDouble implements StateRepository {
 
   public getStateFilePath(): string {
     return '/fake/state.json';
+  }
+
+  /**
+   * Issue #525 (#457 AC1): the plan-directory ownership catalogue. Empty by
+   * default, so every pre-existing test keeps the same fail-open behaviour.
+   */
+  public allStates: any[] = [];
+
+  public listAllStates(): any[] {
+    return this.allStates;
   }
 }
 
@@ -2159,6 +2171,104 @@ describe('StartPlanningUseCase - dry-run plan names (#364)', () => {
       assert.deepStrictEqual(fs.readdirSync(plansDir), [legacy], 'no second folder');
     } finally {
       fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('StartPlanningUseCase plan-directory ownership (#525, #457 AC1)', () => {
+  function completedOwner(planDir: string, issue: number): any {
+    return {
+      version: '1.0.0',
+      currentStage: STAGE_COMPLETED,
+      mode: MODE_STANDARD,
+      issue,
+      planDir,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-01T00:00:00.000Z',
+      history: [{ stage: STAGE_COMPLETED, timestamp: '2026-11-01T00:00:00.000Z' }]
+    };
+  }
+
+  test('a completed foreign directory is refused unless the documented escape is set (#525)', async () => {
+    const stateRepo = new StateRepositoryDouble();
+    const githubGateway = new GitHubGatewayDouble();
+    const configRepo = new ConfigRepositoryDouble();
+    const planGenerator = new PlanGeneratorDouble();
+    const foreignDir = '/fake/plans/522-other';
+    stateRepo.allStates = [completedOwner(foreignDir, 522)];
+    planGenerator.scaffoldPlanDirOverride = foreignDir;
+
+    const useCase = new StartPlanningUseCase(
+      stateRepo,
+      githubGateway,
+      configRepo,
+      planGenerator
+    );
+
+    const previous = process.env[ENV_ALLOW_FOREIGN_PLAN_DIR];
+    delete process.env[ENV_ALLOW_FOREIGN_PLAN_DIR];
+    try {
+      await assert.rejects(
+        () =>
+          useCase.execute({
+            issue: 527,
+            title: 'Task Plan',
+            type: 'feature',
+            skipDiscovery: true,
+            planDir: foreignDir
+          }),
+        /owned by issue #522/
+      );
+      assert.strictEqual(
+        planGenerator.scaffoldedParams,
+        null,
+        'a refused directory must not be scaffolded'
+      );
+    } finally {
+      if (previous === undefined) delete process.env[ENV_ALLOW_FOREIGN_PLAN_DIR];
+      else process.env[ENV_ALLOW_FOREIGN_PLAN_DIR] = previous;
+    }
+  });
+
+  test('the acknowledgement proceeds and records the owner on the PLAN entry (#525)', async () => {
+    const stateRepo = new StateRepositoryDouble();
+    const githubGateway = new GitHubGatewayDouble();
+    const configRepo = new ConfigRepositoryDouble();
+    const planGenerator = new PlanGeneratorDouble();
+    const foreignDir = '/fake/plans/522-other';
+    stateRepo.allStates = [completedOwner(foreignDir, 522)];
+    planGenerator.scaffoldPlanDirOverride = foreignDir;
+
+    const useCase = new StartPlanningUseCase(
+      stateRepo,
+      githubGateway,
+      configRepo,
+      planGenerator
+    );
+
+    const previous = process.env[ENV_ALLOW_FOREIGN_PLAN_DIR];
+    process.env[ENV_ALLOW_FOREIGN_PLAN_DIR] = '1';
+    try {
+      const result = await useCase.execute({
+        issue: 527,
+        title: 'Task Plan',
+        type: 'feature',
+        skipDiscovery: true,
+        planDir: foreignDir
+      });
+
+      assert.strictEqual(result.stateMachine.currentStage, STAGE_PLAN);
+      assert.strictEqual(planGenerator.scaffoldedParams?.planDir, foreignDir);
+      assert.strictEqual(planDirectoryIssue(foreignDir), 522);
+
+      const planEntry = [...result.stateMachine.history]
+        .reverse()
+        .find((entry: any) => entry.stage === STAGE_PLAN);
+      assert.ok(planEntry, 'the run must enter PLAN');
+      assert.strictEqual(planEntry.metadata.foreignPlanDirAcknowledged, 522);
+    } finally {
+      if (previous === undefined) delete process.env[ENV_ALLOW_FOREIGN_PLAN_DIR];
+      else process.env[ENV_ALLOW_FOREIGN_PLAN_DIR] = previous;
     }
   });
 });

@@ -1255,7 +1255,12 @@ describe('StartImplementationUseCase & Subagent Handoff (TypeScript)', () => {
     });
 
     assert.strictEqual(result.stateMachine.currentStage, STAGE_IMPLEMENT);
-    assert.deepStrictEqual(executor.executedCommands, [], '--no-sync must run no command');
+    // The implementation-evidence probe added by #525 may read the worktree; the
+    // contract here is that `--no-sync` performs no SYNC (fetch/pull/push).
+    assert.ok(
+      !executor.executedCommands.some((command) => /git\s+(fetch|pull|push)\b/.test(command)),
+      `--no-sync must run no sync command: ${JSON.stringify(executor.executedCommands)}`
+    );
     assert.ok(
       !capturedProgress.some((message) => message.includes('Syncing')),
       `--no-sync must not announce a sync: ${JSON.stringify(capturedProgress)}`
@@ -1607,7 +1612,13 @@ describe('StartImplementationUseCase - approved plan digest (issue #298)', () =>
     const result = await useCase.execute({ issue: 16, workspaceDir: tempDir });
 
     assert.strictEqual(result.stateMachine.currentStage, STAGE_IMPLEMENT);
-    assert.strictEqual(executor.calls.length, 0, 'the recorded snapshot decides; nothing re-measures');
+    // Issue #525: the implementation-evidence probe reads the worktree, so the
+    // contract is that no BASELINE command re-runs — the recorded snapshot
+    // decides without re-measuring.
+    assert.ok(
+      !executor.calls.some((call: any) => String(call.command).includes('count.txt')),
+      'the recorded snapshot decides; nothing re-measures'
+    );
     assert.strictEqual(
       stateRepo.snapshot?.planBaselineSnapshot?.claims[0].declared,
       '14',
