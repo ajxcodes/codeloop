@@ -17,6 +17,7 @@ const path = require('node:path');
 const { runCli, printHelp } = require('../../dist/presentation/cli');
 const { ResolveSubagentUseCase } = require('../../dist/application');
 const { runCliInSandbox: runCliInSandboxCanonical } = require('../helpers/cli-harness.ts');
+const { makeSandbox: makeSandboxCanonical } = require('../helpers/sandbox.ts');
 const {
   TRIAGE_DISPOSITION_ACTIONS,
   buildDefaultTriageSystemPrompt
@@ -98,11 +99,34 @@ describe('Triage action-list contract (issue #277)', () => {
   test('TA2: the parser rejects an action outside the list', async () => {
     const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'codeloop-triage-actions-'));
     try {
-      const run = await runCliInSandboxCanonical(['triage', 'archive', '--issue', String(ISSUE)], { dir: sandbox.dir });
-      assert.strictEqual(run.code, 1);
-      assert.match(run.stdout + run.stderr, /Unrecognized triage action/);
+      // `list` is not an action: bare `triage` is the only list-mode spelling
+      // (issue #556 / #534).
+      for (const action of ['archive', 'list']) {
+        const run = await runCliInSandboxCanonical(['triage', action, '--issue', String(ISSUE)], { dir: sandbox.dir });
+        assert.strictEqual(run.code, 1);
+        assert.match(run.stdout + run.stderr, /Unrecognized triage action/);
+      }
     } finally {
       fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  test('TA7: bare triage is list mode while triage list is rejected (#534)', async () => {
+    const sandbox = makeSandboxCanonical({
+      prefix: 'codeloop-triage-list-',
+      dirName: '',
+      initialCommit: 'chore: seed'
+    });
+    try {
+      const listMode = await runCliInSandboxCanonical(['triage'], { dir: sandbox.dir });
+      assert.strictEqual(listMode.code, 0);
+      assert.match(listMode.stdout, /Read-only list mode/);
+
+      const rejected = await runCliInSandboxCanonical(['triage', 'list'], { dir: sandbox.dir });
+      assert.strictEqual(rejected.code, 1);
+      assert.match(rejected.stdout + rejected.stderr, /Unrecognized triage action 'list'/);
+    } finally {
+      sandbox.cleanup();
     }
   });
 

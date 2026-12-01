@@ -15,11 +15,17 @@ const {
   hasCommitAfter,
   writeBuildStamp,
   detectStaleDist,
+  isUnsafeWriteInvocation,
   STALE_UNSAFE_WRITE_COMMANDS,
   TRIAGE_WRITE_ACTIONS,
   WORKTREE_WRITE_SUBCOMMANDS,
   VALUE_FLAGS,
 } = require('../bin/stale-dist.js');
+const {
+  TRIAGE_DISPOSITION_ACTIONS,
+  WORKTREE_SUBCOMMANDS,
+  WORKTREE_WRITE_SUBCOMMANDS: DOMAIN_WORKTREE_WRITE_SUBCOMMANDS,
+} = require('../dist/domain');
 
 interface FixtureOptions {
   stale?: boolean;
@@ -30,6 +36,11 @@ interface FixtureOptions {
    * clone between `npm ci` and `npm run build`.
    */
   dist?: false;
+  /**
+   * Issue #556: `false` leaves `src/` absent entirely — a dist-only extracted
+   * copy, or a checkout whose `src/` was never materialised.
+   */
+  src?: false;
 }
 
 interface Fixture {
@@ -42,7 +53,10 @@ interface Fixture {
 function makeFixture(options: FixtureOptions = {}): Fixture {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codeloop-stale-guard-'));
   fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
-  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  const hasSrc = options.src !== false;
+  if (hasSrc) {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  }
   fs.mkdirSync(path.join(dir, 'stub'), { recursive: true });
   for (const name of ['codeloop.js', 'agyloop.js', 'stale-dist.js']) {
     fs.copyFileSync(path.join(ROOT, 'bin', name), path.join(dir, 'bin', name));
@@ -62,7 +76,9 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
         "if(require.main===module){main();}"
     );
   }
-  fs.writeFileSync(path.join(dir, 'src', 'x.ts'), 'export const x = 1;\n');
+  if (hasSrc) {
+    fs.writeFileSync(path.join(dir, 'src', 'x.ts'), 'export const x = 1;\n');
+  }
   const past = new Date(Date.now() - 120_000);
   const now = new Date();
   if (hasDist) {
@@ -72,12 +88,14 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
       options.stale === false ? now : past
     );
   }
-  fs.utimesSync(
-    path.join(dir, 'src', 'x.ts'),
-    options.stale === false ? past : now,
-    options.stale === false ? past : now
-  );
-  if (options.stamp && hasDist) {
+  if (hasSrc) {
+    fs.utimesSync(
+      path.join(dir, 'src', 'x.ts'),
+      options.stale === false ? past : now,
+      options.stale === false ? past : now
+    );
+  }
+  if (options.stamp && hasDist && hasSrc) {
     writeBuildStamp(dir);
     if (options.stamp !== 'match') {
       fs.appendFileSync(path.join(dir, 'src', 'x.ts'), 'export const y = 2;\n');
@@ -175,7 +193,7 @@ describe('Stale build refusal', () => {
   test('runs read-only commands on a stale source checkout with the notice (AC3)', () => {
     const fixture = makeFixture();
     try {
-      for (const argv of [['next'], ['status'], ['triage', 'list']]) {
+      for (const argv of [['next'], ['status'], ['triage']]) {
         const res = spawnLauncher(fixture, 'codeloop.js', argv);
         assert.strictEqual(res.status, 0, `'${argv.join(' ')}' must succeed:\n${res.stderr}`);
         assert.ok(
@@ -225,14 +243,46 @@ describe('Stale build refusal', () => {
     }
   });
 
-  test('keeps triage list mode, triage --help, worktree list and worktree prune runnable on a stale checkout (AC2, #497)', () => {
+  test('refuses worktree prune on a stale checkout before dist loads (#532 F1)', () => {
+    const fixture = makeFixture();
+    try {
+      const res = spawnLauncher(fixture, 'codeloop.js', ['worktree', 'prune']);
+      assert.strictEqual(res.status, 1);
+      assert.ok(res.stderr.includes("Refusing to run 'worktree prune'"));
+      assert.strictEqual(fs.existsSync(fixture.sentinel), false, 'dist/presentation/cli.js must not load');
+      assert.strictEqual(fs.existsSync(fixture.gitLog), false, 'no git command may run');
+    } finally {
+      fs.rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  test('classifies worktree prune as a write (#532 F1)', () => {
+    assert.strictEqual(isUnsafeWriteInvocation('worktree', 'prune'), true);
+    assert.strictEqual(isUnsafeWriteInvocation('worktree', 'list'), false);
+    assert.strictEqual(isUnsafeWriteInvocation('worktree', 'clean'), true);
+  });
+
+  test("pins the guard's unsafe-action sets to the domain vocabulary (#532 F3)", () => {
+    assert.deepStrictEqual([...TRIAGE_WRITE_ACTIONS], [...TRIAGE_DISPOSITION_ACTIONS]);
+    assert.deepStrictEqual([...WORKTREE_WRITE_SUBCOMMANDS], [...DOMAIN_WORKTREE_WRITE_SUBCOMMANDS]);
+    for (const action of TRIAGE_DISPOSITION_ACTIONS) {
+      assert.strictEqual(isUnsafeWriteInvocation('triage', action), true);
+    }
+    for (const subcommand of WORKTREE_SUBCOMMANDS) {
+      assert.strictEqual(
+        isUnsafeWriteInvocation('worktree', subcommand),
+        DOMAIN_WORKTREE_WRITE_SUBCOMMANDS.includes(subcommand)
+      );
+    }
+  });
+
+  test('keeps triage list mode, triage --help and worktree list runnable on a stale checkout (AC2, #497)', () => {
     const fixture = makeFixture();
     try {
       for (const argv of [
-        ['triage', 'list'],
+        ['triage'],
         ['triage', '--help'],
         ['worktree', 'list'],
-        ['worktree', 'prune'],
       ]) {
         const res = spawnLauncher(fixture, 'codeloop.js', argv);
         assert.strictEqual(res.status, 0, `'${argv.join(' ')}' must succeed:\n${res.stderr}`);
@@ -255,7 +305,6 @@ describe('Stale build refusal', () => {
   test('classifies triage and worktree sub-actions like parseArguments (AC3, #497)', () => {
     const triageRows = [
       ['triage'],
-      ['triage', 'list'],
       ['triage', 'dismiss', '--issue', '521', '-m', 'x'],
       ['--issue', '521', 'triage', 'dismiss'],
       ['521', 'triage', 'plan'],
@@ -273,6 +322,7 @@ describe('Stale build refusal', () => {
       ['worktree'],
       ['worktree', 'list'],
       ['worktree', 'clean'],
+      ['worktree', 'prune'],
       ['worktree', 'remove', '521'],
       ['--issue', '521', 'worktree', 'rm', '5'],
     ];
@@ -291,7 +341,7 @@ describe('Stale build refusal', () => {
       [...TRIAGE_WRITE_ACTIONS],
       ['implement', 'plan', 'discovery', 'completed', 'dismiss']
     );
-    assert.deepStrictEqual([...WORKTREE_WRITE_SUBCOMMANDS], ['clean', 'remove', 'rm']);
+    assert.deepStrictEqual([...WORKTREE_WRITE_SUBCOMMANDS], ['clean', 'prune', 'remove', 'rm']);
   });
 
   test('refuses every command with a build diagnostic when dist/ is absent (AC1, #474)', () => {
@@ -340,6 +390,70 @@ describe('Stale build refusal', () => {
         );
         assert.strictEqual(fs.existsSync(fixture.sentinel), false, 'dist/presentation/cli.js must not load');
       }
+    } finally {
+      fs.rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  test('refuses every command with a build diagnostic when src/ and dist/ are both absent (#532 F2)', () => {
+    const fixture = makeFixture({ src: false, dist: false });
+    try {
+      for (const argv of [
+        ['sync'],
+        ['release', 'phase/6-codeloop'],
+        ['commit'],
+        ['triage', 'dismiss', '--issue', '521', '-m', 'x'],
+        ['abort'],
+        ['worktree', 'clean'],
+        ['worktree', 'prune'],
+        ['next'],
+      ]) {
+        const res = spawnLauncher(fixture, 'codeloop.js', argv);
+        assert.strictEqual(res.status, 1, `'${argv.join(' ')}' must exit 1:\n${res.stdout}\n${res.stderr}`);
+        assert.ok(
+          res.stderr.includes('npm run build'),
+          `'${argv.join(' ')}' must name 'npm run build':\n${res.stderr}`
+        );
+        assert.ok(
+          !res.stderr.includes('MODULE_NOT_FOUND'),
+          `'${argv.join(' ')}' must not surface a raw MODULE_NOT_FOUND:\n${res.stderr}`
+        );
+        assert.strictEqual(fs.existsSync(fixture.sentinel), false);
+      }
+    } finally {
+      fs.rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  test('prints static usage for --help and --version when src/ and dist/ are both absent (#532 F2)', () => {
+    const fixture = makeFixture({ src: false, dist: false });
+    try {
+      for (const argv of [['--help'], ['--version']]) {
+        const res = spawnLauncher(fixture, 'codeloop.js', argv);
+        assert.strictEqual(res.status, 0, `'${argv.join(' ')}' must exit 0:\n${res.stderr}`);
+        assert.ok(res.stdout.includes('Usage: codeloop'), `'${argv.join(' ')}' must print usage:\n${res.stdout}`);
+        assert.ok(
+          res.stdout.includes('npm run build'),
+          `'${argv.join(' ')}' must name 'npm run build':\n${res.stdout}`
+        );
+        assert.ok(
+          !res.stderr.includes('MODULE_NOT_FOUND'),
+          `'${argv.join(' ')}' must not surface a raw MODULE_NOT_FOUND:\n${res.stderr}`
+        );
+        assert.strictEqual(fs.existsSync(fixture.sentinel), false);
+      }
+    } finally {
+      fs.rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  test('runs a dist-only extracted copy with no src/ (#532 F2)', () => {
+    const fixture = makeFixture({ src: false });
+    try {
+      const res = spawnLauncher(fixture, 'codeloop.js', ['sync']);
+      assert.strictEqual(res.status, 0, `A dist-only copy must run:\n${res.stderr}`);
+      assert.ok(res.stdout.includes('STUB-SUCCESS'));
+      assert.strictEqual(detectStaleDist(fixture.dir).method, 'absent');
     } finally {
       fs.rmSync(fixture.dir, { recursive: true, force: true });
     }
@@ -396,9 +510,10 @@ describe('Stale build refusal', () => {
       ['--help'],
       ['--version'],
       ['next'],
-      ['triage', 'list'],
+      ['triage'],
       ['triage', 'dismiss', '--issue', '521', '-m', 'x'],
       ['worktree', 'clean'],
+      ['worktree', 'prune'],
       ['worktree', 'remove', '521'],
       ['abort'],
     ];

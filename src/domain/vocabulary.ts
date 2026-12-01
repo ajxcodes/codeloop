@@ -1251,6 +1251,33 @@ export type TriageDispositionAction = (typeof TRIAGE_DISPOSITION_ACTIONS)[number
 
 
 /**
+ * The worktree subcommand vocabulary (issue #556).
+ *
+ * ONE definition for everything that names a worktree subcommand: the CLI
+ * validates against it, and `bin/stale-dist.js` keeps an executable copy that a
+ * test pins to this list. `list` is the only read-only subcommand; `clean` and
+ * `prune` share `ManageWorktreeUseCase.clean`, which runs `git worktree prune`
+ * and removes orphan directories (a git write).
+ */
+export const WORKTREE_SUBCOMMANDS: readonly string[] = Object.freeze([
+  'list',
+  'clean',
+  'prune',
+  'remove',
+  'rm'
+]);
+
+
+/** The write subset of {@link WORKTREE_SUBCOMMANDS}. */
+export const WORKTREE_WRITE_SUBCOMMANDS: readonly string[] = Object.freeze([
+  'clean',
+  'prune',
+  'remove',
+  'rm'
+]);
+
+
+/**
  * The ONE routing-command template the triage directive names (issue #241, D1).
  *
  * The dispatched prompt and the operator-facing surfaces are both built from

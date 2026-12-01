@@ -164,6 +164,8 @@ import {
   // Issue #241 (D1/D4): ONE action vocabulary + ONE formatter for the parser,
   // the error text, `--help`, the read-only hint and the stage precondition.
   TRIAGE_DISPOSITION_ACTIONS,
+  // Issue #556: ONE worktree subcommand vocabulary, shared with the guard pin.
+  WORKTREE_SUBCOMMANDS,
   formatTriageActionList,
   formatTriageActionSideEffects,
   MSG_TRIAGE_ROUTING_REQUIRES_GATE,
@@ -3042,6 +3044,15 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
     case 'worktree': {
       const manageWorktreeUseCase = new ManageWorktreeUseCase(worktreeManager, stateRepo);
       const sub = options.worktreeSubcommand || 'list';
+      // Issue #556: ONE vocabulary. The parser validates against the domain
+      // registry, so the accepted set and the error text cannot drift from it.
+      if (!WORKTREE_SUBCOMMANDS.includes(sub)) {
+        const usage = WORKTREE_SUBCOMMANDS
+          .map((candidate) => (candidate === 'remove' || candidate === 'rm' ? `${candidate} <task-id>` : candidate))
+          .join(', ');
+        console.error(`Unknown worktree subcommand: '${sub}'. Valid subcommands: ${usage}\n`);
+        return EXIT_CODE_FAILURE;
+      }
 
       if (sub === 'list') {
         const res = await manageWorktreeUseCase.list({
@@ -3192,8 +3203,8 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
           return EXIT_CODE_FAILURE;
         }
       }
-
-      console.error(`Unknown worktree subcommand: '${sub}'. Valid subcommands: list, clean, prune, remove <task-id>\n`);
+      // Every member of WORKTREE_SUBCOMMANDS is handled above; this keeps the
+      // case terminal if the registry grows without a dispatch branch.
       return EXIT_CODE_FAILURE;
     }
 

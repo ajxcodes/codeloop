@@ -426,7 +426,7 @@ describe('DiscoveryReport Value Object (issue #237)', () => {
     assert.strictEqual(report.filledKeyCount, 1);
   });
 
-  test('T7 CALIBRATION: genuine reports are detected regardless of shape', (t: any) => {
+  test('T11 CALIBRATION: the tracked fixture corpus is detected regardless of shape (fresh-clone safe)', () => {
     // The verification probe the reviewer asked for, kept as a test so the
     // calibration cannot silently regress.
     //
@@ -438,14 +438,10 @@ describe('DiscoveryReport Value Object (issue #237)', () => {
     // `DiscoveryReport`): a regression that collapsed the predicate must show
     // up as missed reports, not shrink the "genuine" set.
     //
-    // `artifacts/` is gitignored, so a fresh clone has no corpus — the probe is
-    // meaningful only where the developer actually ran the pipeline. Skip
-    // rather than fail there.
-    const plansDir = path.resolve(__dirname, '../../artifacts/plans');
-    if (!fs.existsSync(plansDir)) {
-      t.skip('artifacts/plans is absent (fresh clone); calibration needs a real corpus');
-      return;
-    }
+    // The corpus is TRACKED under tests/fixtures/ (issue #556 / #528), so a
+    // fresh clone runs this test instead of skipping it.
+    const corpusDir = path.resolve(__dirname, '../fixtures/discovery-calibration');
+    assert.ok(fs.existsSync(corpusDir), 'the tracked calibration corpus must exist');
 
     const corpus: string[] = [];
     const walk = (dir: string): void => {
@@ -458,11 +454,7 @@ describe('DiscoveryReport Value Object (issue #237)', () => {
         }
       }
     };
-    walk(plansDir);
-    if (corpus.length === 0) {
-      t.skip('no discovery reports in artifacts/plans yet');
-      return;
-    }
+    walk(corpusDir);
 
     /**
      * Section bodies whose NON-bullet prose is substantive. The bullet filter
@@ -502,20 +494,13 @@ describe('DiscoveryReport Value Object (issue #237)', () => {
       (filledKeyValues(text) >= 3 || substantiveSectionBodies(text).length >= 2);
 
     const genuine = corpus.filter((f: string) => isGenuine(fs.readFileSync(f, 'utf8')));
-    assert.ok(genuine.length > 0, 'the corpus must contain at least one genuine RCA report');
-
-    // The calibration is meaningful only where the developer actually ran the
-    // pipeline enough times.
-    if (genuine.length < 5) {
-      t.skip(`corpus too small to calibrate (${genuine.length} genuine reports)`);
-      return;
-    }
+    assert.ok(genuine.length >= 5, `expected >= 5 genuine calibration reports, got ${genuine.length}`);
 
     const missed = genuine.filter(
       (f: string) => !DiscoveryReport.fromMarkdown(fs.readFileSync(f, 'utf8')).isPopulated
     );
     assert.deepStrictEqual(
-      missed.map((f: string) => path.relative(plansDir, f)),
+      missed.map((f: string) => path.relative(corpusDir, f)),
       [],
       'genuine RCA reports must not be scored as unpopulated scaffolds'
     );
@@ -527,7 +512,7 @@ describe('DiscoveryReport Value Object (issue #237)', () => {
       assert.strictEqual(
         DiscoveryReport.fromMarkdown(fs.readFileSync(file, 'utf8')).isPopulated,
         true,
-        `${path.relative(plansDir, file)} is heading-shaped and must be accepted`
+        `${path.relative(corpusDir, file)} is heading-shaped and must be accepted`
       );
     }
 
