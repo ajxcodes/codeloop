@@ -1,0 +1,369 @@
+import { CliOptions } from './types';
+import { parseArguments, printHelp } from './parsing';
+import { renderAbortDryRun, renderAbortQuarantine } from './renderers';
+import { installStreamErrorGuards } from './runtime-guards';
+import { decideSignalDisposition, AbortPipelineUseCase, recordedWorktreePath, resolveSignalAbortMode, SIGNAL_ABORT_ENV } from '../../application';
+import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePlanGenerator } from '../../infrastructure';
+import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS } from '../../domain';
+import * as fs from 'fs';
+import { formatPreservedTermination } from '../signal-termination';
+import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope } from '../cli-flags';
+import * as path from 'path';
+import { createCommandContext } from './context';
+import { dispatch } from './dispatch';
+
+/**
+ * Flushes stdout and stderr before exiting (issue #542).
+ *
+ * `process.exit` truncates a pipe write that is still queued; an empty write's
+ * callback fires once the stream has drained, and a 250 ms timer is the
+ * fallback so a wedged stream cannot keep a terminated process alive forever.
+ */
+async function exitAfterFlush(code: number): Promise<void> {
+  await new Promise<void>((resolve) => {
+    let pending = 2;
+    const done = (): void => {
+      pending -= 1;
+      if (pending === 0) resolve();
+    };
+    try {
+      process.stdout.write('', done);
+    } catch {
+      done();
+    }
+    try {
+      process.stderr.write('', done);
+    } catch {
+      done();
+    }
+    setTimeout(resolve, 250);
+  });
+  process.exit(code);
+}
+
+export async function main(): Promise<void> {
+  const rawArgs = process.argv.slice(2);
+  let parsedOptions: CliOptions | null = null;
+  try {
+    const parsed = parseArguments(rawArgs);
+    parsedOptions = parsed.options;
+  } catch {
+    // Non-fatal fallback if parsing raw args fails
+  }
+
+  // Issue #542: the FIRST signal decides the disposition. A second delivery
+  // while the first is settling is reported and ignored (the listeners are
+  // `process.on`, not `process.once`) so a half-written stash or audit block
+  // cannot be truncated, and the first disposition's exit code wins (AC9).
+  let terminationStarted = false;
+  let terminationSettled: Promise<void> | null = null;
+
+  const runOperatorAbort = async (
+    issueValue: number | undefined,
+    disposition: ReturnType<typeof decideSignalDisposition>
+  ): Promise<void> => {
+    try {
+      const stateRepo = new FileStateRepository({
+        workspaceDir: parsedOptions?.workspaceDir,
+        issue: issueValue
+      });
+      const abortUseCase = new AbortPipelineUseCase({
+        stateRepo,
+        commandExecutor: new ProcessCommandExecutor(),
+        worktreeManager: new GitWorktreeManager(),
+        planGenerator: new FilePlanGenerator()
+      });
+      const result = await abortUseCase.execute({
+        workspaceDir: parsedOptions?.workspaceDir,
+        issue: issueValue,
+        force: disposition.force,
+        quarantine: parsedOptions?.quarantine === true,
+        noQuarantine: !disposition.quarantine,
+        dryRun: parsedOptions?.dryRun === true,
+        reason: disposition.reason
+      });
+      if (result.dryRun) {
+        renderAbortDryRun(result);
+      } else {
+        renderAbortQuarantine(result);
+      }
+    } catch (err: unknown) {
+      console.error(
+        `⚠ Signal abort failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    await exitAfterFlush(disposition.exitCode);
+  };
+
+  const runSignalTermination = (signal: string): void => {
+    if (terminationStarted) {
+      console.error('[SIG] Termination already in progress — ignoring this signal.');
+      return;
+    }
+    terminationStarted = true;
+
+    const parsedToken = parseIssueToken(parsedOptions?.issue);
+    const issueValue = parsedToken.kind === 'valid' ? parsedToken.issue : undefined;
+    const stateRepo = new FileStateRepository({
+      workspaceDir: parsedOptions?.workspaceDir,
+      issue: issueValue
+    });
+
+    // Synchronous, best-effort checkpoint read: the disposition must be decided
+    // before the first `await` so `runCli`'s continuation cannot win the exit
+    // race. A corrupt checkpoint (#250) is tolerated — the preserve path must
+    // never throw, and the abort path already handles it.
+    let snapshot: StateMachineSnapshot | null;
+    try {
+      snapshot = stateRepo.load();
+    } catch {
+      snapshot = null;
+    }
+
+    const worktreePath = recordedWorktreePath(snapshot);
+    const stage = snapshot?.currentStage ?? null;
+    const mode = resolveSignalAbortMode({
+      flag: parsedOptions?.signalAbort ?? null,
+      env: process.env[SIGNAL_ABORT_ENV]
+    });
+    const disposition = decideSignalDisposition({
+      signal,
+      mode,
+      stage,
+      hasWorktree: worktreePath !== null,
+      forceRequested: parsedOptions?.force === true,
+      noQuarantineRequested: parsedOptions?.noQuarantine === true
+    });
+
+    if (disposition.kind === 'preserve') {
+      // AC1/AC2: touch no checkpoint, worktree, container or audit state. The
+      // only side effect is forwarding SIGTERM to tracked children — never the
+      // abort protocol's SIGKILL.
+      fs.writeSync(
+        2,
+        formatPreservedTermination({
+          signal,
+          stage,
+          checkpointPath: stateRepo.getStateFilePath(),
+          worktreePath,
+          resumeCommand:
+            issueValue === undefined
+              ? null
+              : `codeloop ${COMMAND_NEXT} --issue ${issueValue}`,
+          abortCommand:
+            issueValue === undefined
+              ? null
+              : `codeloop ${COMMAND_ABORT} --issue ${issueValue}`
+        })
+      );
+      try {
+        ProcessCommandExecutor.killAll('SIGTERM');
+      } catch {
+        // Best-effort: a child that already exited cannot fail the report.
+      }
+      process.exit(disposition.exitCode);
+    }
+
+    // AC4: the banner is printed BEFORE the first await so the operator learns
+    // what is happening even if the abort itself wedges.
+    console.error(
+      `\n[${signal}] Operator abort requested — running the emergency abort protocol...`
+    );
+    terminationSettled = runOperatorAbort(issueValue, disposition);
+  };
+
+  process.on('SIGINT', () => runSignalTermination('SIGINT'));
+  process.on('SIGTERM', () => runSignalTermination('SIGTERM'));
+  if (process.platform !== 'win32') {
+    process.on('SIGUSR1', () => runSignalTermination('SIGUSR1'));
+  }
+
+  try {
+    const code = await runCli(rawArgs);
+    if (terminationStarted) {
+      if (terminationSettled) await terminationSettled;
+      return;
+    }
+    if (code !== 0) {
+      process.exit(code);
+    }
+  } catch (err: unknown) {
+    if (terminationStarted) {
+      if (terminationSettled) await terminationSettled;
+      return;
+    }
+    console.error('Fatal:', err);
+    process.exit(EXIT_CODE_FAILURE);
+  }
+}
+
+export async function runCli(rawArgs: readonly string[] = process.argv.slice(2)): Promise<number> {
+  // Issue #315 (Defect A): FIRST statement, before any command can write. The
+  // guard lives in the entrypoint so `bin/codeloop.js` and every in-process
+  // caller (the dist-level suites included) get it.
+  installStreamErrorGuards();
+
+  const { command, options, unknownFlags } = parseArguments(rawArgs);
+
+  // Issue #248: unknown flags are rejected FIRST — before help, before version
+  // and before any adapter, repository load or command body. A misspelled
+  // `--dry-runn` must never become "no --dry-run at all" (#248 AC-248.9/10).
+  const unknownViolations = validateUnknownFlags(unknownFlags);
+  if (unknownViolations.length > 0) {
+    for (const line of unknownViolations) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  if (options.help) {
+    printHelp();
+    return EXIT_CODE_SUCCESS;
+  }
+
+  if (options.version) {
+    console.log(`codeloop v${CLI_VERSION}`);
+    return EXIT_CODE_SUCCESS;
+  }
+
+  // CHOKEPOINT 1 (issue #250, Scope B). ONE grammar for the `--issue` token,
+  // applied before any command runs and before any checkpoint is read or
+  // written. A token with trailing garbage is REJECTED, never clamped: the
+  // four competing parsers this replaces disagreed about what `999abc` meant
+  // (999 / the root / the literal file `tasks/999abc.json` / silently ignored),
+  // which is how `status` came to read `tasks/999.json` while `halt` wrote
+  // `.agyloop/state.json`.
+  const issueToken = parseIssueToken(options.issue);
+  if (issueToken.kind === 'invalid') {
+    // stderr: stdout stays parseable for `--json` consumers.
+    console.error(`✗ ${issueToken.message}`);
+    return EXIT_CODE_FAILURE;
+  }
+  const issueValue: number | undefined = issueToken.kind === 'valid' ? issueToken.issue : undefined;
+
+  // Treat 'yolo' subcommand or --yolo flag as YOLO execution. Computed BEFORE
+  // the capability gate so the gate sees the command that will actually run.
+  const effectiveCommand = command === null && options.yolo ? 'yolo' : command;
+
+  // Issue #248: a flag the selected command cannot honour is a REFUSAL, not a
+  // silent no-op. Runs before any adapter is constructed, so no mutation is
+  // even possible (#248 AC-248.11).
+  const capabilityViolations = validateCapability({
+    command: effectiveCommand,
+    yolo: options.yolo,
+    worktreeSubcommand: options.worktreeSubcommand,
+    critiqueSubcommand: options.critiqueSubcommand,
+    opencodeSubcommand: options.opencodeSubcommand,
+    dryRun: options.dryRun,
+    json: options.json
+  });
+  if (capabilityViolations.length > 0) {
+    for (const line of capabilityViolations) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #267: plan inputs are scoped to the commands that execute a plan,
+  // and a present-but-valueless flag is a LOUD failure — never a silent
+  // fall-through to a freshly scaffolded plan directory.
+  const planInputViolations = validatePlanInputScope({
+    command: effectiveCommand,
+    planPathRequested: options.planPathRequested,
+    planDirRequested: options.planDirRequested
+  });
+  const planInputMissing: string[] = [];
+  if (options.planPathRequested && options.planPath === null) {
+    planInputMissing.push(
+      `✗ '${FLAG_PLAN_PATH}' was provided without a value. Nothing was changed; supply a plan file path (or remove the flag).`
+    );
+  }
+  if (options.planDirRequested && options.planDir === null) {
+    planInputMissing.push(
+      `✗ '${FLAG_PLAN_DIR}' was provided without a value. Nothing was changed; supply a plan directory path (or remove the flag).`
+    );
+  }
+  if (planInputViolations.length > 0 || planInputMissing.length > 0) {
+    for (const line of [...planInputViolations, ...planInputMissing]) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #349, CHOKEPOINT 2: `--refute` is scoped to `review`, a missing value
+  // is a loud failure, and every token is parsed into a `FindingRefutation`
+  // BEFORE any repository is constructed — so a malformed refutation can never
+  // touch state, and every command gets the same diagnostic.
+  const refutations: FindingRefutation[] = [];
+  const refutationViolations = validateRefutationScope({
+    command: effectiveCommand,
+    refuteRequested: options.refuteRequested
+  });
+  const refutationInvalid: string[] = [];
+  if (refutationViolations.length === 0 && options.refuteRequested) {
+    if (options.refuteSpecs.length === 0) {
+      refutationInvalid.push(NOTE_REFUTATION_REQUIRES_VALUE);
+    } else {
+      for (const spec of options.refuteSpecs) {
+        try {
+          refutations.push(FindingRefutation.parse(spec));
+        } catch (err: unknown) {
+          // A ValidationError wraps the operator-facing note in its `reason`;
+          // printing the wrapper ("Validation failed for field 'refute': …")
+          // would bury the diagnostic the operator has to act on.
+          if (err instanceof ValidationError) {
+            const reason = err.details?.reason;
+            refutationInvalid.push(typeof reason === 'string' ? reason : err.message);
+          } else {
+            refutationInvalid.push(err instanceof Error ? err.message : String(err));
+          }
+        }
+      }
+    }
+  }
+  if (refutationViolations.length > 0 || refutationInvalid.length > 0) {
+    for (const line of [...refutationViolations, ...refutationInvalid]) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #267: a supplied plan path is relative to the OPERATOR's cwd (the
+  // repo root), not to the task worktree the implementation later runs in.
+  // Resolve it ONCE here, so every downstream use case receives an absolute
+  // path that is valid from any workspace.
+  if (options.planPath) {
+    options.planPath = path.resolve(options.planPath);
+  }
+  if (options.planDir) {
+    options.planDir = path.resolve(options.planDir);
+  }
+
+  // Issue #425: ONE workspace for the whole invocation. `--workspace` must rebind
+  // BOTH halves of a run — the checkpoint that is read AND the repository the run
+  // provisions/measures in — so the lifecycle gets this value, never the process cwd.
+  const lifecycleWorkspaceDir = path.resolve(options.workspaceDir || process.cwd());
+
+  const ctx = createCommandContext({
+    command,
+    options,
+    issueValue,
+    effectiveCommand,
+    refutations,
+    lifecycleWorkspaceDir
+  });
+
+  // Issue #269: `triage` is carved out because ROUTING is the subagent's job,
+  // and `halt` because the runner must be able to report quota. `review` is NOT
+  // carved out (issue #297): the dispatched reviewer only EMITS a verdict block,
+  // and the orchestrator — a root session, with no `AGY_SUBAGENT` marker — is
+  // the one that files it. A read-only agent must not hold a command that
+  // advances the checkpoint.
+  if (process.env.AGY_SUBAGENT === '1' && effectiveCommand !== COMMAND_TRIAGE && effectiveCommand !== COMMAND_HALT && (STATE_MUTATING_COMMANDS as readonly (string | null)[]).includes(effectiveCommand)) {
+    console.error('Error: Execution blocked. Subagents are not permitted to mutate global pipeline state.');
+    console.error(`Command '${effectiveCommand === null ? '(default)' : effectiveCommand}' violates the Zero Direct Root Mutation invariant.`);
+    return EXIT_CODE_FAILURE;
+  }
+
+  return await dispatch(ctx);
+}

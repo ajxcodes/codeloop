@@ -180,8 +180,17 @@ function writeBuildStamp(baseDir) {
 function detectStaleDist(baseDir) {
   try {
     const srcDir = path.join(baseDir, 'src');
-    const distCliPath = path.join(baseDir, 'dist', 'presentation', 'cli.js');
-    if (!fs.existsSync(distCliPath)) {
+    // Issue #547 split `src/presentation/cli.ts` into a directory, so the built
+    // entry is `dist/presentation/cli/index.js`. A pre-split build (and the
+    // fixtures in `tests/stale-dist-refusal.test.ts`) still ship `cli.js`; the
+    // guard treats EITHER as "dist is loadable" — Node resolves both specifiers
+    // from `bin/codeloop.js`.
+    const distCliCandidates = [
+      path.join(baseDir, 'dist', 'presentation', 'cli', 'index.js'),
+      path.join(baseDir, 'dist', 'presentation', 'cli.js')
+    ];
+    const distCliPath = distCliCandidates.find((candidate) => fs.existsSync(candidate));
+    if (!distCliPath) {
       // Issue #474: a source checkout without a build cannot load anything.
       // This is a DISTINCT state from staleness: refusing it must say
       // "build it", not "your build is older than your source". Issue #556:

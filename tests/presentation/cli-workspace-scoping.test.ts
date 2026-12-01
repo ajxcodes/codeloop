@@ -32,6 +32,7 @@ const { execFileSync } = require('node:child_process');
 const { runCli, printHelp } = require('../../dist/presentation/cli');
 const { readCheckpoint } = require('../helpers/state-seed.ts');
 const { runCliInSandbox: runCliInSandboxCanonical } = require('../helpers/cli-harness.ts');
+const { readSourceTree } = require('../helpers/source-tree.ts');
 
 const ANSI_ESCAPE = /\x1b\[[0-9;]*m/g;
 const ISSUE = 425;
@@ -454,10 +455,7 @@ describe('`--workspace` scoping of lifecycle entry points (#425)', () => {
   });
 
   test('WS-6: every lifecycle call site threads the workspace', () => {
-    const source = fs.readFileSync(
-      path.resolve(__dirname, '..', '..', 'src', 'presentation', 'cli.ts'),
-      'utf8'
-    );
+    const source = readSourceTree('src/presentation/cli');
 
     // `ctx.repo` is the resolved-checkpoint repository rename the command
     // context introduced (issue #441); the call-shape the test keys on is the
@@ -466,7 +464,7 @@ describe('`--workspace` scoping of lifecycle entry points (#425)', () => {
     assert.strictEqual(blocks.length, 4, 'expected four lifecycle call sites (plan, implement, yolo, default)');
 
     for (const block of blocks) {
-      const call = block.split('\n        });')[0];
+      const call = block.split(/\n\s*\}\);/)[0];
       assert.match(
         call,
         /workspaceDir:/,
