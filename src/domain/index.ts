@@ -85,6 +85,7 @@ export * from './value-objects/markdown';
 export * from './value-objects/ac-evidence';
 export * from './value-objects/workspace-mutation';
 export * from './value-objects/plan-baseline-snapshot';
+export * from './value-objects/approved-plan-snapshot';
 export * from './entities/state-machine';
 
 

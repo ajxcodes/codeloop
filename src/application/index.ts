@@ -9,6 +9,8 @@ export * from './gate-evidence-coverage';
 export * from './gate-target-contract';
 export * from './plan-baseline-contract';
 export * from './plan-digest-contract';
+export * from './plan-integrity';
+export * from './plan-directory-ownership';
 export * from './smoke-protocol-contract';
 export * from './plan-test-register-contract';
 export * from './plan-evidence-contract';

@@ -956,6 +956,13 @@ export class FilePlanGenerator implements PlanGeneratorPort {
         if (target) {
           rewriteRow(target.index, target.parts);
         } else if (requestedRound > 1) {
+          // Issue #525 (#490): a round with no dispatch record passes
+          // `createIfMissing: false`. Cloning the plain row would name a
+          // subagent that never ran and measure a transition, so the write is
+          // skipped entirely — no rename, no appended row.
+          if (updateData.createIfMissing === false) {
+            return false;
+          }
           // No row for this round yet. Rename the plain row to `(round 1)` and
           // append this round after it — never replace the earlier round.
           const plain =
@@ -1121,12 +1128,34 @@ export class FilePlanGenerator implements PlanGeneratorPort {
         }
       }
 
-      if (updateData.planRevisionCount !== undefined && updateData.planRevisionCount > 0) {
-        const revSection = `## Plan Revisions\n- **Current Iteration:** #${updateData.planRevisionCount}`;
-        if (content.includes('## Plan Revisions')) {
-          content = content.replace(/## Plan Revisions([\s\S]*?)(?=\n##|$)/, revSection);
-        } else {
-          content = content.trimEnd() + '\n\n' + revSection + '\n';
+      if (updateData.planRevisionCount !== undefined || updateData.planRevisions !== undefined) {
+        const revisionCount =
+          updateData.planRevisionCount ?? updateData.planRevisions?.length ?? 0;
+        const revisions = updateData.planRevisions ?? [];
+        if (revisionCount > 0 || revisions.length > 0) {
+          const revLines: string[] = [
+            '## Plan Revisions',
+            `- **Current Iteration:** #${revisionCount}`
+          ];
+          revisions.forEach((revision, index) => {
+            const enteredFrom = revision.enteredFrom ?? 'unknown';
+            const dispatchState = revision.dispatched
+              ? 'planner dispatched'
+              : 'no planner dispatch';
+            const note = revision.note ? ` (${revision.note})` : '';
+            revLines.push(
+              `- **Revision ${index + 1} (round ${revision.round}):** ${revision.timestamp}, entered from ${enteredFrom} — ${dispatchState}${note}`
+            );
+          });
+          const revSection = revLines.join('\n');
+          if (content.includes('## Plan Revisions')) {
+            content = content.replace(/## Plan Revisions([\s\S]*?)(?=\n##|$)/, revSection);
+          } else {
+            content = content.trimEnd() + '\n\n' + revSection + '\n';
+          }
+        } else if (content.includes('## Plan Revisions')) {
+          // Tri-state: a zero count removes the section a previous round wrote.
+          content = content.replace(/\n*## Plan Revisions[\s\S]*?(?=\n## |$)/, '\n');
         }
       }
 
@@ -1550,9 +1579,42 @@ export class FilePlanGenerator implements PlanGeneratorPort {
   public hashPlanDocument(planPath: string): string | null {
     try {
       const content = fs.readFileSync(planPath, 'utf8');
-      return createHash('sha256').update(normalizePlanForDigest(content), 'utf8').digest('hex');
+      return this.hashPlanContent(content);
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * sha256 of already-NORMALIZED plan bytes (issue #525).
+   *
+   * Shares `normalizePlanForDigest` with `hashPlanDocument`, so the durable
+   * snapshot and the live file hash the same text even though the snapshot has
+   * already been normalized once.
+   */
+  public hashPlanContent(content: string): string | null {
+    if (typeof content !== 'string') return null;
+    return createHash('sha256').update(normalizePlanForDigest(content), 'utf8').digest('hex');
+  }
+
+  /**
+   * Rewrites an approved plan's `**Status:**` line to `APPROVED` (issue #525).
+   *
+   * Idempotent and confined to that one line: an already-approved plan is a
+   * no-op (`false`), a missing or unreadable file is `false`, and no other
+   * byte is touched. Both digest-recording sites call this BEFORE hashing, so
+   * the approval digest covers the approved status and a re-read cannot
+   * oscillate.
+   */
+  public markPlanApproved(planPath: string): boolean {
+    try {
+      const content = fs.readFileSync(planPath, 'utf8');
+      const approved = content.replace(/\*\*Status:\*\*[^\n]*/, '**Status:** APPROVED');
+      if (approved === content) return false;
+      fs.writeFileSync(planPath, approved, 'utf8');
+      return true;
+    } catch {
+      return false;
     }
   }
 }
