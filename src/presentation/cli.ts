@@ -292,6 +292,8 @@ import {
   DetectImplementationDiffUseCase,
   // Issue #408 (D2): the SAME coverage assessment the ingest side runs.
   assessGateEvidenceCoverage,
+  // Issue #525 (#457 AC6): the approved-plan integrity verdict `status` reports.
+  assessApprovedPlanIntegrity,
   // Issue #542: the pure signal policy. `main()` is only the adapter.
   decideSignalDisposition,
   resolveSignalAbortMode,
@@ -2524,6 +2526,17 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
         // target keep reading `stateFilePath`).
         const checkpointExists = fs.existsSync(result.stateFilePath);
 
+        // Issue #525 (#457 AC6): compute (never persist) the approved plan's
+        // integrity verdict. `status` stays a read: a later edit to a completed
+        // run's plan is reported STALE, and the approved bytes remain
+        // recoverable from the checkpoint snapshot.
+        const planIntegrity = assessApprovedPlanIntegrity({
+          snapshot: result.resolvedSnapshot?.approvedPlanSnapshot ?? null,
+          expectedDigest: result.resolvedSnapshot?.approvedPlanDigest ?? null,
+          planPath: result.resolvedSnapshot?.approvedPlanPath ?? null,
+          planGenerator
+        });
+
         // Issue #554, AC2: `status` is a READ. One delivery value feeds BOTH
         // surfaces: the recorded snapshot value, upgraded only when GitHub
         // MEASURES the PR merged (and only under the narrow gate). Every error
@@ -2592,6 +2605,15 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
                 // reported it; the machine-readable status silently omitted it.
                 implementationDispatchCount: result.status.implementationDispatchCount,
                 planEmptyParkCount: result.status.planEmptyParkCount,
+                // Issue #525 (#457 AC6): the approved plan's live integrity.
+                // The content itself is never JSON output.
+                planIntegrity: {
+                  status: planIntegrity.status,
+                  reason: planIntegrity.reason,
+                  planPath: planIntegrity.planPath,
+                  expectedDigest: planIntegrity.expectedDigest,
+                  liveDigest: planIntegrity.liveDigest
+                },
                 activeTasks: result.activeTasks.map((task) => ({
                   issue: task.issue,
                   currentStage: task.status.currentStage,
@@ -2674,6 +2696,13 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
         }
         if (result.status.planEmptyParkCount > 0) {
           console.log(`${LABEL_PLAN_EMPTY_PARKS} : ${result.status.planEmptyParkCount}`);
+        }
+        // Issue #525 (#457 AC6): only a run that recorded an approval has a
+        // plan record to verify; legacy checkpoints report UNVERIFIED.
+        if (planIntegrity.expectedDigest) {
+          console.log(
+            `Plan Record   : ${planIntegrity.status.toUpperCase()}${planIntegrity.reason ? ` — ${planIntegrity.reason}` : ''}`
+          );
         }
 
         if (result.activeTasks && result.activeTasks.length > 0) {

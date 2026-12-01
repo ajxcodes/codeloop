@@ -47,6 +47,8 @@ import {
   formatStageDuration,
   measureStageWindowMs,
   resolveStageRound,
+  resolveStageDispatch,
+  collectPlanRevisions,
   SMOKE_PROTOCOL_NOT_REPORTED,
   parseQualityGateTargets,
   formatActNotRunReason,
@@ -74,6 +76,8 @@ import { assertGateTargetContract as enforceGateTargetContract } from './gate-ta
 import { assertPlanBaselineContract as enforcePlanBaselineContract } from './plan-baseline-contract';
 import {
   assertApprovedPlanUnchanged as enforceApprovedPlanUnchanged,
+  markPlanApproved,
+  readApprovedPlanContent,
   resolvePlanDigest
 } from './plan-digest-contract';
 import { assertSmokeProtocolContract as enforceSmokeProtocolContract } from './smoke-protocol-contract';
@@ -689,8 +693,19 @@ export class TransitionStageUseCase {
           const prevRound = resolveStageRound(sm.history, exitedStage);
           const targetRound = resolveStageRound(sm.history, targetStageStr);
 
+          // Issue #525 (#490): a PLAN/IMPLEMENT row exists only for a round
+          // that actually DISPATCHED. `transition PLAN` and `implement` can
+          // re-enter a stage without instructing a subagent, and the entry
+          // itself is not evidence of work.
+          const exitRequiresDispatch =
+            exitedStage === STAGE_PLAN || exitedStage === STAGE_IMPLEMENT;
+          const exitDispatch = exitRequiresDispatch
+            ? resolveStageDispatch(sm.history, exitedStage, prevRound)
+            : null;
+          const exitRowAllowed = !exitRequiresDispatch || exitDispatch !== null;
+
           // 1. Mark preceding stage as COMPLETED if transitioning forward
-          if (prevMappedStage && prevMappedStage !== mappedStage) {
+          if (prevMappedStage && exitRowAllowed && prevMappedStage !== mappedStage) {
             if (exitedStage === STAGE_QUALITY_GATE) {
               // Issue #284 (AC1/AC2): the gate row reports the gate that
               // actually ran — verdict, build system, test count and measured
@@ -759,19 +774,31 @@ export class TransitionStageUseCase {
                 stage: prevMappedStage,
                 status: SUMMARY_STATUS_COMPLETED,
                 round: prevRound,
+                ...(exitDispatch
+                  ? { subagent: exitDispatch.role, model: exitDispatch.model }
+                  : {}),
                 ...(approvalDuration !== undefined ? { duration: approvalDuration } : {})
               });
             }
-          } else if (prevMappedStage && prevDurationStr !== undefined) {
+          } else if (prevMappedStage && exitRowAllowed && prevDurationStr !== undefined) {
             this.planGenerator.updateSummaryLog(resolvedPlan.summaryPath, {
               stage: prevMappedStage,
               duration: prevDurationStr,
-              round: prevRound
+              round: prevRound,
+              ...(exitDispatch
+                ? { subagent: exitDispatch.role, model: exitDispatch.model }
+                : {})
             });
           }
 
-          // 2. Update current target stage
-          if (mappedStage) {
+          // 2. Update current target stage. A PLAN/IMPLEMENT ENTRY never writes
+          // a row (issue #525, #490): entry precedes dispatch, so any row here
+          // would name a subagent that has not run and measure a transition.
+          if (
+            mappedStage &&
+            targetStageStr !== STAGE_PLAN &&
+            targetStageStr !== STAGE_IMPLEMENT
+          ) {
             const statusMap: Record<string, string> = {
               [STAGE_APPROVAL]: SUMMARY_STATUS_PENDING,
               [STAGE_IMPLEMENT]: SUMMARY_STATUS_IN_PROGRESS,
@@ -782,6 +809,16 @@ export class TransitionStageUseCase {
               status: statusMap[targetStageStr] || SUMMARY_STATUS_IN_PROGRESS,
               round: targetRound,
               notes: (params.metadata?.note as string) || undefined
+            });
+          }
+
+          // Issue #525 (#456): every revision entry reaches the summary, so an
+          // `IMPLEMENT -> PLAN` revision can no longer record `0` and drop the
+          // section entirely.
+          if (sm.planRevisionCount > 0) {
+            this.planGenerator.updateSummaryLog(resolvedPlan.summaryPath, {
+              planRevisionCount: sm.planRevisionCount,
+              planRevisions: collectPlanRevisions(sm.history)
             });
           }
 
@@ -1017,7 +1054,8 @@ export class TransitionStageUseCase {
       planPath: resolved?.planPath ?? sm.approvedPlanPath,
       expectedDigest: sm.approvedPlanDigest,
       boundary: 'approval',
-      dryRun: params.dryRun
+      dryRun: params.dryRun,
+      snapshot: sm.approvedPlanSnapshot
     });
   }
 
@@ -1029,11 +1067,22 @@ export class TransitionStageUseCase {
   ): void {
     const resolved = this.resolveCurrentPlan(sm, params, resolvedOptions);
     if (!resolved) return;
+    // Issue #525: the digest must cover the APPROVED status line. Rewrite it
+    // first, then hash — hashing first would invalidate the approval it just
+    // recorded.
+    markPlanApproved(this.planGenerator, resolved.planPath);
     const digest = this.hashPlan(resolved.planPath);
     if (digest) {
       // Issue #541: the digest and the measured pre-state evidence are one
       // in-memory step, so the checkpoint can never carry one without the other.
-      sm.recordApprovedPlan(resolved.planPath, digest, baselineSnapshot);
+      // Issue #525 (#457 AC5): the approved BYTES ride the same write, so a
+      // later edit is detectable and the approval stays recoverable.
+      sm.recordApprovedPlan(
+        resolved.planPath,
+        digest,
+        baselineSnapshot,
+        readApprovedPlanContent(this.planGenerator, resolved.planPath)
+      );
       return;
     }
     if (baselineSnapshot) sm.recordPlanBaselineSnapshot(baselineSnapshot);

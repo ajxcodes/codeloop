@@ -41,7 +41,8 @@ import {
   WorktreeCreationError,
   SmokeProtocol,
   isPlanContentSubstantive,
-  PlanBaselineSnapshot
+  PlanBaselineSnapshot,
+  resolveStageDispatch
 } from '../domain';
 import {
   StateRepository,
@@ -60,8 +61,11 @@ import { assertGateTargetContract } from './gate-target-contract';
 import { assertPlanBaselineContract } from './plan-baseline-contract';
 import {
   assertApprovedPlanUnchanged,
+  markPlanApproved,
+  readApprovedPlanContent,
   resolvePlanDigest
 } from './plan-digest-contract';
+import { DetectImplementationDiffUseCase, ImplementationDiff, ImplementationProbe } from './detect-implementation-diff';
 import { assertSmokeProtocolContract } from './smoke-protocol-contract';
 import { assertPlanTestRegisterContract, resolveTestRegisterBaseRef } from './plan-test-register-contract';
 import { assertPlanEvidenceContract } from './plan-evidence-contract';
@@ -102,6 +106,12 @@ export interface StartImplementationResult {
   readonly resumed: boolean;
   readonly isSelfCorrection?: boolean;
   readonly failureDiagnostics?: string | null;
+  /**
+   * Whether this call actually instructed an implementer dispatch (issue #525,
+   * #490). `false` when the probe proved the implementation was already
+   * present and no corrective payload was supplied.
+   */
+  readonly dispatchClaimed: boolean;
 }
 
 export class StartImplementationUseCase {
@@ -115,6 +125,12 @@ export class StartImplementationUseCase {
   private readonly commandExecutor?: CommandExecutorPort;
   /** The Test Register's pinned-test reader (issue #432); optional. */
   private readonly sourceFileReader?: SourceFileReaderPort;
+  /**
+   * The implementation-evidence probe (issue #525, #490). Optional: when
+   * absent it defaults to the real probe if a command executor exists, and a
+   * missing probe is fail-open (`present === null` ⇒ a dispatch is claimed).
+   */
+  private readonly implementationProbe?: ImplementationProbe;
 
   constructor(
     stateRepo: StateRepository,
@@ -125,7 +141,8 @@ export class StartImplementationUseCase {
     worktreeManager?: WorktreeManagerPort,
     inferBaseBranchUseCase?: InferBaseBranchUseCase,
     commandExecutor?: CommandExecutorPort,
-    sourceFileReader?: SourceFileReaderPort
+    sourceFileReader?: SourceFileReaderPort,
+    implementationProbe?: ImplementationProbe
   ) {
     this.stateRepo = stateRepo;
     this.configRepo = configRepo;
@@ -137,6 +154,9 @@ export class StartImplementationUseCase {
     this.inferBaseBranchUseCase = inferBaseBranchUseCase;
     this.commandExecutor = commandExecutor;
     this.sourceFileReader = sourceFileReader;
+    this.implementationProbe =
+      implementationProbe ??
+      (commandExecutor ? new DetectImplementationDiffUseCase(commandExecutor) : undefined);
   }
 
   public async execute(params: StartImplementationParams = {}): Promise<StartImplementationResult> {
@@ -405,11 +425,21 @@ export class StartImplementationUseCase {
       !enteredFromApproval &&
       (!resumed || !sm.approvedPlanDigest)
     ) {
+      // Issue #525: the status line is rewritten BEFORE hashing, so the
+      // recorded digest covers the APPROVED bytes (and re-reading cannot
+      // invalidate the approval it just recorded).
+      markPlanApproved(this.planGenerator, resolved.planPath);
       const digest = resolvePlanDigest(this.planGenerator, resolved.planPath);
       if (digest) {
         // Issue #541: the digest and the pre-state evidence measured in this
         // step are recorded together, so neither can be bound without the other.
-        sm.recordApprovedPlan(resolved.planPath, digest, baselineSink.measured);
+        // Issue #525 (#457 AC5): the approved BYTES ride the same write.
+        sm.recordApprovedPlan(
+          resolved.planPath,
+          digest,
+          baselineSink.measured,
+          readApprovedPlanContent(this.planGenerator, resolved.planPath)
+        );
       } else if (baselineSink.measured) {
         sm.recordPlanBaselineSnapshot(baselineSink.measured);
       }
@@ -501,6 +531,39 @@ export class StartImplementationUseCase {
       selfCorrectionPayload
     });
 
+    // 6b. Issue #525 (#490): does this call really instruct a dispatch?
+    //
+    // A re-entry at IMPLEMENT with the diff already present and no corrective
+    // payload is the #471 second-`IMPLEMENT` shape: `codeloop next` already
+    // says "do not re-dispatch the implementer". The probe can only SUPPRESS
+    // the dispatch claim when it can PROVE the diff is there (`present ===
+    // true`); an unmeasurable tree (`present === null`) is fail-open, which
+    // preserves the honest "the command did instruct a dispatch" reading.
+    let dispatchClaimed = sm.mode !== MODE_YOLO;
+    if (dispatchClaimed && this.implementationProbe) {
+      let probeResult: ImplementationDiff | null;
+      try {
+        probeResult = await this.implementationProbe.execute({
+          workspaceDir: sm.worktree?.worktreePath || workspace,
+          baseRef: sm.worktree?.baseBranch || sm.baseBranch
+        });
+      } catch {
+        probeResult = null;
+      }
+      const readable = probeResult !== null && probeResult.probeError === null;
+      const present = readable && probeResult !== null ? probeResult.hasChanges : null;
+      dispatchClaimed = sm.mode !== MODE_YOLO && (isSelfCorrection || present !== true);
+    }
+
+    // The stamp rides the snapshot saved below, so the checkpoint and the
+    // summary name the same round (issue #525, #490).
+    if (dispatchClaimed) {
+      sm.recordStageDispatch(STAGE_IMPLEMENT, {
+        role: implementerDef.name,
+        model: implementerDef.model
+      });
+    }
+
     // 7. Checkpoint state and update summary log
     if (!params.dryRun) {
       await this.stateRepo.save(sm.toSnapshot());
@@ -522,18 +585,27 @@ export class StartImplementationUseCase {
             round: approvalRound
           });
         }
+        // Issue #525 (#490): a round-2 approval may only clone a `Plan Review`
+        // row when that round actually dispatched a planner. The plain row
+        // always exists for round <= 1.
+        const planRound = resolveStageRound(sm.history, STAGE_PLAN);
+        const planDispatch = resolveStageDispatch(sm.history, STAGE_PLAN, planRound);
         this.planGenerator.updateSummaryLog(resolved.summaryPath, {
           stage: SUMMARY_STAGE_PLAN_REVIEW,
           status: SUMMARY_STATUS_APPROVED,
-          round: resolveStageRound(sm.history, STAGE_PLAN)
+          round: planRound,
+          ...(planDispatch ? { subagent: planDispatch.role, model: planDispatch.model } : {}),
+          createIfMissing: Boolean(planDispatch) || planRound <= 1
         });
-        this.planGenerator.updateSummaryLog(resolved.summaryPath, {
-          stage: SUMMARY_STAGE_IMPLEMENTATION,
-          subagent: implementerDef.name,
-          model: implementerDef.model,
-          status: SUMMARY_STATUS_IN_PROGRESS,
-          round: resolveStageRound(sm.history, STAGE_IMPLEMENT)
-        });
+        if (dispatchClaimed) {
+          this.planGenerator.updateSummaryLog(resolved.summaryPath, {
+            stage: SUMMARY_STAGE_IMPLEMENTATION,
+            subagent: implementerDef.name,
+            model: implementerDef.model,
+            status: SUMMARY_STATUS_IN_PROGRESS,
+            round: resolveStageRound(sm.history, STAGE_IMPLEMENT)
+          });
+        }
       }
     }
 
@@ -546,7 +618,8 @@ export class StartImplementationUseCase {
       taskPrompt,
       resumed,
       isSelfCorrection,
-      failureDiagnostics: failureDiagnostics ?? null
+      failureDiagnostics: failureDiagnostics ?? null,
+      dispatchClaimed
     };
   }
 
@@ -615,7 +688,8 @@ export class StartImplementationUseCase {
       planPath: resolved?.planPath ?? sm.approvedPlanPath ?? null,
       expectedDigest: sm.approvedPlanDigest,
       boundary: 'approval',
-      dryRun: params.dryRun
+      dryRun: params.dryRun,
+      snapshot: sm.approvedPlanSnapshot
     });
   }
 

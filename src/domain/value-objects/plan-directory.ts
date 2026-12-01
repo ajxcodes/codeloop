@@ -439,3 +439,37 @@ export function assertPlanNameWithinLimits(names: {
     );
   }
 }
+
+/**
+ * The LAST path segment of a directory string (issue #525, #457 AC1).
+ *
+ * Pure string splitting: the domain may not import `node:path`. Both POSIX and
+ * Windows separators are accepted, and trailing separators are ignored, so a
+ * checkpoint's recorded path and an operator's `--plan-dir` compare by their
+ * folder name even when one is spelled with a trailing slash.
+ */
+export function planDirectoryFolderName(dirPath: string): string {
+  const trimmed = (dirPath ?? '').replace(/[/\\]+$/, '');
+  if (trimmed.length === 0) return '';
+  const parts = trimmed.split(/[/\\]+/);
+  return parts[parts.length - 1];
+}
+
+/**
+ * The issue a `<issue>-<slug>` plan folder claims, or `null` (issue #525).
+ *
+ * An ad-hoc folder (`adhoc-<slug>`) claims no issue: it cannot be another
+ * run's completed artifact. A malformed prefix is `null`, never a throw.
+ *
+ * Exported as part of the plan-directory grammar required by plan §F, and
+ * consumed by the ownership tests: `assessPlanDirectoryOwnership` compares the
+ * whole FOLDER NAME (a folder may carry a truncated slug or no leading issue),
+ * while this reader is the one way to ask which issue a canonical folder
+ * claims without re-parsing the prefix.
+ */
+export function planDirectoryIssue(dirPath: string): number | null {
+  const match = /^(\d+)-/.exec(planDirectoryFolderName(dirPath));
+  if (!match) return null;
+  const issue = Number(match[1]);
+  return Number.isFinite(issue) && Number.isSafeInteger(issue) ? issue : null;
+}

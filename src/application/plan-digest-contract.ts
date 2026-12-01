@@ -15,9 +15,12 @@
  */
 
 import {
+  ApprovedPlanSnapshot,
+  MSG_PLAN_APPROVED_BYTES_PRESERVED,
   MSG_PLAN_MODIFIED_AFTER_APPROVAL,
   MSG_PLAN_MODIFIED_DURING_GATE,
-  ValidationError
+  ValidationError,
+  normalizePlanForDigest
 } from '../domain';
 import { PlanGeneratorPort } from '../ports';
 
@@ -38,6 +41,11 @@ export interface ApprovedPlanDigestParams {
   readonly boundary: PlanDigestBoundary;
   readonly dryRun?: boolean;
   readonly suffix?: string;
+  /**
+   * The durable approved-plan snapshot, when the checkpoint carries one
+   * (issue #525). Used ONLY to say the approved bytes survived the refusal.
+   */
+  readonly snapshot?: ApprovedPlanSnapshot | null;
 }
 
 /**
@@ -61,6 +69,43 @@ export function resolvePlanDigest(
 }
 
 /**
+ * Rewrites the approved plan's `**Status:**` line to `APPROVED` through the
+ * optional port method (issue #525). A generator without it is a no-op, so a
+ * legacy fake keeps working and simply records the plan as it is.
+ */
+export function markPlanApproved(
+  planGenerator: PlanGeneratorPort | undefined,
+  planPath: string | null | undefined
+): void {
+  if (!planGenerator || !planPath) return;
+  if (typeof planGenerator.markPlanApproved !== 'function') return;
+  try {
+    planGenerator.markPlanApproved(planPath);
+  } catch {
+    // Best effort: an unreadable plan is reported by the digest guard.
+  }
+}
+
+/**
+ * The NORMALIZED approved plan bytes, or `null` when unreadable (issue #525).
+ *
+ * Normalizing here means the checkpoint snapshot stores exactly what
+ * `hashPlanContent` hashes, so the approved text is reproducible later.
+ */
+export function readApprovedPlanContent(
+  planGenerator: PlanGeneratorPort | undefined,
+  planPath: string | null | undefined
+): string | null {
+  if (!planGenerator || !planPath) return null;
+  try {
+    const content = planGenerator.readPlanDocument(planPath);
+    return typeof content === 'string' ? normalizePlanForDigest(content) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Throws `ValidationError('approvedPlanDigest', …)` when the plan on disk no
  * longer matches the recorded digest.
  *
@@ -76,6 +121,9 @@ export function assertApprovedPlanUnchanged(params: ApprovedPlanDigestParams): v
     return;
   }
 
+  // Issue #525 (#457 AC5): the live file drifted, but when the checkpoint kept
+  // the approved bytes the refusal can say the approval is still recoverable.
+  const snapshotPreserved = approvedSnapshotMatches(params, expectedDigest);
   const template =
     params.boundary === 'gate'
       ? MSG_PLAN_MODIFIED_DURING_GATE
@@ -84,7 +132,9 @@ export function assertApprovedPlanUnchanged(params: ApprovedPlanDigestParams): v
     template
       .replace('{path}', planPath ?? '(unknown plan path)')
       .replace('{expected}', expectedDigest)
-      .replace('{actual}', actual ?? '(unreadable)') + (params.suffix ?? '');
+      .replace('{actual}', actual ?? '(unreadable)') +
+    (snapshotPreserved ? ` ${MSG_PLAN_APPROVED_BYTES_PRESERVED}` : '') +
+    (params.suffix ?? '');
 
   if (params.dryRun) {
     console.warn(`[codeloop] Warning: ${message}`);
@@ -92,4 +142,25 @@ export function assertApprovedPlanUnchanged(params: ApprovedPlanDigestParams): v
   }
 
   throw new ValidationError('approvedPlanDigest', actual, message);
+}
+
+/**
+ * True when the checkpoint's snapshot still hashes to the approved digest.
+ *
+ * That is the proof the refusal is recoverable: the plan file changed, but the
+ * bytes the operator approved survive in the checkpoint.
+ */
+function approvedSnapshotMatches(
+  params: ApprovedPlanDigestParams,
+  expectedDigest: string
+): boolean {
+  const snapshot = params.snapshot;
+  if (!snapshot || typeof snapshot.content !== 'string') return false;
+  const generator = params.planGenerator;
+  if (!generator || typeof generator.hashPlanContent !== 'function') return false;
+  try {
+    return generator.hashPlanContent(snapshot.content) === expectedDigest;
+  } catch {
+    return false;
+  }
 }

@@ -141,7 +141,17 @@ describe('transition durations (issue #284, AC5)', () => {
         createdAt: iso(now - 3_600_000),
         history: [
           { stage: STAGE_APPROVAL, timestamp: iso(now - 160_000) },
-          { stage: STAGE_IMPLEMENT, timestamp: iso(now - 60_000) }
+          {
+            stage: STAGE_IMPLEMENT,
+            timestamp: iso(now - 60_000),
+            // A dispatched implementation round: the summary row exists iff the
+            // round recorded a dispatch (issue #525, #490).
+            metadata: {
+              dispatchedRole: 'implementer',
+              dispatchedModel: 'inherit',
+              dispatchedAt: iso(now - 60_000)
+            }
+          }
         ],
         totalHumanWaitMs: HUMAN_WAIT_50M
       });
@@ -172,7 +182,17 @@ describe('transition durations (issue #284, AC5)', () => {
         createdAt: iso(now - 3_600_000),
         history: [
           { stage: STAGE_APPROVAL, timestamp: iso(now - 160_000) },
-          { stage: STAGE_IMPLEMENT, timestamp: iso(now - 60_000) }
+          {
+            stage: STAGE_IMPLEMENT,
+            timestamp: iso(now - 60_000),
+            // A dispatched implementation round: the summary row exists iff the
+            // round recorded a dispatch (issue #525, #490).
+            metadata: {
+              dispatchedRole: 'implementer',
+              dispatchedModel: 'inherit',
+              dispatchedAt: iso(now - 60_000)
+            }
+          }
         ],
         // The second pause shape: a timestamp with no gate name.
         pausedAtGate: null,
@@ -203,7 +223,17 @@ describe('transition durations (issue #284, AC5)', () => {
         createdAt: iso(now - 3_600_000),
         history: [
           { stage: STAGE_APPROVAL, timestamp: iso(now - 160_000) },
-          { stage: STAGE_IMPLEMENT, timestamp: iso(now - 60_000) }
+          {
+            stage: STAGE_IMPLEMENT,
+            timestamp: iso(now - 60_000),
+            // A dispatched implementation round: the summary row exists iff the
+            // round recorded a dispatch (issue #525, #490).
+            metadata: {
+              dispatchedRole: 'implementer',
+              dispatchedModel: 'inherit',
+              dispatchedAt: iso(now - 60_000)
+            }
+          }
         ],
         totalHumanWaitMs: HUMAN_WAIT_50M
       });
