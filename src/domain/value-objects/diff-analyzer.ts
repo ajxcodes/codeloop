@@ -52,6 +52,14 @@ interface ClassifiedDiffLine {
 /** `---`/`+++` file headers, but only before the first hunk of a section. */
 const DIFF_FILE_HEADER = /^(?:---|\+\+\+)(?:[ \t]|$)/;
 
+/**
+ * `gate` as a path SEGMENT, never inside `gateway`/`delegate`/`aggregate`
+ * (issue #522, finding 3). `cli-github-gateway.ts` is the GitHub gateway, not
+ * the quality-gate module; the old `includes('gate')` mislabelled #502 as
+ * `fix(gate)`.
+ */
+const GATE_PATH_SEGMENT = /(^|[/_-])gate([/_.-]|$)/;
+
 /** Patch metadata lines: never content, whatever they contain. */
 const DIFF_META_LINE =
   /^(?:index |new file mode |deleted file mode |old mode |new mode |similarity index |dissimilarity index |rename from |rename to |copy from |copy to |Binary files |GIT binary patch|\\ No newline at end of file)/;
@@ -322,8 +330,9 @@ export class DiffAnalyzer {
    *  4. Per file — ONE score, first match wins:
    *     a. keyword scopes, matched ONLY against files under `src/` — a test or
    *        docs filename can no longer out-vote a module (audit extra E3):
-   *        critique|reviewer|review → `reviewer`(3); quality-gate|gate → `gate`(3);
-   *        commit → `commit`(3); planner|discovery → `planner`(3);
+   *        critique|reviewer|review → `reviewer`(3); quality-gate|gate as a
+   *        PATH SEGMENT → `gate`(3); commit → `commit`(3);
+   *        planner|discovery → `planner`(3);
    *        implementer|implementation → `implementer`(3);
    *        state-machine|state-repository → `state`(2).
    *        KEYWORD BEFORE DIRECTORY: `src/application/run-review.ts` scores
@@ -378,7 +387,7 @@ export class DiffAnalyzer {
 
       if (underSrc && (lower.includes('critique') || lower.includes('reviewer') || lower.includes('review'))) {
         recordScore('reviewer', 3);
-      } else if (underSrc && (lower.includes('quality-gate') || lower.includes('gate'))) {
+      } else if (underSrc && (lower.includes('quality-gate') || GATE_PATH_SEGMENT.test(lower))) {
         recordScore('gate', 3);
       } else if (underSrc && lower.includes('commit')) {
         recordScore('commit', 3);

@@ -41,7 +41,8 @@ import {
   measureStageWindowMs,
   resolveStageRound,
   IssueNumber,
-  planDeviationsCommitBody
+  planDeviationsCommitBody,
+  withClosingKeyword
 } from '../domain';
 import { assertPlanDeviationsAcknowledged } from './plan-deviation';
 import {
@@ -453,7 +454,7 @@ export class ExecuteCommitUseCase {
         const sanitizedTitle = PublicSanitizer.sanitizeCommitMessage(singleLine);
 
         const deliveredBody = planDeviationsCommitBody(commitMessage.body ?? null, sm.planDeviations);
-        const rawBody = deliveredBody ? `${deliveredBody}\n\nCloses #${issueId}` : `Closes #${issueId}`;
+        const rawBody = withClosingKeyword(deliveredBody, issueId);
         const sanitizedBody = PublicSanitizer.sanitizeMarkdown(rawBody);
 
         prCommandCore += ` --title '${escapeShellQuote(sanitizedTitle)}' --body '${escapeShellQuote(sanitizedBody)}'`;
