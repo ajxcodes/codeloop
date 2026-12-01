@@ -13,26 +13,38 @@
 
 const { describe, test } = require('node:test');
 const assert = require('node:assert');
-const fs = require('node:fs');
-const path = require('node:path');
 
-const PROJECT_ROOT = path.resolve(__dirname, '../..');
+const { readSourceTree } = require('../helpers/source-tree.ts');
 
-function readDoc(relativePath: string): string {
-  return fs.readFileSync(path.join(PROJECT_ROOT, relativePath), 'utf8');
+/**
+ * The body of one extracted handler, from its declaration to the next one.
+ *
+ * Issue #547 moved each `case` arm into `commands/*.ts` behind a one-line
+ * dispatch, so the arm is resolved through the dispatcher: label -> handler ->
+ * handler body. Arms that stayed inline in the dispatcher (`gate`/`gates`)
+ * still return the inline text.
+ */
+function handlerSlice(source: string, fnName: string): string {
+  const start = source.indexOf(`export async function ${fnName}(`);
+  assert.notStrictEqual(start, -1, `the CLI must define ${fnName}`);
+  const rest = source.slice(start);
+  const end = rest.indexOf('\nexport async function ');
+  return end === -1 ? rest : rest.slice(0, end);
 }
 
-/** The `case '<name>':` arm body, from its label to the next same-indent case. */
+/** The `case '<name>':` arm body, resolved through the dispatcher. */
 function caseSlice(source: string, name: string): string {
   const start = source.indexOf(`\n    case '${name}':`);
   assert.notStrictEqual(start, -1, `the CLI must have a \`case '${name}':\` arm`);
   const rest = source.slice(start + 1);
   const end = rest.indexOf('\n    case ');
-  return end === -1 ? rest : rest.slice(0, end);
+  const arm = end === -1 ? rest : rest.slice(0, end);
+  const dispatch = arm.match(/return await (run[A-Za-z]+Command)\(ctx\);/);
+  return dispatch ? handlerSlice(source, dispatch[1]) : arm;
 }
 
 describe('implement wires onProgress to stderr (issue #426 WIRE-426-1)', () => {
-  const cli = readDoc(path.join('src', 'presentation', 'cli.ts'));
+  const cli = readSourceTree('src/presentation/cli');
 
   test('WIRE-426-1: the implement entry point forwards onProgress to stderr', () => {
     const implement = caseSlice(cli, 'implement');

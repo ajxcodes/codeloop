@@ -21,15 +21,17 @@
 
 const { test, describe } = require('node:test');
 const assert = require('node:assert');
-const fs = require('fs');
-const path = require('path');
 
-const PROJECT_ROOT = path.resolve(__dirname, '../..');
-const LIFECYCLE_SOURCE = path.join(PROJECT_ROOT, 'src/application/run-lifecycle.ts');
-const CLI_SOURCE = path.join(PROJECT_ROOT, 'src/presentation/cli.ts');
+const { readSourceTree } = require('../helpers/source-tree.ts');
 
-function readSource(relativePath: string): string {
-  return fs.readFileSync(relativePath, 'utf8');
+// Issue #547 split both monoliths into directories; the projections below read
+// the whole MODULE TREE, so a helper that moves between sibling modules is
+// still counted exactly once.
+const LIFECYCLE_SOURCE = readSourceTree('src/application/run-lifecycle');
+const CLI_SOURCE = readSourceTree('src/presentation/cli');
+
+function readSource(source: string): string {
+  return source;
 }
 
 /** Counts non-overlapping literal occurrences. */

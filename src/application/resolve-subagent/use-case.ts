@@ -1,0 +1,250 @@
+import { SystemPromptOptions, ResolveSubagentOptions, SubagentDescriptor, PlanningTaskPromptParams, ImplementationTaskPromptParams, GateTaskPromptParams, ReviewerTaskPromptParams, TriageTaskPromptParams } from './types';
+import { DISCOVERY_SUBAGENT_DEF, IMPLEMENTER_SUBAGENT_DEF, GATE_SUBAGENT_DEF, REVIEWER_SUBAGENT_DEF, TRIAGE_SUBAGENT_DEF, PLANNER_SUBAGENT_DEF } from './definitions';
+import { ConfigRepository, GitHubGateway, PromptRepository, CritiquePort, BuildDetectorPort } from '../../ports';
+import { ManageCritiqueUseCase } from '../manage-critique';
+import { SubagentRole, ROLE_PLANNER, ROLE_DISCOVERY, ToolWhitelist, translateToolNames, formatWriteCapabilitySummary, ROLE_IMPLEMENTER, ROLE_GATE, ROLE_REVIEWER, ROLE_TRIAGE, TRIAGE_TOOLS } from '../../domain';
+import { vocabularyFor } from './deps';
+import { buildPlannerSystemPrompt } from './system-prompts';
+import { buildDiscoverySystemPrompt } from './system-prompts';
+import { buildImplementerSystemPrompt } from './system-prompts';
+import { buildGateSystemPrompt } from './system-prompts';
+import { buildReviewerSystemPrompt } from './system-prompts';
+import { buildTriageSystemPrompt } from './system-prompts';
+import { buildDiscoveryTaskPrompt } from './prompts/discovery';
+import { buildPlanningTaskPrompt } from './prompts/planner';
+import { buildImplementationTaskPrompt } from './prompts/implementer';
+import { buildGateTaskPrompt } from './prompts/gate';
+import { buildReviewerTaskPrompt } from './prompts/reviewer';
+import { buildTriageTaskPrompt } from './prompts/triage';
+
+export class ResolveSubagentUseCase {
+  readonly configRepo: ConfigRepository;
+  readonly githubGateway?: GitHubGateway;
+  readonly promptRepo?: PromptRepository;
+  readonly critiquePort?: CritiquePort;
+  readonly manageCritiqueUseCase?: ManageCritiqueUseCase;
+  readonly buildDetector?: BuildDetectorPort;
+
+  constructor(
+    configRepo: ConfigRepository,
+    githubGateway?: GitHubGateway,
+    promptRepo?: PromptRepository,
+    critiquePortOrManageCritique?: CritiquePort | ManageCritiqueUseCase,
+    buildDetector?: BuildDetectorPort
+  ) {
+    this.configRepo = configRepo;
+    this.githubGateway = githubGateway;
+    this.promptRepo = promptRepo;
+    this.buildDetector = buildDetector;
+    if (
+      critiquePortOrManageCritique instanceof ManageCritiqueUseCase ||
+      (critiquePortOrManageCritique &&
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        typeof (critiquePortOrManageCritique as any).getStatus === 'function' &&
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        typeof (critiquePortOrManageCritique as any).resolveCritiquePath === 'function')
+    ) {
+      this.manageCritiqueUseCase = critiquePortOrManageCritique as ManageCritiqueUseCase;
+    } else if (critiquePortOrManageCritique) {
+      this.critiquePort = critiquePortOrManageCritique as CritiquePort;
+    }
+  }
+
+  public getPlannerSystemPrompt(options: SystemPromptOptions = {}): string {
+    return buildPlannerSystemPrompt(this, options);
+  }
+
+  public getDiscoverySystemPrompt(options: SystemPromptOptions = {}): string {
+    return buildDiscoverySystemPrompt(this, options);
+  }
+
+  public getImplementerSystemPrompt(options: SystemPromptOptions = {}): string {
+    return buildImplementerSystemPrompt(this, options);
+  }
+
+  public getGateSystemPrompt(options: SystemPromptOptions = {}): string {
+    return buildGateSystemPrompt(this, options);
+  }
+
+  public getReviewerSystemPrompt(options: SystemPromptOptions = {}): string {
+    return buildReviewerSystemPrompt(this, options);
+  }
+
+  public getTriageSystemPrompt(options: SystemPromptOptions = {}): string {
+    return buildTriageSystemPrompt(this, options);
+  }
+
+  public execute(options: ResolveSubagentOptions = {}): SubagentDescriptor {
+    const roleVo = SubagentRole.from(options.role || ROLE_PLANNER);
+    const config = options.customConfig || this.configRepo.loadConfig({ cwd: options.workspaceDir });
+    const resolved = this.configRepo.resolveModel(roleVo.value, config);
+    // Resolved ONCE per descriptor (issue #290, invariant I4): the whitelist and
+    // the system prompt below both derive from this single vocabulary.
+    const vocabulary = vocabularyFor(config);
+
+    if (roleVo.value === ROLE_DISCOVERY) {
+      const whitelist = ToolWhitelist.planner();
+      return {
+        name: roleVo.value,
+        role: DISCOVERY_SUBAGENT_DEF.role,
+        description: DISCOVERY_SUBAGENT_DEF.description,
+        model: resolved.tier,
+        apiModel: resolved.apiModel,
+        tools: translateToolNames(whitelist.toArray(), vocabulary),
+        writeCapabilitySummary: formatWriteCapabilitySummary(vocabulary),
+        capabilities: {
+          enable_write_tools: true,
+          enable_subagent_tools: false,
+          enable_mcp_tools: true
+        },
+        system_prompt: this.getDiscoverySystemPrompt({
+          promptPath: options.promptPath,
+          workspaceDir: options.workspaceDir,
+          vocabulary
+        })
+      };
+    }
+
+    if (roleVo.value === ROLE_IMPLEMENTER) {
+      const whitelist = ToolWhitelist.implementation();
+      return {
+        name: roleVo.value,
+        role: IMPLEMENTER_SUBAGENT_DEF.role,
+        description: IMPLEMENTER_SUBAGENT_DEF.description,
+        model: resolved.tier,
+        apiModel: resolved.apiModel,
+        tools: translateToolNames(whitelist.toArray(), vocabulary),
+        writeCapabilitySummary: formatWriteCapabilitySummary(vocabulary),
+        capabilities: {
+          enable_write_tools: true,
+          enable_subagent_tools: false,
+          enable_mcp_tools: false
+        },
+        system_prompt: this.getImplementerSystemPrompt({
+          promptPath: options.promptPath,
+          workspaceDir: options.workspaceDir,
+          vocabulary
+        })
+      };
+    }
+
+    if (roleVo.value === ROLE_GATE) {
+      const whitelist = ToolWhitelist.gate();
+      return {
+        name: roleVo.value,
+        role: GATE_SUBAGENT_DEF.role,
+        description: GATE_SUBAGENT_DEF.description,
+        model: resolved.tier,
+        apiModel: resolved.apiModel,
+        tools: translateToolNames(whitelist.toArray(), vocabulary),
+        writeCapabilitySummary: formatWriteCapabilitySummary(vocabulary),
+        capabilities: {
+          enable_write_tools: false,
+          enable_subagent_tools: false,
+          enable_mcp_tools: false
+        },
+        system_prompt: this.getGateSystemPrompt({
+          promptPath: options.promptPath,
+          workspaceDir: options.workspaceDir,
+          vocabulary
+        })
+      };
+    }
+
+    if (roleVo.value === ROLE_REVIEWER) {
+      const whitelist = ToolWhitelist.reviewer();
+      return {
+        name: roleVo.value,
+        role: REVIEWER_SUBAGENT_DEF.role,
+        description: REVIEWER_SUBAGENT_DEF.description,
+        model: resolved.tier,
+        apiModel: resolved.apiModel,
+        tools: translateToolNames(whitelist.toArray(), vocabulary),
+        writeCapabilitySummary: formatWriteCapabilitySummary(vocabulary),
+        capabilities: {
+          enable_write_tools: false,
+          enable_subagent_tools: false,
+          enable_mcp_tools: false
+        },
+        system_prompt: this.getReviewerSystemPrompt({
+          promptPath: options.promptPath,
+          workspaceDir: options.workspaceDir,
+          vocabulary
+        })
+      };
+    }
+
+    if (roleVo.value === ROLE_TRIAGE) {
+      return {
+        name: roleVo.value,
+        role: TRIAGE_SUBAGENT_DEF.role,
+        description: TRIAGE_SUBAGENT_DEF.description,
+        model: resolved.tier,
+        apiModel: resolved.apiModel,
+        tools: translateToolNames(TRIAGE_TOOLS, vocabulary),
+        writeCapabilitySummary: formatWriteCapabilitySummary(vocabulary),
+        capabilities: {
+          enable_write_tools: false,
+          enable_subagent_tools: false,
+          enable_mcp_tools: false
+        },
+        system_prompt: this.getTriageSystemPrompt({
+          promptPath: options.promptPath,
+          workspaceDir: options.workspaceDir,
+          vocabulary
+        })
+      };
+    }
+
+    const enableMcp =
+      config && config.options && typeof config.options.enableMcpInPlanner === 'boolean'
+        ? config.options.enableMcpInPlanner
+        : true;
+
+    const whitelist = ToolWhitelist.planner();
+
+    return {
+      name: roleVo.value,
+      role: PLANNER_SUBAGENT_DEF.role,
+      description: PLANNER_SUBAGENT_DEF.description,
+      model: resolved.tier,
+      apiModel: resolved.apiModel,
+      tools: translateToolNames(whitelist.toArray(), vocabulary),
+      writeCapabilitySummary: formatWriteCapabilitySummary(vocabulary),
+      capabilities: {
+        enable_write_tools: true,
+        enable_subagent_tools: false,
+        enable_mcp_tools: enableMcp
+      },
+      system_prompt: this.getPlannerSystemPrompt({
+        promptPath: options.promptPath,
+        workspaceDir: options.workspaceDir,
+        vocabulary
+      })
+    };
+  }
+
+  public buildDiscoveryTaskPrompt(params: PlanningTaskPromptParams = {}): string {
+    return buildDiscoveryTaskPrompt(this, params);
+  }
+
+  public buildPlanningTaskPrompt(params: PlanningTaskPromptParams = {}): string {
+    return buildPlanningTaskPrompt(this, params);
+  }
+
+  public buildImplementationTaskPrompt(params: ImplementationTaskPromptParams): string {
+    return buildImplementationTaskPrompt(this, params);
+  }
+
+  public buildGateTaskPrompt(params: GateTaskPromptParams = {}): string {
+    return buildGateTaskPrompt(this, params);
+  }
+
+  public buildReviewerTaskPrompt(params: ReviewerTaskPromptParams = {}): string {
+    return buildReviewerTaskPrompt(this, params);
+  }
+
+  public buildTriageTaskPrompt(params: TriageTaskPromptParams = {}): string {
+    return buildTriageTaskPrompt(this, params);
+  }
+}

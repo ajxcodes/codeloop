@@ -1,0 +1,376 @@
+import { GetNextActionParams, NextActionResult, DirectiveResult } from './types';
+import { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGateway, WorktreeManagerPort, BuildDetectorPort, GateReportRepositoryPort, WorkspaceMutationProbePort, CritiquePort } from '../../ports';
+import { ResolveSubagentUseCase } from '../resolve-subagent';
+import type { InferBaseBranchUseCase } from '../infer-base-branch';
+import type { ImplementationProbe } from '../detect-implementation-diff';
+import { StateMachine, parseIssueToken, ValidationError, IssueNumber, STAGE_COMPLETED, STAGE_TRIAGE, NOTE_PAUSED_TRIAGE_GATE, GATE_TRIAGE, STAGE_DISCOVERY, NOTE_RESTARTED_FROM_COMPLETED, formatTriageGateEndedNote, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, STAGE_INITIALIZED, STAGE_PLAN, STAGE_APPROVAL, STAGE_IMPLEMENT, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT } from '../../domain';
+import { resolveCompletedReentry, resolveTriageReentry } from '../lifecycle-reentry-policy';
+import { findPullRequestOrNull } from './review-context';
+import { detectOpenReviewFeedback } from './review-context';
+import { saveContext } from './discovery-context';
+import { buildInitializedDirective } from './stage-directives';
+import { buildDiscoveryDirective } from './stage-directives';
+import { buildPlanDirective } from './stage-directives';
+import { buildApprovalDirective } from './stage-directives';
+import { buildImplementDirective } from './stage-directives';
+import { buildQualityGateDirective } from './gate-directives';
+import { buildReviewDirective } from './gate-directives';
+import { buildCommitDirective } from './gate-directives';
+import { buildTriageDirective } from './gate-directives';
+import { buildCompletedDirective } from './gate-directives';
+import type { StageDirectiveContext } from './types';
+
+export class GetNextActionUseCase {
+  readonly stateRepo: StateRepository;
+  readonly configRepo: ConfigRepository;
+  readonly planGenerator?: PlanGeneratorPort;
+  readonly githubGateway?: GitHubGateway;
+  readonly resolveSubagentUseCase: ResolveSubagentUseCase;
+  readonly worktreeManager?: WorktreeManagerPort;
+  readonly buildDetector?: BuildDetectorPort;
+  readonly inferBaseBranchUseCase?: InferBaseBranchUseCase;
+  /**
+   * The implementation-evidence probe (issue #327). `next` consults it at
+   * IMPLEMENT to tell "nothing implemented yet" from "implementation present",
+   * using the SAME probe the YOLO path and the gate already use (#259).
+   */
+  readonly implementationProbe?: ImplementationProbe;
+
+  /** The filed gate evidence `next` reads at QUALITY_GATE (issue #337). */
+  readonly gateReportRepo?: GateReportRepositoryPort;
+
+  /**
+   * The DISCOVERY scoped-write probe (issue #389). When injected, the boundary
+   * is measured against a dispatch-time baseline instead of being prose.
+   */
+  readonly workspaceMutationProbe?: WorkspaceMutationProbePort;
+
+  constructor(
+    stateRepo: StateRepository,
+    configRepo: ConfigRepository,
+    planGenerator?: PlanGeneratorPort,
+    githubGateway?: GitHubGateway,
+    resolveSubagentUseCase?: ResolveSubagentUseCase,
+    worktreeManager?: WorktreeManagerPort,
+    buildDetector?: BuildDetectorPort,
+    inferBaseBranchUseCase?: InferBaseBranchUseCase,
+    // Issue #314: the REVIEW directive resolves Tier 1's binary through this
+    // port. Without it the prompt fell back to a hardcoded ~/.local/bin path
+    // that `codeloop critique install` never writes.
+    critiquePort?: CritiquePort,
+    // Issue #327: the implementation-evidence probe. Optional so every existing
+    // call site and test keeps working; without it the directive reports the
+    // implementation state as UNVERIFIED rather than inventing a claim.
+    implementationProbe?: ImplementationProbe,
+    // Issue #337: the gate evidence the QUALITY_GATE directive must READ before
+    // it tells the operator to file it. Optional: without it the directive
+    // keeps its historical dispatch + filing note (unverified).
+    gateReportRepo?: GateReportRepositoryPort,
+    // Issue #389: the DISCOVERY scoped-write probe. Optional so every existing
+    // 1–11 arg call site keeps compiling; without it the boundary is
+    // unmeasured and `stageFindings` is absent (never an empty claim).
+    workspaceMutationProbe?: WorkspaceMutationProbePort
+  ) {
+    this.stateRepo = stateRepo;
+    this.configRepo = configRepo;
+    this.planGenerator = planGenerator;
+    this.githubGateway = githubGateway;
+    this.resolveSubagentUseCase =
+      resolveSubagentUseCase ??
+      new ResolveSubagentUseCase(configRepo, githubGateway, undefined, critiquePort, buildDetector);
+    this.worktreeManager = worktreeManager;
+    this.buildDetector = buildDetector;
+    this.inferBaseBranchUseCase = inferBaseBranchUseCase;
+    this.implementationProbe = implementationProbe;
+    this.gateReportRepo = gateReportRepo;
+    this.workspaceMutationProbe = workspaceMutationProbe;
+  }
+
+  public async execute(params: GetNextActionParams = {}): Promise<NextActionResult> {
+    const wouldWrite: string[] = [];
+    const directive = await this.buildDirective(params, wouldWrite);
+    return {
+      ...directive,
+      dryRun: params.dryRun === true,
+      wouldWrite
+    };
+  }
+
+  async buildDirective(
+    params: GetNextActionParams,
+    wouldWrite: string[]
+  ): Promise<DirectiveResult> {
+    const cwd = params.workspaceDir || process.cwd();
+    const snapshot = await this.stateRepo.load();
+    const sm = snapshot ? StateMachine.fromSnapshot(snapshot) : StateMachine.createInitial();
+
+    // Issue #301 (absorbing #304): a query never manufactures a checkpoint. A
+    // write requires a LOADED snapshot, and `--dry-run` suppresses every write
+    // while declaring it. `wouldWrite` is the operator-visible declaration.
+    const persisted = snapshot !== null;
+    const writesEnabled = persisted && params.dryRun !== true;
+
+    const config = this.configRepo.loadConfig({
+      customPath: params.configPath,
+      cwd
+    });
+
+    // Context resolution: explicit issue -> state.issue -> auto-inferred issue.
+    // The explicit token goes through the ONE shared grammar (issue #250): the
+    // old `IssueNumber.tryFrom` silently degraded a garbage token to "no issue
+    // named", which let `next` write a checkpoint for a nonsense issue.
+    const explicitToken = parseIssueToken(params.issue);
+    if (explicitToken.kind === 'invalid') {
+      throw new ValidationError('issue', explicitToken.raw, explicitToken.message);
+    }
+    const explicitIssue = explicitToken.kind === 'valid' ? explicitToken.issue : null;
+    let inferredIssue: number | null = null;
+
+    if (!explicitIssue && !sm.issue) {
+      inferredIssue =
+        IssueNumber.inferFromPath(sm.worktree?.worktreePath as string | undefined) ??
+        IssueNumber.inferFromPath(cwd);
+      if (!inferredIssue && sm.worktree?.branch) {
+        inferredIssue = IssueNumber.inferFromBranch(sm.worktree.branch);
+      }
+      if (!inferredIssue && this.worktreeManager && this.worktreeManager.resolveBaseBranch) {
+        try {
+          const currentBranch = await this.worktreeManager.resolveBaseBranch(cwd);
+          inferredIssue = IssueNumber.inferFromBranch(currentBranch);
+        } catch {
+          // Non-fatal
+        }
+      }
+      if (inferredIssue) {
+        if (persisted) {
+          sm.setIssue(inferredIssue);
+          await saveContext(this, sm, writesEnabled, 'checkpoint: issue (inferred)', wouldWrite);
+        }
+      }
+    }
+
+    let activeIssue = explicitIssue ?? sm.issue ?? inferredIssue;
+
+    // ---- Read-path write contract (issue #237) ------------------------------
+    // `codeloop next` is a QUERY. Outside an explicit `--restart` it may write
+    // only context fields (issue, baseBranch) and, on a COMPLETED checkpoint
+    // with open PR review feedback, route to TRIAGE. It may NEVER advance a
+    // stage on its own initiative, and it may NEVER reset a checkpoint.
+    //
+    // Issue #272 adds ONE more permitted context-field write:
+    // `reviewDispatchCount`, recorded when a REVIEW directive is returned so a
+    // silently repeated dispatch is observable. It is NOT written while the
+    // checkpoint is paused at a gate (`pausedAtGate !== null`): a paused read is
+    // not a dispatch. It never advances a stage, and `StateMachine.transition()`
+    // resets it when a new REVIEW round begins.
+    //
+    // Issue #292 extends the same rule to the two early stages:
+    // `discoveryDispatchCount` and `planDispatchCount` are context-field writes
+    // recorded on a real (non-paused) read, and reset by `transition()` into
+    // their stage. They never advance a stage either.
+    //
+    // The previous implementation inferred operator intent from whether
+    // `--issue` merely happened to be supplied, which destroyed COMPLETED
+    // checkpoints (planDir, worktree, history, counters) and persisted the
+    // forbidden `{ currentStage: "PLAN", planDir: null }` snapshot by reaching
+    // `Plan` straight from a reset machine — bypassing TransitionStageUseCase's
+    // planDir precondition. The decision now lives in one chokepoint and depends
+    // only on explicit intent plus evidence.
+    //
+    // Issue #351 adds the mirror of that one lifecycle write: a checkpoint at
+    // TRIAGE whose pull request is MERGED/CLOSED is advanced to COMPLETED,
+    // because the exit condition the directive states would otherwise be a lie.
+    // It is the same class of write — evidence-driven, never an invented
+    // advance — and it is also declared in `wouldWrite` under `--dry-run`.
+    //
+    // Issue #389 adds ONE more permitted context-field write:
+    // `discoveryMutationBaseline`. It is captured at the FIRST real DISCOVERY
+    // dispatch read (never while paused at a gate), at most once per round, so
+    // the next read can measure writes against it instead of trusting a prompt.
+    // It never advances a stage, `transition()` clears it when the round ends,
+    // and `--dry-run` declares it in `wouldWrite` rather than persisting it.
+    const restartOptIn = params.restart === true;
+
+    if (sm.currentStage === STAGE_COMPLETED) {
+      // Probe the CHECKPOINT's own issue, not `activeIssue`.
+      //
+      // `activeIssue` prefers an explicit `--issue`, so `next --issue 51`
+      // against a checkpoint whose issue is 40 resolved 40's checkpoint against
+      // 51's PR feedback — routing one task's state on another task's review
+      // comments. The checkpoint's own issue is the subject of the decision;
+      // `activeIssue` is only the fallback for a task file written before the
+      // issue was recorded (`issue: null`), which cannot be resolved from the
+      // checkpoint itself.
+      const feedbackIssue = sm.issue ?? activeIssue;
+      const feedback = feedbackIssue
+        ? await detectOpenReviewFeedback(this, feedbackIssue, cwd, sm.triageDisposition)
+        : null;
+      const decision = resolveCompletedReentry({
+        currentStage: sm.currentStage,
+        restartOptIn,
+        hasOpenReviewFeedback: feedback !== null
+      });
+
+      if (decision === 'ROUTE_TRIAGE' && feedback) {
+        // Byte-identical to RunLifecycleUseCase's TRIAGE route, now sharing one
+        // rule definition (`shouldRouteToTriage`) with it.
+        if (sm.canTransition(STAGE_TRIAGE)) {
+          sm.setTriagePayload(feedback.payload);
+          sm.transition(STAGE_TRIAGE, {
+            note: NOTE_PAUSED_TRIAGE_GATE,
+            prNumber: feedback.prNumber,
+            commentsCount: feedback.commentCount
+          });
+          // TRIAGE is in HUMAN_WAIT_GATES, so transition() preserves the pause
+          // rather than consuming it as a stale mechanical halt.
+          sm.pauseAtGate(GATE_TRIAGE);
+          await saveContext(this,
+            sm,
+            writesEnabled,
+            'checkpoint: stage TRIAGE (pausedAtGate TRIAGE)',
+            wouldWrite
+          );
+        }
+        // Otherwise the COMPLETED case below reports idle — no mutation at all.
+      } else if (decision === 'RESTART' && activeIssue !== null) {
+        sm.reset(sm.mode, activeIssue);
+        // DISCOVERY, never PLAN: the RCA rule (R1) requires either an opt-in or
+        // content evidence, and a freshly reset checkpoint has neither. This is
+        // why the forbidden `{ PLAN, planDir: null }` snapshot is structurally
+        // unreachable from this path, not merely discouraged by convention.
+        sm.transition(STAGE_DISCOVERY, { note: NOTE_RESTARTED_FROM_COMPLETED, restart: true });
+        await saveContext(this,
+          sm,
+          writesEnabled,
+          'checkpoint: reset + stage DISCOVERY (--restart)',
+          wouldWrite
+        );
+      }
+      // REPORT_IDLE_COMPLETED: no mutation whatsoever. A RESTART with a
+      // unresolvable issue falls through to the idle report rather than
+      // resetting to a null-issue checkpoint, which is why the guard above is
+      // `activeIssue !== null`.
+    } else if (persisted && explicitIssue !== null && sm.issue !== explicitIssue) {
+      // One of the two fields the query path is always permitted to write.
+      sm.setIssue(explicitIssue);
+      await saveContext(this, sm, writesEnabled, 'checkpoint: issue', wouldWrite);
+    }
+
+    // ---- TRIAGE exit (issue #351) ------------------------------------------
+    // NOTE_TRIAGE_GATE_EXIT_CONDITION states TWO endings; until now only the
+    // disposition one existed, so a merged/closed PR still demanded `resume` +
+    // `triage`. The gate now consults the SAME lookup that routes INTO it (#269),
+    // and ends by recording COMPLETED — the stage the run actually reached.
+    // Fail closed: an unmeasured state (offline, no gateway, no issue) keeps the
+    // gate; only a measured MERGED/CLOSED ends it.
+    if (sm.currentStage === STAGE_TRIAGE) {
+      const triageIssue = sm.issue ?? activeIssue;
+      const pr = triageIssue ? await findPullRequestOrNull(this, triageIssue, cwd) : null;
+      const triageDecision = resolveTriageReentry({
+        currentStage: sm.currentStage,
+        pullRequestState: pr?.state ?? null
+      });
+      if (triageDecision === 'EXIT_TO_COMPLETED' && pr && sm.canTransition(STAGE_COMPLETED)) {
+        const prNumber = pr.number ? pr.number : null;
+        // The payload belongs to feedback on a PR that no longer awaits an answer
+        // (same rule as `triage completed`, triage-pr-comments.ts).
+        sm.setTriagePayload(null);
+        sm.transition(STAGE_COMPLETED, {
+          note: formatTriageGateEndedNote(pr.state, prNumber),
+          prNumber,
+          prState: pr.state.toUpperCase(),
+          triageExit: TRIAGE_EXIT_PULL_REQUEST_TERMINAL
+        });
+        // COMPLETED is terminal, so transition() consumes the TRIAGE pause
+        // (StateMachine.transition); the operator needs no `resume`.
+        await saveContext(this,
+          sm,
+          writesEnabled,
+          `checkpoint: stage COMPLETED (triage PR ${pr.state.toUpperCase()})`,
+          wouldWrite
+        );
+      }
+    }
+
+    // Issue #301: a read of an ABSENT checkpoint must still report the issue it
+    // was asked about. `sm.issue` alone dropped the explicit `--issue`.
+    activeIssue = sm.issue ?? explicitIssue ?? inferredIssue;
+    if (!sm.baseBranch && activeIssue && this.inferBaseBranchUseCase) {
+      try {
+        const inference = await this.inferBaseBranchUseCase.execute({
+          issueNumber: activeIssue,
+          workspaceDir: cwd,
+          // Issue #301: the use case persists the inferred branch itself. A
+          // query must not let that leak a write past `--dry-run` / an absent
+          // checkpoint — the outer `saveContext` is the ONE seam that decides.
+          persist: writesEnabled
+        });
+        if (inference.baseBranch) {
+          sm.setBaseBranch(inference.baseBranch);
+          await saveContext(this, sm, writesEnabled, 'checkpoint: baseBranch (inferred)', wouldWrite);
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.warn(`[codeloop] Diagnostic: Failed to infer base branch for issue #${activeIssue}: ${errMsg}`);
+      }
+    }
+
+    const worktreePath = sm.worktree?.worktreePath || null;
+    const taskBranch = sm.worktree?.branch || null;
+    const baseBranch = sm.baseBranch || 'main';
+    const ctx: StageDirectiveContext = {
+      sm,
+      config,
+      cwd,
+      activeIssue,
+      baseBranch,
+      taskBranch,
+      worktreePath,
+      writesEnabled,
+      wouldWrite
+    };
+
+    switch (sm.currentStage) {
+      case STAGE_INITIALIZED: {
+      return buildInitializedDirective(ctx);
+      }
+
+      case STAGE_DISCOVERY: {
+      return await buildDiscoveryDirective(this, ctx);
+      }
+
+      case STAGE_PLAN: {
+      return await buildPlanDirective(this, ctx);
+      }
+
+      case STAGE_APPROVAL: {
+      return await buildApprovalDirective(this, ctx);
+      }
+
+      case STAGE_IMPLEMENT: {
+      return await buildImplementDirective(this, ctx);
+      }
+
+      case STAGE_QUALITY_GATE: {
+      return await buildQualityGateDirective(this, ctx);
+      }
+
+      case STAGE_REVIEW: {
+      return await buildReviewDirective(this, ctx);
+      }
+
+      case STAGE_COMMIT: {
+      return buildCommitDirective(this, ctx);
+      }
+
+      case STAGE_TRIAGE: {
+      return buildTriageDirective(this, ctx);
+      }
+
+      case STAGE_COMPLETED:
+      default: {
+      return buildCompletedDirective(this, ctx);
+      }
+    }
+  }
+}

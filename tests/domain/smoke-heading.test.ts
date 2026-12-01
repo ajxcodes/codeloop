@@ -11,6 +11,7 @@ const { test, describe } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const { readSourceTree } = require('../helpers/source-tree.ts');
 
 const {
   isManualSmokeTestProtocolTitle,
@@ -75,15 +76,14 @@ describe('smoke heading predicate (#364)', () => {
     );
 
     // Source-level pin: neither module may reintroduce a private copy.
-    const modules = [
-      path.join(__dirname, '..', '..', 'src', 'domain', 'value-objects', 'smoke-protocol.ts'),
-      path.join(__dirname, '..', '..', 'src', 'domain', 'value-objects', 'quality-gate-targets.ts')
+    const modules: Array<[string, string]> = [
+      ['smoke-protocol', readSourceTree('src/domain/value-objects/smoke-protocol')],
+      ['quality-gate-targets', fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'domain', 'value-objects', 'quality-gate-targets.ts'), 'utf8')]
     ];
-    for (const modulePath of modules) {
-      const source = fs.readFileSync(modulePath, 'utf8');
+    for (const [name, source] of modules) {
       assert.ok(
         !/function isSmokeHeading/.test(source),
-        `${path.basename(modulePath)} must not define a second isSmokeHeading`
+        `${name} must not define a second isSmokeHeading`
       );
     }
   });

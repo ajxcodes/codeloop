@@ -57,7 +57,10 @@ const { buildCritiqueFreePathShadow, buildPathShadowWithout, checkpointLine } = 
 const ANSI_ESCAPE = /\x1b\[[0-9;]*m/g;
 const CRITIQUE_BINARY = 'critique';
 /** The presentation source, inspected by the no-magic-string guard (P8). */
-const CLI_SOURCE_PATH = path.join(__dirname, '..', '..', 'src', 'presentation', 'cli.ts');
+const { readSourceTree } = require('../helpers/source-tree.ts');
+
+/** The presentation module tree (issue #547 split `cli.ts` into a directory). */
+const CLI_SOURCE_TEXT = readSourceTree('src/presentation/cli');
 
 /** The plan directory an adhoc `codeloop yolo --title 'repro task'` scaffolds. */
 const ADHOC_PLAN_DIR = path.join('artifacts', 'plans', 'adhoc-repro-task');
@@ -741,7 +744,7 @@ describe('the CLI VACUOUS refusal (issue #259)', () => {
   });
 
   test('P8 (AC3): the presentation layer carries no hand-typed copy of the VACUOUS refusal — the domain constants are the only source', () => {
-    const cliSource = fs.readFileSync(CLI_SOURCE_PATH, 'utf8');
+    const cliSource = CLI_SOURCE_TEXT;
 
     assert.ok(
       !cliSource.includes('Quality gates refused to certify an unimplemented tree'),

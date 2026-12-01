@@ -37,9 +37,13 @@ const {
   WORKTREE_SUBCOMMANDS
 } = require('../../dist/domain');
 
+const { readSourceTree } = require('../helpers/source-tree.ts');
+
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const SKILL_FILE = path.join(PROJECT_ROOT, OPENCODE_SKILL_ASSET_RELATIVE_PATH);
-const CLI_SOURCE = path.join(PROJECT_ROOT, 'src', 'presentation', 'cli.ts');
+// Issue #547: the CLI is a module tree; #441's contract is that every
+// documented command resolves SOMEWHERE in it, so the projection is the tree.
+const CLI_SOURCE = readSourceTree('src/presentation/cli');
 const CONSTANTS_SOURCE = path.join(PROJECT_ROOT, 'src', 'domain', 'cli-contract.ts');
 
 describe('Skill <-> CLI command contract (issue #269)', () => {
@@ -72,7 +76,7 @@ describe('Skill <-> CLI command contract (issue #269)', () => {
   });
 
   test('SK2: every documented command has a case in the CLI switch', () => {
-    const cliSource = fs.readFileSync(CLI_SOURCE, 'utf8');
+    const cliSource = CLI_SOURCE;
     const constantsSource = fs.readFileSync(CONSTANTS_SOURCE, 'utf8');
 
     // Resolve the `COMMAND_*` constants the CLI's switch uses by name.
@@ -97,7 +101,7 @@ describe('Skill <-> CLI command contract (issue #269)', () => {
     for (const command of CLI_DOCUMENTED_COMMANDS) {
       assert.ok(
         cases.has(command),
-        `the documented command \`${command}\` has no case in src/presentation/cli.ts`
+        `the documented command \`${command}\` has no case in src/presentation/cli/`
       );
     }
 

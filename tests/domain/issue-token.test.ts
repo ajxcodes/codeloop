@@ -26,6 +26,8 @@ const {
   ISSUE_TOKEN_INVALID_MESSAGE
 } = require('../../dist/domain');
 
+const { readSourceTree } = require('../helpers/source-tree.ts');
+
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const SRC_DIR = path.join(PROJECT_ROOT, 'src');
 
@@ -126,7 +128,7 @@ describe('no second --issue parser survives in src/ (AC B1)', () => {
   });
 
   test('the CLI no longer parses the token with Number()', () => {
-    const source = read(path.join('presentation', 'cli.ts'));
+    const source = readSourceTree('src/presentation/cli');
 
     assert.ok(
       !source.includes('Number(options.issue)'),
@@ -165,7 +167,7 @@ describe('no second --issue parser survives in src/ (AC B1)', () => {
   });
 
   test('the next-action use case no longer uses the lenient IssueNumber.tryFrom for the token', () => {
-    const source = read(path.join('application', 'get-next-action.ts'));
+    const source = readSourceTree('src/application/get-next-action');
 
     assert.ok(
       !source.includes('IssueNumber.tryFrom(params.issue)'),
