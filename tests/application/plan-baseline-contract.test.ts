@@ -1082,4 +1082,42 @@ describe('assertPlanBaselineContract (issue #388)', () => {
     );
     assert.strictEqual(executor.calls.length, 1, 'the refusal executes nothing');
   });
+
+  test("PBC20: a failed measurement's stderr is bounded to 400 characters plus an ellipsis (#548)", async () => {
+    fs.writeFileSync(
+      planPath,
+      planWithClaims([
+        {
+          id: 'long-stderr',
+          declared: 'measured',
+          command: "node -e 'process.exit(2)'",
+          output: 'measured'
+        }
+      ]),
+      'utf8'
+    );
+    const noise = 'E'.repeat(500);
+    const executor = executorReturning({ exitCode: 2, stderr: noise });
+
+    await assert.rejects(
+      () =>
+        assertPlanBaselineContract({
+          planGenerator: planGeneratorFor(planPath),
+          planPath,
+          workspaceDir: root,
+          commandExecutor: executor
+        }),
+      (err: any) => {
+        assert.ok(
+          err.message.includes(`${'E'.repeat(400)}\u2026`),
+          'the detail keeps 400 characters and appends an ellipsis'
+        );
+        assert.ok(
+          !err.message.includes('E'.repeat(401)),
+          'the detail never exceeds the 400-character bound'
+        );
+        return true;
+      }
+    );
+  });
 });
