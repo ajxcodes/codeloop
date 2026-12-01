@@ -6,7 +6,7 @@
  * `dist/` is git-ignored, so `git pull` refreshes `src/` but not the build. The
  * write path — the release path (`sync`, `release`, `commit`, any
  * `--commit-after`) PLUS the other git/gh-writing command families (`abort`,
- * `triage <action>`, `worktree clean|remove|rm`, issue #497) — must not run
+ * `triage <action>`, `worktree clean|prune|remove|rm`, issue #497) — must not run
  * pre-pull logic: it REFUSES before `dist/` is required. Read-only commands
  * keep the warning.
  *
@@ -50,10 +50,12 @@ const TRIAGE_WRITE_ACTIONS = Object.freeze([
 
 /**
  * `worktree` subcommands that remove or relocate worktrees (issue #497).
- * `list` and `prune` stay runnable: AC6 names `prune` explicitly, and both
- * remain read-only enough for a stale build to report what it sees.
+ * `clean` and `prune` reach the SAME branch: `ManageWorktreeUseCase.clean`
+ * runs `git worktree prune` and `rmSync`s orphan directories, so both are
+ * writes on a stale build and both must be refused (issue #556). `list` is the
+ * only read-only worktree subcommand.
  */
-const WORKTREE_WRITE_SUBCOMMANDS = Object.freeze(['clean', 'remove', 'rm']);
+const WORKTREE_WRITE_SUBCOMMANDS = Object.freeze(['clean', 'prune', 'remove', 'rm']);
 
 /**
  * `--commit-after` is a FLAG, not a command (src/presentation/cli.ts:810-811).
@@ -179,25 +181,30 @@ function detectStaleDist(baseDir) {
   try {
     const srcDir = path.join(baseDir, 'src');
     const distCliPath = path.join(baseDir, 'dist', 'presentation', 'cli.js');
-    if (!fs.existsSync(srcDir)) {
+    if (!fs.existsSync(distCliPath)) {
+      // Issue #474: a source checkout without a build cannot load anything.
+      // This is a DISTINCT state from staleness: refusing it must say
+      // "build it", not "your build is older than your source". Issue #556:
+      // this check WINS over a missing `src/` — a checkout with neither still
+      // cannot load anything, so it must refuse with the build diagnostic
+      // instead of surfacing a raw MODULE_NOT_FOUND.
       return {
         stale: false,
-        buildRequired: false,
-        method: 'absent',
+        buildRequired: true,
+        method: 'missing-dist',
         newestSrcMtime: 0,
         distMtime: null,
         srcHash: null,
         stampSrcHash: null
       };
     }
-    if (!fs.existsSync(distCliPath)) {
-      // Issue #474: a source checkout without a build cannot load anything.
-      // This is a DISTINCT state from staleness: refusing it must say
-      // "build it", not "your build is older than your source".
+    if (!fs.existsSync(srcDir)) {
+      // An extracted/installed copy: the build exists and there is no source
+      // tree to compare it against.
       return {
         stale: false,
-        buildRequired: true,
-        method: 'missing-dist',
+        buildRequired: false,
+        method: 'absent',
         newestSrcMtime: 0,
         distMtime: null,
         srcHash: null,
@@ -348,7 +355,7 @@ function commandFromArgv(argv) {
  * lowercased `worktree` subcommand (`list` when omitted), or `null`.
  *
  * Issue #497: the family token alone cannot decide whether an invocation
- * writes — `triage` list mode and `worktree prune` must stay runnable.
+ * writes — `triage` list mode and `worktree list` must stay runnable.
  */
 function subcommandFromArgv(argv) {
   const positional = positionalsFromArgv(argv);
@@ -407,7 +414,8 @@ function isReleasePathInvocation(command, commitAfter) {
 /**
  * True when this FAMILY writes, at this sub-action (issue #497). The family
  * sets name the commands; the sub-action filter keeps `triage` list mode,
- * `triage --help`, `worktree list` and `worktree prune` runnable.
+ * `triage --help` and `worktree list` runnable. `worktree prune` is a WRITE:
+ * the CLI sends it down the same branch as `clean` (issue #556).
  */
 function isUnsafeWriteInvocation(command, subcommand) {
   if (!STALE_UNSAFE_WRITE_COMMANDS.includes(command)) {

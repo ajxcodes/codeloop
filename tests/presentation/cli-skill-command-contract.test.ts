@@ -32,7 +32,9 @@ const {
   COMMAND_TRIAGE,
   COMMAND_HALT,
   COMMAND_REVIEW,
-  OPENCODE_SKILL_ASSET_RELATIVE_PATH
+  OPENCODE_SKILL_ASSET_RELATIVE_PATH,
+  TRIAGE_DISPOSITION_ACTIONS,
+  WORKTREE_SUBCOMMANDS
 } = require('../../dist/domain');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
@@ -186,8 +188,7 @@ describe('Skill <-> CLI command contract (issue #269)', () => {
     );
   });
 
-  test('SK5: the two command registries are reconciled and derived from one another (issue #276)', () => {
-    const documented = [...CLI_DOCUMENTED_COMMANDS];
+  test('SK5: the two command registries are reconciled and derived from one another (issue #276)', () => {    const documented = [...CLI_DOCUMENTED_COMMANDS];
     const mapped = Object.values(CLI_COMMANDS) as string[];
 
     assert.deepStrictEqual(
@@ -213,6 +214,40 @@ describe('Skill <-> CLI command contract (issue #269)', () => {
     );
     assert.ok(documented.includes('resume'), '`resume` must be in the reconciled registry');
     assert.ok(documented.includes('opencode'), '`opencode` must be in the reconciled registry');
+  });
+
+  test('SK6: the read-only vocabulary documents bare triage and classifies worktree prune as a write (#532, #534)', () => {
+    // The SHIPPED operator skill (the plan's fix site), not the shorter
+    // OpenCode asset.
+    const skill = fs.readFileSync(path.join(PROJECT_ROOT, 'skills', 'codeloop', 'SKILL.md'), 'utf8');
+    const lines = skill.split('\n');
+    const readOnlyLine = lines.find((line: string) => line.startsWith('Read-only commands'));
+    const writeFamiliesLine = lines.find((line: string) => line.includes('other git/gh-writing families'));
+    assert.ok(readOnlyLine, 'SKILL.md must carry a read-only commands sentence');
+    assert.ok(writeFamiliesLine, 'SKILL.md must carry a git/gh-writing families sentence');
+
+    assert.ok(readOnlyLine!.includes('bare `codeloop triage`'));
+    assert.ok(!readOnlyLine!.includes('worktree prune'));
+    assert.ok(!skill.includes('codeloop triage list'));
+    assert.ok(writeFamiliesLine!.includes('`codeloop worktree prune`'));
+
+    // Every concrete `codeloop triage <action>` / `codeloop worktree <sub>`
+    // mention must be a member of its domain vocabulary. Placeholders and
+    // flags are not commands.
+    const mentionPattern = /`codeloop (triage|worktree) ([^`]+)`/g;
+    let match: RegExpExecArray | null;
+    while ((match = mentionPattern.exec(skill)) !== null) {
+      const family = match[1];
+      const token = match[2].trim().split(/\s+/)[0];
+      if (token.startsWith('<') || token.startsWith('-')) {
+        continue;
+      }
+      const allowed = family === 'triage' ? TRIAGE_DISPOSITION_ACTIONS : WORKTREE_SUBCOMMANDS;
+      assert.ok(
+        allowed.includes(token),
+        `SKILL.md documents \`codeloop ${family} ${token}\`, which is not in the ${family} vocabulary`
+      );
+    }
   });
 });
 
