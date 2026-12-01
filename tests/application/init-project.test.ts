@@ -317,4 +317,39 @@ describe('InitProjectUseCase - polyglot monorepos (#334)', () => {
     assert.strictEqual(v.monorepo, true);
     assert.strictEqual(v.gates.some((g: any) => g.command === 'npm test'), false);
   });
+
+  test('INIT-483-1 the portfolio profile emits the E2E command exactly once (#483 AC1)', async () => {
+    write(
+      'package.json',
+      JSON.stringify({
+        name: 'root',
+        private: true,
+        workspaces: ['apps/*'],
+        scripts: { build: 'pnpm --filter web build' }
+      })
+    );
+    write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n');
+    write('pnpm-lock.yaml');
+    write(
+      'apps/web/package.json',
+      JSON.stringify({
+        name: 'web',
+        scripts: { typecheck: 'tsc --noEmit', test: 'jest', 'test:e2e': 'playwright test' }
+      })
+    );
+    write('apps/web/playwright.config.ts', 'export default {};');
+    write('apps/api/Portfolio.sln', '<Solution></Solution>');
+
+    const res = await useCase().execute({ workspaceDir: dir, dryRun: true });
+    const v = (res.config as any).verification;
+    const emitted = [
+      ...v.gates.map((gate: any) => gate.command),
+      ...v.smoke.steps.map((step: any) => step.command)
+    ];
+
+    assert.strictEqual(
+      emitted.filter((command) => command === 'cd apps/web && pnpm run test:e2e').length,
+      1
+    );
+  });
 });

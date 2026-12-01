@@ -61,12 +61,10 @@ import {
   GRADLE_MARKERS,
   MARKER_POM_XML,
   MARKER_GITHUB_WORKFLOWS,
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  MARKER_EXT_CSPROJ,
   MARKER_EXT_SLN,
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  MARKER_EXT_FSPROJ,
   DOTNET_EXTENSIONS,
+  DOTNET_PROJECT_EXTENSIONS,
+  PACKAGE_MANAGERS,
   PYTHON_MARKERS,
   CMD_GO_VET,
   CMD_GO_TEST,
@@ -174,6 +172,7 @@ import {
   DiscoveredSubproject,
   discoverSubprojects,
   isCommandWrappedByScripts,
+  normalizeCommand,
   scanDirectory,
   withWorkingDirectory
 } from './workspace-discovery';
@@ -203,31 +202,62 @@ const NODE_COMMAND_IDS: ReadonlySet<string> = new Set<string>([
   CMD_ID_PLAYWRIGHT
 ]);
 
-/** Collapses identical commands after whitespace normalisation; first wins. */
-function normalizeCommand(command: string): string {
-  return String(command || '')
-    .trim()
-    .replace(/\s+/g, ' ');
-}
-
 /** True when the command came from the workspace root (no scoped id suffix). */
 function isRootScopeCommand(command: GateCommandDefinition): boolean {
   return !command.id.includes(CMD_ID_SCOPE_SEPARATOR);
 }
 
 /**
- * De-duplicates an aggregated command list (#334).
+ * The root `package.json` script a root Node gate command runs, or null (#483).
+ *
+ * `npm test` -> 'test'; `pnpm run build` -> 'build'; `npx playwright test` runs
+ * no root script and yields null.
+ */
+function resolveGateScriptName(command: string): string | null {
+  const tokens = normalizeCommand(command).split(' ');
+  if (tokens.length < 2) return null;
+  if (!(PACKAGE_MANAGERS as readonly string[]).includes(tokens[0])) return null;
+  if (tokens[1] === 'run') return tokens[2] ?? null;
+  return tokens[1].startsWith('-') ? null : tokens[1];
+}
+
+/**
+ * Bodies of the root scripts an EMITTED gate actually runs (#483).
+ *
+ * A non-gate umbrella script (`"test:all": "npm test && mvn test"`) is never
+ * executed by the gate list, so it must not delete another stack's gate.
+ */
+function gateScriptBodies(
+  commands: readonly GateCommandDefinition[],
+  rootScripts: Readonly<Record<string, unknown>>
+): string[] {
+  const bodies: string[] = [];
+  for (const command of commands) {
+    if (!isRootScopeCommand(command)) continue;
+    if (!NODE_COMMAND_IDS.has(command.id)) continue;
+    const scriptName = resolveGateScriptName(command.command);
+    if (scriptName === null) continue;
+    const body = rootScripts[scriptName];
+    if (typeof body === 'string') bodies.push(body);
+  }
+  return bodies;
+}
+
+/**
+ * De-duplicates an aggregated command list (#334, #483).
  *
  * 1. Exact pass: identical commands collapse, first occurrence wins (root commands
  *    precede subproject commands).
- * 2. Root-wrapper pass: a ROOT-SCOPE, non-Node command already run by one of the
- *    root `package.json` scripts is dropped. The scope guard is load-bearing —
- *    `cd projects/angular && npm test` must never be dropped because the root
- *    happens to declare an `npm test` script.
+ * 2. Root-wrapper pass: a ROOT-SCOPE, non-Node command already run by a root
+ *    `package.json` script that an EMITTED root gate runs is dropped. The scope
+ *    guard is load-bearing — `cd projects/angular && npm test` must never be
+ *    dropped because the root happens to declare an `npm test` script. A
+ *    non-gate umbrella script contributes nothing: it is never executed by the
+ *    gate list, so it cannot delete another stack's gate (#483).
  */
 function dedupeCommands(
   commands: readonly GateCommandDefinition[],
-  rootScriptBodies: readonly string[]
+  rootScripts: Readonly<Record<string, unknown>>
 ): GateCommandDefinition[] {
   const seen = new Set<string>();
   const unique: GateCommandDefinition[] = [];
@@ -239,10 +269,12 @@ function dedupeCommands(
     unique.push(command);
   }
 
+  const wrapperBodies = gateScriptBodies(unique, rootScripts);
+
   return unique.filter((command) => {
     if (!isRootScopeCommand(command)) return true;
     if (NODE_COMMAND_IDS.has(command.id)) return true;
-    return !isCommandWrappedByScripts(command.command, rootScriptBodies);
+    return !isCommandWrappedByScripts(command.command, wrapperBodies);
   });
 }
 
@@ -258,16 +290,13 @@ function dedupeByType(ecosystems: readonly Ecosystem[]): Ecosystem[] {
   return unique;
 }
 
-/** Project-file extensions a scoped `dotnet test` may point at (#334). */
-const DOTNET_MANIFEST_EXTENSIONS: readonly string[] = ['.csproj', '.fsproj', '.vbproj'];
-
 /** Picks the .NET manifest a subproject gate should be scoped to. */
 function pickDotnetManifest(files: readonly string[]): string | null {
   const sorted = [...files].sort();
   const solution = sorted.find((name) => name.endsWith(MARKER_EXT_SLN));
   if (solution) return solution;
   const project = sorted.find((name) =>
-    DOTNET_MANIFEST_EXTENSIONS.some((ext) => name.endsWith(ext))
+    DOTNET_PROJECT_EXTENSIONS.some((ext) => name.endsWith(ext))
   );
   return project ?? sorted[0] ?? null;
 }
@@ -318,10 +347,13 @@ export class FileBuildDetector implements BuildDetectorPort {
    * only supplies a label. What was missing is depth — a nested manifest was
    * never read at all.
    *
-   * Dedupe compares ROOT-SCOPE, non-Node commands against the bodies of the root
-   * `package.json` scripts, so a root `"test": "./gradlew test"` does not also
-   * emit `gradle test`. A subproject's Node pass fabricates no fallback test
-   * command: a nested package with no recognised script emits no gate.
+   * Dedupe compares ROOT-SCOPE, non-Node commands against the bodies of only
+   * those root `package.json` scripts an emitted root Node gate actually runs,
+   * so a root `"test": "./gradlew test"` does not also emit `gradle test`. A
+   * non-gate umbrella script (`"test:all": "npm test && mvn test"`) contributes
+   * nothing and can never delete another stack's gate (#483). A subproject's
+   * Node pass fabricates no fallback test command: a nested package with no
+   * recognised script emits no gate.
    */
   public async detect(workspaceDir: string, config?: CodeLoopConfig): Promise<DetectedProject> {
     const resolvedDir = path.resolve(workspaceDir || process.cwd());
@@ -381,7 +413,7 @@ export class FileBuildDetector implements BuildDetectorPort {
           ...rootScan.commands,
           ...subScans.flatMap((entry) => entry.scan.commands)
         ],
-        Object.values(this.readPackageScripts(resolvedDir))
+        this.readPackageScripts(resolvedDir)
       );
 
       const primaryEcosystem =
