@@ -302,6 +302,12 @@ export function trimDanglingTail(
  *   NON-clause cut (a clause cut's final hyphenated word is a predicate, so it
  *   is kept — `… is over-inclusive`).
  *
+ * INTENTIONALLY DISTINCT (#548): `markdown.truncate` is a plain slice at a
+ * character budget plus an ellipsis. This helper must choose a GRAMMAR-aware
+ * boundary (clause separator, whole word, dangling tail) and must NOT append a
+ * suffix — the commit subject reserves its own issue-token budget and the plan
+ * filename appends `.md` itself — so it cannot delegate to that core.
+ *
  * @param description - The already-normalised description.
  * @param budget - The maximum number of characters the head may occupy.
  */

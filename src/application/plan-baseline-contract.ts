@@ -61,7 +61,8 @@ import {
   ValidationError,
   detectRootBuildCommand,
   detectWorkspaceBuildOutputCommand,
-  evaluateBaselineClaim
+  evaluateBaselineClaim,
+  truncate
 } from '../domain';
 import { CommandExecutorPort, PlanGeneratorPort } from '../ports';
 
@@ -88,13 +89,6 @@ export interface PlanBaselineContractParams {
 }
 
 const MAX_STDERR_IN_MESSAGE = 400;
-
-function truncateDetail(text: string): string {
-  const trimmed = String(text ?? '').trim();
-  return trimmed.length > MAX_STDERR_IN_MESSAGE
-    ? `${trimmed.slice(0, MAX_STDERR_IN_MESSAGE)}…`
-    : trimmed;
-}
 
 /** The refusal for one claim whose revised text drifted from approved evidence. */
 function snapshotMismatch(
@@ -364,7 +358,7 @@ export async function assertPlanBaselineContract(
     if (result.timedOut || result.exitCode !== 0) {
       const detail = result.timedOut
         ? `timed out after ${DEFAULT_BASELINE_TIMEOUT_SECONDS}s`
-        : `exited ${result.exitCode}: ${truncateDetail(result.stderr || result.combinedOutput)}`;
+        : `exited ${result.exitCode}: ${truncate(String((result.stderr || result.combinedOutput) ?? ''), { max: MAX_STDERR_IN_MESSAGE })}`;
       throw new ValidationError(
         'planBaseline',
         planPath,

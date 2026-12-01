@@ -110,6 +110,12 @@ export function planByteLength(text: string): number {
  * Iterates CODE POINTS, never code units, so a CJK title can never be cut
  * mid-sequence (no U+FFFD, no split surrogate pair).
  *
+ * INTENTIONALLY DISTINCT (#548): `markdown.truncate` counts CHARACTERS and
+ * appends an ellipsis, while a filename/slug budget is UTF-8 BYTES and takes
+ * no suffix (the caller owns the extension). Sharing the character core here
+ * would let a 100-character CJK slug occupy 300 bytes and overflow the disk
+ * limit, so this helper keeps the code-point walk.
+ *
  * @param text - The text to truncate.
  * @param maxBytes - The byte budget.
  */
