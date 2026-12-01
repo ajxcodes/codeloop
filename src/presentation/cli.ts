@@ -54,6 +54,8 @@ import {
   COMMAND_SYNC,
   COMMAND_INIT,
   COMMAND_RESUME,
+  COMMAND_NEXT,
+  COMMAND_ABORT,
   FLAG_VERDICT_FILE,
   FLAG_REVIEW_OUTPUT,
   FLAG_VERDICT_STDIN,
@@ -287,9 +289,15 @@ import {
   // gate and the YOLO path use, so "nothing implemented yet" is a measurement.
   DetectImplementationDiffUseCase,
   // Issue #408 (D2): the SAME coverage assessment the ingest side runs.
-  assessGateEvidenceCoverage
+  assessGateEvidenceCoverage,
+  // Issue #542: the pure signal policy. `main()` is only the adapter.
+  decideSignalDisposition,
+  resolveSignalAbortMode,
+  recordedWorktreePath,
+  SIGNAL_ABORT_ENV
 } from '../application';
 import type { ImplementationProbe } from '../application';
+import { formatPreservedTermination } from './signal-termination';
 
 export interface CliOptions {
   workspaceDir?: string;
@@ -344,6 +352,13 @@ export interface CliOptions {
    * relocating the task worktree's uncommitted work.
    */
   noQuarantine: boolean;
+  /**
+   * Signal disposition override (issue #542): `'abort'` makes every registered
+   * signal run the emergency abort; `'off'` makes every signal passive. `null`
+   * keeps the per-signal defaults (`SIGUSR1` aborts, `SIGINT`/`SIGTERM`
+   * preserve). Precedence is flag > `CODELOOP_SIGNAL_ABORT` > default.
+   */
+  signalAbort: 'abort' | 'off' | null;
   reason: string | null;
   retryAfter: string | null;
   /**
@@ -684,6 +699,8 @@ Operational Flags:
   -f, --force        Force operation (force abort, fresh version check or reinstallation)
       --quarantine   Quarantine uncommitted changes to a dedicated branch during abort
       --no-quarantine  Abort without stashing worktrees (alias: --keep-worktrees)
+      --signal-abort  Emergency stop for every signal: SIGINT/SIGTERM/SIGUSR1 run the abort protocol (SIGUSR1 is the default emergency signal)
+      --no-signal-abort  Wrapper opt-out: every signal terminates passively and preserves the checkpoint and worktree (same as CODELOOP_SIGNAL_ABORT=off)
       --issue <num>  Associate execution with GitHub issue number (digits only; e.g. --issue 250)
       --title <text>  Specify the plan title; the artifact folder and filename are derived from it and bounded (long titles are truncated and hashed)
       --type <type>  Specify plan type (discovery | implementation | auto); auto infers from the issue kind (bug -> DISCOVERY entry, otherwise -> PLAN), and an explicit value also selects the entry stage
@@ -718,6 +735,12 @@ Exit Codes:
       External runners report quota via 'codeloop halt --reason quota' — the in-process runner is intentionally not wired into the lifecycle.
       CI: treat 2 as failure too, but distinguish it from 1 to avoid hot-retrying a
       provider that will keep rejecting until the window reopens.
+  130 Interrupted by SIGINT. Passive by default: the checkpoint and worktree are preserved;
+      with --signal-abort / CODELOOP_SIGNAL_ABORT=abort it runs the emergency abort instead.
+  143 Terminated by SIGTERM. Passive by default: the checkpoint and worktree are preserved;
+      with --signal-abort / CODELOOP_SIGNAL_ABORT=abort it runs the emergency abort instead.
+  138 Terminated by SIGUSR1. Runs the emergency abort by default; --no-signal-abort /
+      CODELOOP_SIGNAL_ABORT=off makes it passive instead.
 
 Examples:
   codeloop                               Standard continuous loop (stops at [APPROVAL] and [COMMIT] gates)
@@ -782,6 +805,7 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     createPr: false,
     quarantine: false,
     noQuarantine: false,
+    signalAbort: null,
     reason: null,
     retryAfter: null,
     restart: false,
@@ -844,6 +868,15 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
       // before implementation or planning, so neither command waits on a full
       // merged-PR history walk.
       options.noSync = true;
+    } else if (arg === '--signal-abort') {
+      // Issue #542: explicit opt-in to the emergency abort for every signal.
+      options.signalAbort = 'abort';
+    } else if (arg.startsWith('--signal-abort=')) {
+      const value = arg.split('=')[1];
+      options.signalAbort = value === 'off' || value === 'false' ? 'off' : 'abort';
+    } else if (arg === '--no-signal-abort') {
+      // Issue #542: wrapper opt-out — every signal becomes passive.
+      options.signalAbort = 'off';
     } else if (arg === '--keep-worktree') {
       options.keepWorktree = true;
     } else if (arg === '--subagents') {
@@ -1717,6 +1750,31 @@ function redactStaleWorktreeArtifacts<
     humanSummary: redact(result.humanSummary),
     invocationPayload: payload
   } as T;
+}
+
+/**
+ * Renders a simulated emergency abort (issue #248). A simulation must never
+ * print the teardown's completion line, and the selection logic still reports
+ * exactly what WOULD have moved. Shared by the `abort` command and the signal
+ * path (issue #542) so the bytes cannot drift.
+ */
+function renderAbortDryRun(result: AbortPipelineResult): void {
+  console.log('[dry-run] Emergency abort simulated — nothing was terminated, moved or cleared.');
+  console.log('  - Processes terminated     : 0 (simulated — no signal was sent)');
+  console.log('  - Stale git locks cleared  : NO (simulated)');
+  console.log(`  - Worktrees would quarantine: ${result.worktreesWouldQuarantine.length}`);
+  for (const path of result.worktreesWouldQuarantine) {
+    console.log(`    * ${path}`);
+  }
+  for (const skipped of result.worktreesQuarantineSkipped) {
+    console.log(`    * ${skipped.worktreePath} would be left untouched — ${skipped.reason}`);
+  }
+  console.log(`  - Containers would terminate: ${result.containersWouldTerminate.length}`);
+  for (const c of result.containersWouldTerminate) {
+    console.log(`    * ${c}`);
+  }
+  console.log('  - Summary audit checkpoint : SKIPPED (simulated)');
+  console.log('');
 }
 
 /**
@@ -2921,23 +2979,7 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
       });
 
       if (abortResult.dryRun) {
-        // A simulation must never print the teardown's completion line (#248).
-        console.log('[dry-run] Emergency abort simulated — nothing was terminated, moved or cleared.');
-        console.log('  - Processes terminated     : 0 (simulated — no signal was sent)');
-        console.log('  - Stale git locks cleared  : NO (simulated)');
-        console.log(`  - Worktrees would quarantine: ${abortResult.worktreesWouldQuarantine.length}`);
-        for (const path of abortResult.worktreesWouldQuarantine) {
-          console.log(`    * ${path}`);
-        }
-        for (const skipped of abortResult.worktreesQuarantineSkipped) {
-          console.log(`    * ${skipped.worktreePath} would be left untouched — ${skipped.reason}`);
-        }
-        console.log(`  - Containers would terminate: ${abortResult.containersWouldTerminate.length}`);
-        for (const c of abortResult.containersWouldTerminate) {
-          console.log(`    * ${c}`);
-        }
-        console.log('  - Summary audit checkpoint : SKIPPED (simulated)');
-        console.log('');
+        renderAbortDryRun(abortResult);
         return EXIT_CODE_SUCCESS;
       }
 
@@ -5084,6 +5126,35 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
   }
 }
 
+/**
+ * Flushes stdout and stderr before exiting (issue #542).
+ *
+ * `process.exit` truncates a pipe write that is still queued; an empty write's
+ * callback fires once the stream has drained, and a 250 ms timer is the
+ * fallback so a wedged stream cannot keep a terminated process alive forever.
+ */
+async function exitAfterFlush(code: number): Promise<void> {
+  await new Promise<void>((resolve) => {
+    let pending = 2;
+    const done = (): void => {
+      pending -= 1;
+      if (pending === 0) resolve();
+    };
+    try {
+      process.stdout.write('', done);
+    } catch {
+      done();
+    }
+    try {
+      process.stderr.write('', done);
+    } catch {
+      done();
+    }
+    setTimeout(resolve, 250);
+  });
+  process.exit(code);
+}
+
 export async function main(): Promise<void> {
   const rawArgs = process.argv.slice(2);
   let parsedOptions: CliOptions | null = null;
@@ -5094,16 +5165,18 @@ export async function main(): Promise<void> {
     // Non-fatal fallback if parsing raw args fails
   }
 
-  let isAborting = false;
-  const handleSignal = async (signal: string) => {
-    if (isAborting) {
-      process.exit(1);
-    }
-    isAborting = true;
-    console.error(`\n[${signal}] Received emergency termination signal. Invoking abort protocol...`);
+  // Issue #542: the FIRST signal decides the disposition. A second delivery
+  // while the first is settling is reported and ignored (the listeners are
+  // `process.on`, not `process.once`) so a half-written stash or audit block
+  // cannot be truncated, and the first disposition's exit code wins (AC9).
+  let terminationStarted = false;
+  let terminationSettled: Promise<void> | null = null;
+
+  const runOperatorAbort = async (
+    issueValue: number | undefined,
+    disposition: ReturnType<typeof decideSignalDisposition>
+  ): Promise<void> => {
     try {
-      const parsedToken = parseIssueToken(parsedOptions?.issue);
-      const issueValue = parsedToken.kind === 'valid' ? parsedToken.issue : undefined;
       const stateRepo = new FileStateRepository({
         workspaceDir: parsedOptions?.workspaceDir,
         issue: issueValue
@@ -5114,31 +5187,125 @@ export async function main(): Promise<void> {
         worktreeManager: new GitWorktreeManager(),
         planGenerator: new FilePlanGenerator()
       });
-      await abortUseCase.execute({
+      const result = await abortUseCase.execute({
         workspaceDir: parsedOptions?.workspaceDir,
         issue: issueValue,
-        force: true,
-        reason: `POSIX Signal ${signal}`,
-        noQuarantine: parsedOptions?.noQuarantine === true
+        force: disposition.force,
+        quarantine: parsedOptions?.quarantine === true,
+        noQuarantine: !disposition.quarantine,
+        dryRun: parsedOptions?.dryRun === true,
+        reason: disposition.reason
       });
-    } catch {
-      // Best-effort cleanup
+      if (result.dryRun) {
+        renderAbortDryRun(result);
+      } else {
+        renderAbortQuarantine(result);
+      }
+    } catch (err: unknown) {
+      console.error(
+        `⚠ Signal abort failed: ${err instanceof Error ? err.message : String(err)}`
+      );
     }
-    process.exit(1);
+    await exitAfterFlush(disposition.exitCode);
   };
 
-  process.once('SIGINT', () => handleSignal('SIGINT'));
-  process.once('SIGTERM', () => handleSignal('SIGTERM'));
+  const runSignalTermination = (signal: string): void => {
+    if (terminationStarted) {
+      console.error('[SIG] Termination already in progress — ignoring this signal.');
+      return;
+    }
+    terminationStarted = true;
+
+    const parsedToken = parseIssueToken(parsedOptions?.issue);
+    const issueValue = parsedToken.kind === 'valid' ? parsedToken.issue : undefined;
+    const stateRepo = new FileStateRepository({
+      workspaceDir: parsedOptions?.workspaceDir,
+      issue: issueValue
+    });
+
+    // Synchronous, best-effort checkpoint read: the disposition must be decided
+    // before the first `await` so `runCli`'s continuation cannot win the exit
+    // race. A corrupt checkpoint (#250) is tolerated — the preserve path must
+    // never throw, and the abort path already handles it.
+    let snapshot: StateMachineSnapshot | null;
+    try {
+      snapshot = stateRepo.load();
+    } catch {
+      snapshot = null;
+    }
+
+    const worktreePath = recordedWorktreePath(snapshot);
+    const stage = snapshot?.currentStage ?? null;
+    const mode = resolveSignalAbortMode({
+      flag: parsedOptions?.signalAbort ?? null,
+      env: process.env[SIGNAL_ABORT_ENV]
+    });
+    const disposition = decideSignalDisposition({
+      signal,
+      mode,
+      stage,
+      hasWorktree: worktreePath !== null,
+      forceRequested: parsedOptions?.force === true,
+      noQuarantineRequested: parsedOptions?.noQuarantine === true
+    });
+
+    if (disposition.kind === 'preserve') {
+      // AC1/AC2: touch no checkpoint, worktree, container or audit state. The
+      // only side effect is forwarding SIGTERM to tracked children — never the
+      // abort protocol's SIGKILL.
+      fs.writeSync(
+        2,
+        formatPreservedTermination({
+          signal,
+          stage,
+          checkpointPath: stateRepo.getStateFilePath(),
+          worktreePath,
+          resumeCommand:
+            issueValue === undefined
+              ? null
+              : `codeloop ${COMMAND_NEXT} --issue ${issueValue}`,
+          abortCommand:
+            issueValue === undefined
+              ? null
+              : `codeloop ${COMMAND_ABORT} --issue ${issueValue}`
+        })
+      );
+      try {
+        ProcessCommandExecutor.killAll('SIGTERM');
+      } catch {
+        // Best-effort: a child that already exited cannot fail the report.
+      }
+      process.exit(disposition.exitCode);
+    }
+
+    // AC4: the banner is printed BEFORE the first await so the operator learns
+    // what is happening even if the abort itself wedges.
+    console.error(
+      `\n[${signal}] Operator abort requested — running the emergency abort protocol...`
+    );
+    terminationSettled = runOperatorAbort(issueValue, disposition);
+  };
+
+  process.on('SIGINT', () => runSignalTermination('SIGINT'));
+  process.on('SIGTERM', () => runSignalTermination('SIGTERM'));
   if (process.platform !== 'win32') {
-    process.once('SIGUSR1', () => handleSignal('SIGUSR1'));
+    process.on('SIGUSR1', () => runSignalTermination('SIGUSR1'));
   }
 
   try {
     const code = await runCli(rawArgs);
+    if (terminationStarted) {
+      if (terminationSettled) await terminationSettled;
+      return;
+    }
     if (code !== 0) {
       process.exit(code);
     }
   } catch (err: unknown) {
+    if (terminationStarted) {
+      if (terminationSettled) await terminationSettled;
+      return;
+    }
     console.error('Fatal:', err);
     process.exit(EXIT_CODE_FAILURE);
   }

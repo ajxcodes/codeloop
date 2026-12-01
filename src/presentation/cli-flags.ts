@@ -59,7 +59,7 @@ import {
 } from '../domain';
 
 /**
- * Every long flag this build recognises (44 entries).
+ * Every long flag this build recognises (50 entries).
  *
  * The verdict flags come from their domain constants (issue #269) rather than
  * being re-typed here; `--critique-report` is the hermetic Tier 1 evidence
@@ -87,6 +87,7 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   '--message-file',
   '--model',
   '--no-quarantine',
+  '--no-signal-abort',
   '--no-sync',
   FLAG_NO_WORKTREE,
   FLAG_PLAN_DIR,
@@ -104,6 +105,7 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   '--restart',
   '--retry-after',
   FLAG_REVIEW_OUTPUT,
+  '--signal-abort',
   '--skip-discovery',
   FLAG_STAGED,
   '--step',
@@ -130,7 +132,7 @@ export const KNOWN_SHORT_FLAGS: readonly string[] = Object.freeze([
   FLAG_MESSAGE_SHORT
 ]);
 
-/** The union, frozen: 47 long + 6 short = 53. */
+/** The union, frozen: 50 long + 6 short = 56. */
 export const KNOWN_CLI_FLAGS: readonly string[] = Object.freeze([
   ...KNOWN_LONG_FLAGS,
   ...KNOWN_SHORT_FLAGS

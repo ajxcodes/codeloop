@@ -25,6 +25,7 @@ import {
   NOTE_ABORT_WORKTREE_CWD,
   NOTE_ABORT_WORKTREE_NOT_REGISTERED
 } from '../domain';
+import { recordedWorktreePath } from './signal-policy';
 
 export interface AbortPipelineParams {
   readonly workspaceDir?: string;
@@ -262,7 +263,7 @@ export class AbortPipelineUseCase {
     const skipped: Array<{ worktreePath: string; reason: string }> = [];
     const failed: Array<{ worktreePath: string; error: string }> = [];
     const wouldQuarantine: string[] = [];
-    const ownPath = AbortPipelineUseCase.recordedWorktreePath(snapshot);
+    const ownPath = recordedWorktreePath(snapshot);
 
     if (!ownPath) {
       return { quarantined, skipped, failed, scopePath: null, wouldQuarantine };
@@ -340,16 +341,6 @@ export class AbortPipelineUseCase {
     }
 
     return { quarantined, skipped, failed, scopePath, wouldQuarantine };
-  }
-
-  /** The descriptor's `worktreePath`, narrowed to a non-empty string. */
-  private static recordedWorktreePath(
-    snapshot: StateMachineSnapshot | null
-  ): string | null {
-    const worktree = snapshot?.worktree;
-    if (!worktree || typeof worktree !== 'object') return null;
-    const candidate = (worktree as Record<string, unknown>).worktreePath;
-    return typeof candidate === 'string' && candidate.length > 0 ? candidate : null;
   }
 
   private async cleanupContainers(
