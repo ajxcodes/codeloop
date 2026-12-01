@@ -130,8 +130,10 @@ export class CommitMessage {
    * suffix when an issue is associated (so its budget is always reserved), and
    * an over-long description is bounded by `truncateSubjectDescription` — exact
    * boundary → clause separator → last space — then trimmed of a dangling
-   * article/preposition/conjunction/possessive/adverb, trailing label
-   * punctuation and an unmatched opening quote or bracket.
+   * article/preposition/conjunction/possessive/adverb/quantifier, a trailing
+   * number word, a hyphenated premodifier whose noun fell outside the budget,
+   * trailing label punctuation and an unmatched opening quote or bracket
+   * (#522).
    */
   public toSingleLine(): string {
     const scopePart = this.scope ? `(${this.scope})` : '';

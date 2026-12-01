@@ -19,6 +19,7 @@ import {
   CommitMessage,
   DiffAnalyzer,
   DraftCommitPlan,
+  formatCommitBody,
   PublicSanitizer,
   InvalidTransitionError,
   isCommitExcludedPath,
@@ -204,11 +205,27 @@ export class DraftCommitUseCase {
       ? PublicSanitizer.sanitizeCommitMessage(finalCommitMessage.body)
       : null;
 
+    // Issue #522, finding 4: the drafted message carries the run's evidence —
+    // the approved plan's summary and Test Register plus the gate/review
+    // verdicts. An explicit `-m`/`--message-file` suppresses synthesis, and a
+    // run whose plan yields nothing keeps the deviations-only body.
+    const explicitMessage = Boolean(
+      params.userMessage && typeof params.userMessage === 'string' && params.userMessage.trim()
+    );
+    const draftedBody = explicitMessage
+      ? null
+      : formatCommitBody({
+          planContent: this.readPlanContent(sm, cwd, issueNum),
+          history: sm.history
+        });
+    const resolvedBody =
+      sanitizedBody ?? (draftedBody ? PublicSanitizer.sanitizeCommitMessage(draftedBody) : null);
+
     finalCommitMessage = CommitMessage.create({
       type: finalCommitMessage.type,
       scope: finalCommitMessage.scope,
       description: sanitizedDesc,
-      body: planDeviationsCommitBody(sanitizedBody, sm.planDeviations),
+      body: planDeviationsCommitBody(resolvedBody, sm.planDeviations),
       isBreaking: finalCommitMessage.isBreaking,
       issueNumber: finalCommitMessage.issueNumber
     });
@@ -241,6 +258,61 @@ export class DraftCommitUseCase {
       listedFiles,
       excludedFiles
     };
+  }
+
+  /**
+   * Reads the approved plan document for the commit body (issue #522, finding 4).
+   *
+   * `resolvePlanFile` verifies existence and has no side effects; the recorded
+   * path is tried first, then the recorded `planDir` alone (a legacy checkpoint
+   * may point at a path from another workspace). Any failure is non-fatal: a
+   * `null` plan simply keeps the pre-change bare `Closes #N` body.
+   */
+  private readPlanContent(
+    sm: StateMachine,
+    cwd: string,
+    issue: number | string | null
+  ): string | null {
+    if (!this.planGenerator) return null;
+
+    const recordedPath = sm.approvedPlanPath ?? sm.planPath ?? undefined;
+    const issueValue = issue === null || issue === undefined ? undefined : issue;
+    const attempts: Array<{
+      readonly projectRoot: string;
+      readonly planPath?: string | null;
+      readonly planDir?: string | null;
+      readonly issue?: number | string;
+      readonly stage: string;
+    }> = [
+      {
+        projectRoot: cwd,
+        planPath: recordedPath,
+        planDir: sm.planDir ?? undefined,
+        issue: issueValue,
+        stage: STAGE_COMMIT
+      }
+    ];
+    if (recordedPath) {
+      attempts.push({
+        projectRoot: cwd,
+        planDir: sm.planDir ?? undefined,
+        issue: issueValue,
+        stage: STAGE_COMMIT
+      });
+    }
+
+    for (const attempt of attempts) {
+      try {
+        const resolved = this.planGenerator.resolvePlanFile(attempt);
+        if (!resolved) continue;
+        const content = this.planGenerator.readPlanDocument(resolved.planPath);
+        if (typeof content === 'string') return content;
+      } catch {
+        // A missing/unreadable plan is not an error: the body falls back to
+        // deviations only, exactly as it did before this change.
+      }
+    }
+    return null;
   }
 }
 
