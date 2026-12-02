@@ -1,4 +1,4 @@
-import { COMMAND_INIT, COMMAND_RESUME, COMMAND_HALT, COMMAND_GATE_REPORT, COMMAND_DEVIATION, COMMAND_REVIEW, COMMAND_SYNC, EXIT_CODE_FAILURE, COMMAND_OPENCODE } from '../../domain';
+import { COMMAND_INIT, COMMAND_RESUME, COMMAND_HALT, COMMAND_GATE_REPORT, COMMAND_DEVIATION, COMMAND_REVIEW, COMMAND_SYNC, COMMAND_MIGRATE_ISSUE, EXIT_CODE_FAILURE, COMMAND_OPENCODE } from '../../domain';
 import type { CliCommandContext } from './context';
 import { runInitCommand, runNextCommand, runResetCommand, runResumeCommand, runHaltCommand, runAbortCommand, runTransitionCommand, runDefaultCommand } from './commands/lifecycle';
 import { runBranchInfoCommand, runStatusCommand, runConfigCommand, runModelsCommand } from './commands/inspection';
@@ -9,6 +9,7 @@ import { runReviewCommand } from './commands/review';
 import { runPromptCommand, runReleaseCommand, runCommitCommand } from './commands/delivery';
 import { runPlanCommand, runImplementCommand } from './commands/planning';
 import { runSyncCommand } from './commands/sync';
+import { runMigrateIssueCommand } from './commands/migration';
 import { runYoloCommand } from './commands/yolo';
 import { runOpencodeCommand } from './commands/opencode';
 
@@ -114,6 +115,10 @@ export async function dispatch(ctx: CliCommandContext): Promise<number> {
 
     case COMMAND_SYNC: {
       return await runSyncCommand(ctx);
+    }
+
+    case COMMAND_MIGRATE_ISSUE: {
+      return await runMigrateIssueCommand(ctx);
     }
 
     case 'yolo': {

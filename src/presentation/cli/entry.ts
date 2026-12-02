@@ -7,7 +7,7 @@ import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePl
 import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS } from '../../domain';
 import * as fs from 'fs';
 import { formatPreservedTermination } from '../signal-termination';
-import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope } from '../cli-flags';
+import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope } from '../cli-flags';
 import * as path from 'path';
 import { createCommandContext } from './context';
 import { dispatch } from './dispatch';
@@ -39,6 +39,39 @@ async function exitAfterFlush(code: number): Promise<void> {
     setTimeout(resolve, 250);
   });
   process.exit(code);
+}
+
+/**
+ * The migration-only flags actually present on this invocation (issue #557).
+ *
+ * Derived from the parsed options rather than a second parser, so the scope
+ * gate and the command handler can never disagree about what was given.
+ */
+function requestedMigrationFlags(options: CliOptions): string[] {
+  const valueless = options.migrationValuelessFlags;
+  const flags: string[] = [];
+  if (options.migrationIssuesRequested) flags.push('--issues');
+  if (options.migrationDest !== null || valueless.includes('--dest')) flags.push('--dest');
+  if (options.migrationSource !== null || valueless.includes('--source')) flags.push('--source');
+  if (options.migrationMilestone !== null || valueless.includes('--milestone')) {
+    flags.push('--milestone');
+  }
+  if (options.migrationAddLabels.length > 0 || valueless.includes('--add-label')) {
+    flags.push('--add-label');
+  }
+  if (options.migrationLabelMaps.length > 0 || valueless.includes('--map-label')) {
+    flags.push('--map-label');
+  }
+  if (options.migrationRefRewrites.length > 0 || valueless.includes('--rewrite-ref')) {
+    flags.push('--rewrite-ref');
+  }
+  if (!options.migrationCopyComments) flags.push('--no-comments');
+  if (options.migrationKeepSource) flags.push('--keep-source');
+  if (options.migrationPlansDir !== null || valueless.includes('--plans-dir')) {
+    flags.push('--plans-dir');
+  }
+  if (options.migrationCreatePlanDir) flags.push('--create-plan-dir');
+  return flags;
 }
 
 export async function main(): Promise<void> {
@@ -285,6 +318,31 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
   }
   if (planInputViolations.length > 0 || planInputMissing.length > 0) {
     for (const line of [...planInputViolations, ...planInputMissing]) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #557: the migration flags are scoped to `migrate-issue`. A flag the
+  // selected command cannot honour is refused, never silently dropped.
+  const migrationFlagsRequested = requestedMigrationFlags(options);
+  const migrationFlagViolations = validateMigrationFlagScope({
+    command: effectiveCommand,
+    migrationFlagsRequested
+  });
+  // Issue #557 (review round 1): a migration VALUE flag given without a value
+  // is a LOUD failure, never "no milestone at all". `--milestone --keep-source`
+  // must not run a real migration with the milestone silently dropped.
+  const migrationMissing: string[] = [];
+  if (migrationFlagViolations.length === 0) {
+    for (const flag of options.migrationValuelessFlags) {
+      migrationMissing.push(
+        `✗ '${flag}' was provided without a value. Nothing was changed; supply a value (or remove the flag).`
+      );
+    }
+  }
+  if (migrationFlagViolations.length > 0 || migrationMissing.length > 0) {
+    for (const line of [...migrationFlagViolations, ...migrationMissing]) {
       console.error(line);
     }
     return EXIT_CODE_FAILURE;

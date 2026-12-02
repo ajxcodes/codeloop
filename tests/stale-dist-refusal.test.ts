@@ -160,6 +160,22 @@ describe('Stale build refusal', () => {
     }
   });
 
+  test('refuses migrate-issue on a stale source checkout (#557)', () => {
+    const fixture = makeFixture();
+    try {
+      const res = spawnLauncher(fixture, 'codeloop.js', [
+        'migrate-issue',
+        '-i',
+        '557',
+        '-d',
+        'ajxcodes/dest'
+      ]);
+      assertRefused(fixture, res, 'migrate-issue');
+    } finally {
+      fs.rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
   test('refuses sync --dry-run on a stale source checkout (AC1)', () => {
     const fixture = makeFixture();
     try {

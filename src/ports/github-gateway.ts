@@ -137,6 +137,20 @@ export interface CreateLabelOptions extends GitHubGatewayOptions {
   readonly description?: string;
 }
 
+/** Options for creating a new issue (issue #557). */
+export interface CreateIssueOptions extends GitHubGatewayOptions {
+  readonly title: string;
+  readonly body: string;
+  readonly labels?: readonly string[];
+  readonly milestone?: string | null;
+}
+
+/** The identity of a freshly created issue (issue #557). */
+export interface CreatedIssue {
+  readonly number: number;
+  readonly url: string;
+}
+
 export interface GitHubGateway {
   /**
    * Resolves the active GitHub repository slug ('owner/repo') from git remotes or manifest.
@@ -289,6 +303,39 @@ export interface GitHubGateway {
     body: string,
     options?: GitHubGatewayOptions
   ): Promise<void> | void;
+
+  /**
+   * Creates an issue and returns its number and URL (issue #557).
+   *
+   * Optional, matching this port's capability convention: `migrate-issue`
+   * REFUSES a gateway without it instead of silently skipping the create.
+   */
+  createIssue?(options: CreateIssueOptions): Promise<CreatedIssue> | CreatedIssue;
+
+  /**
+   * Finds a destination issue whose body contains `marker` (issue #557).
+   *
+   * The migration marker is the idempotency key: one destination issue per
+   * `Migrated from <source>#<n>`. Pull requests are skipped.
+   */
+  findIssueByBodyMarker?(
+    marker: string,
+    options?: GitHubGatewayOptions
+  ): Promise<number | null> | number | null;
+
+  /** Lists the repository's label names verbatim (issue #557). */
+  listLabels?(options?: GitHubGatewayOptions): Promise<readonly string[]> | readonly string[];
+
+  /** Lists the repository's milestone titles (issue #557). */
+  listMilestones?(
+    options?: GitHubGatewayOptions
+  ): Promise<readonly string[]> | readonly string[];
+
+  /** Lists an issue's comments with author and original date (issue #557). */
+  listIssueComments?(
+    issueNumber: number,
+    options?: GitHubGatewayOptions
+  ): Promise<readonly GitHubComment[]> | readonly GitHubComment[];
 }
 
 /**

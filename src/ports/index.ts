@@ -20,6 +20,7 @@ export * from './project-scaffolder';
 export * from './gate-report-repository';
 export * from './workspace-mutation-probe';
 export * from './source-file-reader';
+export * from './issue-migration-workspace';
 
 
 

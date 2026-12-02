@@ -8,6 +8,7 @@ module.exports = {
   ...require('./config-repository.ts'),
   ...require('./plan-generator.ts'),
   ...require('./github-gateway.ts'),
+  ...require('./issue-migration-workspace.ts'),
   ...require('./command-executor.ts'),
   ...require('./worktree-manager.ts'),
   ...require('./standards-repository.ts'),

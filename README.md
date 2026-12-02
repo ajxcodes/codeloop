@@ -209,6 +209,7 @@ codeloop commit --issue 320 --create-pr
 | `codeloop deviation --issue <n> [...]` | File (`--deviation-file`), list, or acknowledge (`--ack <id> --reason <text>`) plan deviations |
 | `codeloop triage [action] [--issue <n>]` | Inspect PR comments or route via `implement`, `plan`, `discovery`, `completed`, or `dismiss -m "<notes>"` |
 | `codeloop sync [--dry-run]` | Fast-forward collector branch and reconcile/auto-close issues for merged collector PRs |
+| `codeloop migrate-issue -i <n[,n]> -d <owner/repo>` | Cross-repo issue migration: copies title/body/comments with attribution, maps/filters labels, assigns a destination milestone, and closes the source with a back-link (`--dry-run`, `--keep-source`) |
 | `codeloop release [branch] [--dry-run]` | Compile deliverable changelog and open a SemVer-labeled (`release:*`) PR to `main` |
 | `codeloop worktree [list\|clean\|prune\|remove <id>]` | Manage isolated `.worktrees/<id>` checkouts (`--prune-stale`, `--subagents`, `--all`) |
 | `codeloop resume [--issue <n>]` | Clear a persisted gate pause (e.g. `CIRCUIT_BREAKER`) and bank human/quota wait duration |
@@ -216,6 +217,29 @@ codeloop commit --issue 320 --create-pr
 | `codeloop abort [--issue <n>] [--quarantine]` | Emergency stop: terminate subagents, clear locks, and quarantine dirty task worktrees |
 | `codeloop reset [--issue <n> \| --all]` | Reset a specific task checkpoint or clear workspace checkpoints |
 | `codeloop config` / `codeloop models` / `codeloop prompt [role]` | Inspect resolved configuration, Gemini/OpenCode model mappings, and role tool whitelists |
+
+### Cross-Repo Issue Migration
+
+`codeloop migrate-issue` replaces the standalone Bash script `ajxcodes/projects/scripts/migrate.sh` (symlinked as `~/.local/bin/migrate-issue`). **The Bash script is deprecated once this command ships.**
+
+```bash
+# Preview the migration plan without creating, commenting on, or closing anything
+codeloop migrate-issue -i 1,2 -d owner/repo --source ajxcodes/projects --dry-run
+
+# Real run: map/filter labels, assign a destination milestone, rewrite cross-repo refs
+codeloop migrate-issue -i 1,2 -d owner/repo --source ajxcodes/projects \
+  --milestone "Phase 1: MVP" --add-label enhancement --map-label feature=enhancement \
+  --rewrite-ref '#161=ajxcodes/projects#161'
+```
+
+The migration is resumable: a run that creates the destination issue but fails a later step is reported as `partial` and exits 1, and a re-run finishes only the missing steps. The `Migrated from <source>#<n>` marker is the idempotency key, and each copied comment carries a `<!-- migrated-comment … -->` dedupe marker.
+
+Deliberate differences from `migrate.sh`:
+
+1. `--source` defaults to the current repository (resolved from the git remote) instead of the hardcoded `ajxcodes/projects`; pass `--source ajxcodes/projects` for exact Bash parity.
+2. The issue list is `-i` / `--issues`; the long form is renamed because `--issue` is CodeLoop's global single-issue checkpoint flag.
+3. `-m`, `-s` and `-n` are **not** aliases here: `-m` is `--message`, `-s` is `--staged`, and dry run is the global `--dry-run`; use `--milestone`, `--source`, `--dry-run`.
+4. Copied comments gain an attribution header and a dedupe marker (the Bash script copied bodies verbatim), so a re-run resumes instead of re-posting.
 
 ### Dual-Branch Collector PRs & Closing Keyword Semantics
 

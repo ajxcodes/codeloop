@@ -9,8 +9,13 @@
  * Strict Hexagonal Architecture: Depends exclusively on Domain and Ports. Zero direct I/O.
  */
 
-import { MIGRATION_MODE_PER_TASK, MIGRATION_MODE_MILESTONE_ONLY } from '../domain';
-import { GitHubGateway, CommandExecutorPort, ConfigRepository } from '../ports';
+import {
+  MIGRATION_MODE_PER_TASK,
+  MIGRATION_MODE_MILESTONE_ONLY,
+  IssueMigrationError,
+  formatMigrationBackLink
+} from '../domain';
+import { GitHubGateway, GitHubComment, CommandExecutorPort, ConfigRepository } from '../ports';
 
 export interface IssueMigrationParams {
   readonly issueNumber?: number | string | null;
@@ -26,6 +31,22 @@ export interface IssueMigrationResult {
   readonly hookTriggered: boolean;
   readonly issueUpdated: boolean;
   readonly message: string;
+}
+
+/** Parameters for closing a source issue after a successful migration (#557). */
+export interface MigratedSourceClosureParams {
+  readonly repo: string;
+  readonly issueNumber: number;
+  readonly destUrl: string;
+  readonly existingComments?: readonly GitHubComment[];
+  readonly sourceState?: string;
+  readonly cwd?: string;
+}
+
+/** Which of the two source-write steps actually ran (#557). */
+export interface MigratedSourceClosureResult {
+  readonly commented: boolean;
+  readonly closed: boolean;
 }
 
 export class ManageIssueMigrationUseCase {
@@ -111,5 +132,61 @@ export class ManageIssueMigrationUseCase {
       issueUpdated,
       message: `Issue migration completed (hook: ${hookTriggered}, updated: ${issueUpdated}).`
     };
+  }
+
+  /**
+   * Closes a migrated source issue with a `Migrated to <url>` back-link
+   * (issue #557).
+   *
+   * Unlike {@link execute}'s non-fatal background updates, this THROWS on
+   * failure: the migration must report a `partial` outcome naming the failed
+   * step instead of silently leaving the source open. The back-link is posted
+   * only when the supplied comments do not already contain it, and the issue
+   * is closed only when it is not already `CLOSED`, so a resumed run writes
+   * nothing twice.
+   */
+  public async closeMigratedIssue(
+    params: MigratedSourceClosureParams
+  ): Promise<MigratedSourceClosureResult> {
+    const gateway = this.githubGateway;
+    if (!gateway) {
+      throw new IssueMigrationError(
+        `the GitHub gateway cannot perform 'commentOnIssue': the migration would be a silent no-op`
+      );
+    }
+    const commentOnIssue = gateway.commentOnIssue;
+    const closeIssue = gateway.closeIssue;
+    if (typeof commentOnIssue !== 'function') {
+      throw new IssueMigrationError(
+        `the GitHub gateway cannot perform 'commentOnIssue': the migration would be a silent no-op`
+      );
+    }
+    if (typeof closeIssue !== 'function') {
+      throw new IssueMigrationError(
+        `the GitHub gateway cannot perform 'closeIssue': the migration would be a silent no-op`
+      );
+    }
+
+    const backLink = formatMigrationBackLink(params.destUrl);
+    const alreadyLinked = (params.existingComments ?? []).some((comment) =>
+      (comment.body || '').includes(backLink)
+    );
+
+    let commented = false;
+    if (!alreadyLinked) {
+      await commentOnIssue.call(gateway, params.issueNumber, backLink, {
+        cwd: params.cwd,
+        repo: params.repo
+      });
+      commented = true;
+    }
+
+    let closed = false;
+    if (params.sourceState !== 'CLOSED') {
+      await closeIssue.call(gateway, params.issueNumber, { cwd: params.cwd, repo: params.repo });
+      closed = true;
+    }
+
+    return { commented, closed };
   }
 }

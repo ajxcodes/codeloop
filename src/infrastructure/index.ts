@@ -25,6 +25,7 @@ export * from './file-project-scaffolder';
 export * from './file-gate-report-repository';
 export * from './file-workspace-mutation-probe';
 export * from './file-source-reader';
+export * from './file-issue-migration-workspace';
 
 
 

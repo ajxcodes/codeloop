@@ -50,6 +50,7 @@ Operational Modes:
   commit             Draft Conventional Commit and prompt for interactive human approval
   release [branch]   Generate Milestone Release PR from phase collector to main with SemVer label (creates the release:<bump> label when missing; --dry-run validates it)
   sync               Fast-forward collector branch and process EVERY merged PR to auto-close issues
+  migrate-issue      Migrate issues across repositories: copy title/body/comments with attribution, map/filter labels, assign a destination milestone, and close the source with a back-link. Idempotent: a re-run skips an issue whose marker already exists in the destination. --dry-run prints the plan and writes nothing.
 
 Pipeline Management:
   next               Inspect state and generate the next invoke_subagent directive (writes only the declared context fields: inferred baseBranch, dispatch counters, updatedAt; at TRIAGE a MERGED/CLOSED pull request ENDS the gate — the checkpoint is recorded as COMPLETED and the report is idle; --dry-run previews without writing; --restart also resets the checkpoint)
@@ -123,6 +124,19 @@ Operational Flags:
       --dry-run      Simulate execution without modifying state (mutating commands only; read-only commands refuse it — see the command table above)
       --plan-path <f> Supply an existing plan file the lifecycle executes instead of scaffolding a new plan (plan, implement, yolo)
       --plan-dir <d>  Supply an existing plan directory (plan, implement, yolo)
+      --issues <n[,n]>  Source issue numbers to migrate (repeatable; the long form is --issues because --issue is CodeLoop's global single-issue flag) (migrate-issue)
+  -i <n[,n]>         Short form of --issues (migrate-issue)
+      --dest <owner/repo>  Destination repository (required) (migrate-issue)
+  -d <owner/repo>    Short form of --dest (migrate-issue)
+      --source <owner/repo>  Source repository (defaults to the current repository) (migrate-issue)
+      --milestone <title>  Assign this destination milestone on create, validated against the destination (migrate-issue)
+      --add-label <label>  Add a destination label (repeatable; only labels that already exist are applied) (migrate-issue)
+      --map-label FROM=TO  Map a source label to a destination label (repeatable) (migrate-issue)
+      --rewrite-ref OLD=NEW  Rewrite every literal OLD to NEW across the migrated body (repeatable) (migrate-issue)
+      --no-comments      Do not copy the source comments (migrate-issue)
+      --keep-source      Leave the source issue open and post no back-link (migrate-issue)
+      --plans-dir <dir>  Plan-directory root to relocate (default: <workspace>/artifacts/plans) (migrate-issue)
+      --create-plan-dir  Create the destination plan directory when none exists (migrate-issue)
       --restart      Explicit opt-in: on a COMPLETED checkpoint, reset it and re-open — at TRIAGE when the pull request carries undispositioned review feedback (that feedback wins over DISCOVERY), otherwise at DISCOVERY. Plain 'next' never advances a stage except the documented TRIAGE exit (a MERGED/CLOSED PR ends the gate as COMPLETED); otherwise it writes only the context fields named above.
       --skip-discovery  Explicit opt-in: bypass the DISCOVERY RCA park (auditable in state history).
   -h, --help         Show this help message and exit
@@ -233,7 +247,20 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     planPathRequested: false,
     planDirRequested: false,
     refuteSpecs: [],
-    refuteRequested: false
+    refuteRequested: false,
+    migrationIssues: [],
+    migrationIssuesRequested: false,
+    migrationSource: null,
+    migrationDest: null,
+    migrationMilestone: null,
+    migrationAddLabels: [],
+    migrationLabelMaps: [],
+    migrationRefRewrites: [],
+    migrationCopyComments: true,
+    migrationKeepSource: false,
+    migrationPlansDir: null,
+    migrationCreatePlanDir: false,
+    migrationValuelessFlags: []
   };
 
   const positional: string[] = [];
@@ -485,6 +512,125 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
       options.skipDiscovery = arg.split('=')[1] !== 'false';
     } else if (arg === '--dry-run') {
       options.dryRun = true;
+    } else if (arg === '--issues' || arg === '-i') {
+      // Issue #557: repeatable and kept RAW. A value that is missing (or is
+      // another flag) records "requested, no value" so the command refuses it
+      // loudly instead of migrating zero issues.
+      options.migrationIssuesRequested = true;
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.migrationIssues.push(args[++i]);
+      }
+    } else if (arg.startsWith('--issues=')) {
+      options.migrationIssuesRequested = true;
+      const issuesValue = arg.slice('--issues='.length);
+      if (issuesValue.length > 0) {
+        options.migrationIssues.push(issuesValue);
+      }
+    } else if (arg === '--dest' || arg === '-d') {
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.migrationDest = args[++i];
+      } else {
+        options.migrationDest = null;
+        options.migrationValuelessFlags.push('--dest');
+      }
+    } else if (arg.startsWith('--dest=')) {
+      const destValue = arg.split('=')[1];
+      if (destValue) {
+        options.migrationDest = destValue;
+      } else {
+        options.migrationDest = null;
+        options.migrationValuelessFlags.push('--dest');
+      }
+    } else if (arg === '--source') {
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.migrationSource = args[++i];
+      } else {
+        options.migrationSource = null;
+        options.migrationValuelessFlags.push('--source');
+      }
+    } else if (arg.startsWith('--source=')) {
+      const sourceValue = arg.split('=')[1];
+      if (sourceValue) {
+        options.migrationSource = sourceValue;
+      } else {
+        options.migrationSource = null;
+        options.migrationValuelessFlags.push('--source');
+      }
+    } else if (arg === '--milestone') {
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.migrationMilestone = args[++i];
+      } else {
+        options.migrationMilestone = null;
+        options.migrationValuelessFlags.push('--milestone');
+      }
+    } else if (arg.startsWith('--milestone=')) {
+      const milestoneValue = arg.split('=')[1];
+      if (milestoneValue) {
+        options.migrationMilestone = milestoneValue;
+      } else {
+        options.migrationMilestone = null;
+        options.migrationValuelessFlags.push('--milestone');
+      }
+    } else if (arg === '--add-label') {
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.migrationAddLabels.push(args[++i]);
+      } else {
+        options.migrationValuelessFlags.push('--add-label');
+      }
+    } else if (arg.startsWith('--add-label=')) {
+      const labelValue = arg.split('=')[1];
+      if (labelValue) {
+        options.migrationAddLabels.push(labelValue);
+      } else {
+        options.migrationValuelessFlags.push('--add-label');
+      }
+    } else if (arg === '--map-label') {
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.migrationLabelMaps.push(args[++i]);
+      } else {
+        options.migrationValuelessFlags.push('--map-label');
+      }
+    } else if (arg.startsWith('--map-label=')) {
+      const mappingValue = arg.split('=')[1];
+      if (mappingValue) {
+        options.migrationLabelMaps.push(mappingValue);
+      } else {
+        options.migrationValuelessFlags.push('--map-label');
+      }
+    } else if (arg === '--rewrite-ref') {
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.migrationRefRewrites.push(args[++i]);
+      } else {
+        options.migrationValuelessFlags.push('--rewrite-ref');
+      }
+    } else if (arg.startsWith('--rewrite-ref=')) {
+      const rewriteValue = arg.split('=')[1];
+      if (rewriteValue) {
+        options.migrationRefRewrites.push(rewriteValue);
+      } else {
+        options.migrationValuelessFlags.push('--rewrite-ref');
+      }
+    } else if (arg === '--no-comments') {
+      options.migrationCopyComments = false;
+    } else if (arg === '--keep-source') {
+      options.migrationKeepSource = true;
+    } else if (arg === '--plans-dir') {
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.migrationPlansDir = args[++i];
+      } else {
+        options.migrationPlansDir = null;
+        options.migrationValuelessFlags.push('--plans-dir');
+      }
+    } else if (arg.startsWith('--plans-dir=')) {
+      const plansDirValue = arg.split('=')[1];
+      if (plansDirValue) {
+        options.migrationPlansDir = plansDirValue;
+      } else {
+        options.migrationPlansDir = null;
+        options.migrationValuelessFlags.push('--plans-dir');
+      }
+    } else if (arg === '--create-plan-dir') {
+      options.migrationCreatePlanDir = true;
     } else if (arg === '--refresh') {
       options.refresh = true;
     } else if (arg === '--issue') {

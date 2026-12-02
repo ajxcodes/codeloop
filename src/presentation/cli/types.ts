@@ -152,6 +152,43 @@ export interface CliOptions {
   refuteSpecs: string[];
   /** True when `--refute` was PRESENT, whether or not it carried a value. */
   refuteRequested: boolean;
+  /**
+   * Raw `-i` / `--issues` tokens (issue #557). Repeatable and kept verbatim
+   * (`'1,2'` stays one token) so the use case can report a typed error for a
+   * bad entry instead of the parser guessing.
+   */
+  migrationIssues: string[];
+  /** True when `-i` / `--issues` was PRESENT, whether or not it carried a value. */
+  migrationIssuesRequested: boolean;
+  /** `--source <owner/repo>` (default: the current repository). */
+  migrationSource: string | null;
+  /** `--dest <owner/repo>` (required). */
+  migrationDest: string | null;
+  /** `--milestone <title>`, validated against the destination. */
+  migrationMilestone: string | null;
+  /** `--add-label <label>` (repeatable, never mapped). */
+  migrationAddLabels: string[];
+  /** `--map-label FROM=TO` (repeatable; raw specs). */
+  migrationLabelMaps: string[];
+  /** `--rewrite-ref OLD=NEW` (repeatable; raw specs). */
+  migrationRefRewrites: string[];
+  /** False when `--no-comments` is given (default: copy comments). */
+  migrationCopyComments: boolean;
+  /** True when `--keep-source` is given (no back-link, no close). */
+  migrationKeepSource: boolean;
+  /** `--plans-dir <dir>` (default: `<workspace>/artifacts/plans`). */
+  migrationPlansDir: string | null;
+  /** True when `--create-plan-dir` is given (opt-in to creating a plan dir). */
+  migrationCreatePlanDir: boolean;
+  /**
+   * Migration-only value flags that were PRESENT without a value (issue #557,
+   * review round 1), in command-line order.
+   *
+   * A value flag followed by another flag — `--milestone --keep-source` — must
+   * never be silently dropped: that would run a real migration with no
+   * milestone. `runCli` refuses every entry here before any command body runs.
+   */
+  migrationValuelessFlags: string[];
 }
 
 export interface ParsedCliArgs {
