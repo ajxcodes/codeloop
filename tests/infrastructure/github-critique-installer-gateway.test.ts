@@ -46,6 +46,24 @@ describe('GithubCritiqueInstallerGateway (Infrastructure Layer)', () => {
     assert.strictEqual(version, '0.2.0');
   });
 
+  it('GW3: the critique User-Agent is derived from package.json', async () => {
+    const pkg = require('../../package.json');
+    let captured: any = null;
+    const mockFetcher = async (_url: string, init?: any) => {
+      captured = init;
+      return { ok: true, json: async () => ({ tag_name: 'v0.2.0' }) };
+    };
+
+    const gateway = new GithubCritiqueInstallerGateway({
+      fetcher: mockFetcher,
+      cacheFilePath,
+      targetBaseDir: tempDir
+    });
+
+    await gateway.fetchLatestVersion();
+    assert.strictEqual(captured.headers['User-Agent'], `codeloop/${pkg.version}`);
+  });
+
   it('degrades gracefully with null when API fetch fails or times out', async () => {
     const mockFetcher = async () => {
       throw new Error('Network offline: ECONNREFUSED');

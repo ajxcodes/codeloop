@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('path');
 
+const { version } = require('../package.json');
+
 describe('CLI Launchers and Rebranding', () => {
   const rootDir = path.resolve(__dirname, '..');
   const codeloopJs = path.join(rootDir, 'bin', 'codeloop.js');
@@ -41,10 +43,31 @@ describe('CLI Launchers and Rebranding', () => {
       cwd: rootDir,
     });
     assert.strictEqual(res.status, 0, `Process failed with stderr: ${res.stderr}`);
-    assert.ok(res.stdout.includes('0.7.0'), 'Expected stdout to contain the version string');
+    assert.ok(res.stdout.includes(`codeloop v${version}`), 'Expected stdout to contain the package version');
     assert.ok(
       res.stderr.includes("Warning: The 'agyloop' command is deprecated. Please use 'codeloop' instead."),
       'Expected stderr to contain deprecation notice'
+    );
+  });
+
+  test('bin/codeloop.js --version prints the package.json version', () => {
+    const res = spawnSync(process.execPath, [codeloopJs, '--version'], {
+      encoding: 'utf-8',
+      cwd: rootDir,
+    });
+    assert.strictEqual(res.status, 0, `Process failed with stderr: ${res.stderr}`);
+    assert.strictEqual(res.stdout.trim(), `codeloop v${version}`);
+  });
+
+  test('bin/codeloop.js --help header carries the package.json version', () => {
+    const res = spawnSync(process.execPath, [codeloopJs, '--help'], {
+      encoding: 'utf-8',
+      cwd: rootDir,
+    });
+    assert.strictEqual(res.status, 0, `Process failed with stderr: ${res.stderr}`);
+    assert.ok(
+      res.stdout.split('\n').includes(`codeloop v${version} - Multi-Agent Development Lifecycle Orchestrator`),
+      'Expected the help header line to carry the package version'
     );
   });
 

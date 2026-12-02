@@ -23,7 +23,7 @@ $$\text{Discovery (Bugs)} \longrightarrow \text{Plan} \longrightarrow \text{Appr
 
 ---
 
-## ✨ Core Capabilities (v0.7.0)
+## ✨ Core Capabilities
 
 - **Dual-Host Agent Orchestration**: Native plugin and subagent directives for **Google Antigravity (`agy`)** and first-class skill + slash-command integration for **OpenCode (`opencode`)**, emitting host-aware tool vocabularies per role.
 - **Polyglot & Monorepo Project Scaffolder (`codeloop init`)**: Detects Node (`npm`/`pnpm`/`yarn`/`bun` workspaces), TypeScript, Python (`uv`/`pytest`), Go, Rust (`cargo`), Java/Kotlin (Gradle/Maven), .NET, Docker Compose, Playwright/Cypress E2E, and `nektos/act` GitHub Actions workflows to generate `.codeloop/config.json` and symlink-safe `.gitignore` rules.
@@ -136,7 +136,7 @@ npm run build
 # Link the CLI into ~/.local/bin (ensure ~/.local/bin is on your PATH)
 mkdir -p ~/.local/bin
 ln -sfn ~/code/codeloop/bin/codeloop.js ~/.local/bin/codeloop
-codeloop --version # 0.7.0
+codeloop --version   # prints the version from package.json
 ```
 *(Cross-platform launchers are included in `bin/`: POSIX `/bin/sh` scripts `bin/codeloop` & deprecated shim `bin/agyloop`, Node entrypoints `.js`, plus Windows `.cmd` and `.ps1` wrappers.)*
 
