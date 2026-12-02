@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
-export const CLI_VERSION = '0.7.0' as const;
+export { CLI_VERSION } from './cli-version.generated';
 
 
 /** Plan-sourced command definitions (issue #298). */

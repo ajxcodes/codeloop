@@ -1,6 +1,6 @@
 {
   "name": "codeloop",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Multi-Subagent Development Lifecycle Orchestrator for Google Antigravity",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -9,6 +9,8 @@
     "agyloop": "./bin/agyloop.js"
   },
   "scripts": {
+    "prebuild": "node bin/sync-version.js",
+    "version": "node bin/sync-version.js",
     "build": "tsc",
     "postbuild": "node bin/write-build-stamp.js",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
