@@ -30,7 +30,7 @@ const NOTICE_STALE_DIST =
   "Notice: src/ contains modifications newer than dist/. Run 'npm run build' to apply updates.";
 
 /** Commands whose body performs git/gh work: a stale build must not run them. */
-const RELEASE_PATH_COMMANDS = Object.freeze(['sync', 'release', 'commit']);
+const RELEASE_PATH_COMMANDS = Object.freeze(['sync', 'release', 'commit', 'migrate-issue']);
 
 /**
  * Other command FAMILIES whose body performs git/gh work yet are not on the
@@ -79,7 +79,10 @@ const VALUE_FLAGS = new Set([
   '--reason', '--retry-after', '--base-branch', '--message', '-m', '--message-file',
   '--plan-path', '--plan-dir', '--refute', '--verdict-file', '--review-output',
   '--critique-report', '--report-file', '--deviation-file', '--ack', '--issue',
-  '--title', '--type', '--config', '--model', '--workspace', '--workspace-dir'
+  '--title', '--type', '--config', '--model', '--workspace', '--workspace-dir',
+  // Issue #557: the `migrate-issue` value flags (mirrors parseArguments).
+  '--issues', '-i', '--dest', '-d', '--source', '--milestone', '--add-label',
+  '--map-label', '--rewrite-ref', '--plans-dir'
 ]);
 
 /**

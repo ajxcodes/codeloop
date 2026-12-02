@@ -184,6 +184,8 @@ const CASES: Record<string, { args: string[]; seed?: (dir: string) => void }> = 
   },
   // Issue #432: the deviation channel's read-only listing surface.
   deviation: { args: ['deviation', '--json'], seed: (dir) => seedRoot(dir) },
+  // Issue #557: the migration command has no JSON surface.
+  'migrate-issue': { args: ['migrate-issue', '--json'] },
   plan: { args: ['plan', '--json'] },
   implement: { args: ['implement', '--json'] },
   commit: { args: ['commit', '--json'] },

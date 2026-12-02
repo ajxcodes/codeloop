@@ -1,9 +1,9 @@
 import { CliOptions } from './types';
 import { computePromptsAllowed } from './runtime-guards';
 import { FindingRefutation, resolveHostToolVocabulary } from '../../domain';
-import { FileStateRepository, CliGitHubGateway, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader } from '../../infrastructure';
+import { FileStateRepository, CliGitHubGateway, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace } from '../../infrastructure';
 import type { StateRepository } from '../../ports';
-import { RunLifecycleUseCase, InferBaseBranchUseCase, ManageCritiqueUseCase } from '../../application';
+import { RunLifecycleUseCase, InferBaseBranchUseCase, ManageCritiqueUseCase, ManageIssueMigrationUseCase } from '../../application';
 import type { AgentRunnerPort, CodeLoopConfig } from '../../ports';
 import type { HostToolVocabulary } from '../../domain';
 
@@ -41,6 +41,10 @@ export interface CliCommandContext {
   readonly makeLifecycleUseCase: (repo: StateRepository) => RunLifecycleUseCase;
   readonly makeInferBaseBranchUseCase: (repo: StateRepository) => InferBaseBranchUseCase;
   readonly manageCritiqueUseCase: ManageCritiqueUseCase;
+  /** The filesystem side of `migrate-issue` (issue #557). */
+  readonly migrationWorkspace: FileIssueMigrationWorkspace;
+  /** The shared tracker bookkeeper `migrate-issue` reuses to close sources. */
+  readonly manageIssueMigrationUseCase: ManageIssueMigrationUseCase;
 }
 
 /** The invocation facts `runCli` resolves before any adapter is constructed. */
@@ -128,6 +132,8 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
     new InferBaseBranchUseCase(worktreeManager, githubGateway, repo, configRepo);
 
   const manageCritiqueUseCase = new ManageCritiqueUseCase(critique, critiqueInstaller);
+  const migrationWorkspace = new FileIssueMigrationWorkspace();
+  const manageIssueMigrationUseCase = new ManageIssueMigrationUseCase(githubGateway);
 
   return {
     command,
@@ -155,6 +161,8 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
     runner,
     makeLifecycleUseCase,
     makeInferBaseBranchUseCase,
-    manageCritiqueUseCase
+    manageCritiqueUseCase,
+    migrationWorkspace,
+    manageIssueMigrationUseCase
   };
 }

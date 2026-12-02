@@ -15,6 +15,7 @@
 
 import {
   COMMAND_IMPLEMENT,
+  COMMAND_MIGRATE_ISSUE,
   COMMAND_PLAN,
   COMMAND_REVIEW,
   COMMAND_YOLO,
@@ -59,7 +60,7 @@ import {
 } from '../domain';
 
 /**
- * Every long flag this build recognises (50 entries).
+ * Every long flag this build recognises (61 entries).
  *
  * The verdict flags come from their domain constants (issue #269) rather than
  * being re-typed here; `--critique-report` is the hermetic Tier 1 evidence
@@ -67,31 +68,41 @@ import {
  * (issue #349), and `--report-file` / `--report-stdin` are the gate evidence
  * channel (issue #284). `--plan-path` / `--plan-dir` are implemented
  * (issue #267): they are accepted by plan/implement/yolo and refused, loudly,
- * by every other command.
+ * by every other command. The eleven migration flags (issue #557) are scoped
+ * to `migrate-issue` the same way.
  */
 export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
+  '--add-label',
   '--all',
   '--base-branch',
   FLAG_COMMIT_AFTER,
   FLAG_CONFIG,
+  '--create-plan-dir',
   '--create-pr',
   FLAG_CRITIQUE_REPORT,
+  '--dest',
   FLAG_DRY_RUN,
   FLAG_FORCE,
   FLAG_HELP,
   FLAG_ISSUE,
+  '--issues',
   FLAG_JSON,
+  '--keep-source',
   FLAG_KEEP_WORKTREE,
   '--keep-worktrees',
+  '--map-label',
   FLAG_MESSAGE,
   '--message-file',
+  '--milestone',
   '--model',
+  '--no-comments',
   '--no-quarantine',
   '--no-signal-abort',
   '--no-sync',
   FLAG_NO_WORKTREE,
   FLAG_PLAN_DIR,
   FLAG_PLAN_PATH,
+  '--plans-dir',
   '--prune-stale',
   FLAG_QUARANTINE,
   '--reason',
@@ -105,8 +116,10 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   '--restart',
   '--retry-after',
   FLAG_REVIEW_OUTPUT,
+  '--rewrite-ref',
   '--signal-abort',
   '--skip-discovery',
+  '--source',
   FLAG_STAGED,
   '--step',
   '--subagents',
@@ -122,17 +135,19 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   FLAG_YOLO
 ]);
 
-/** Every short flag this build recognises (6 entries). */
+/** Every short flag this build recognises (8 entries). */
 export const KNOWN_SHORT_FLAGS: readonly string[] = Object.freeze([
   FLAG_HELP_SHORT,
   FLAG_VERSION_SHORT,
   FLAG_YES_SHORT,
   FLAG_STAGED_SHORT,
   FLAG_FORCE_SHORT,
-  FLAG_MESSAGE_SHORT
+  FLAG_MESSAGE_SHORT,
+  '-i',
+  '-d'
 ]);
 
-/** The union, frozen: 50 long + 6 short = 56. */
+/** The union, frozen: 61 long + 8 short = 69. */
 export const KNOWN_CLI_FLAGS: readonly string[] = Object.freeze([
   ...KNOWN_LONG_FLAGS,
   ...KNOWN_SHORT_FLAGS
@@ -195,6 +210,29 @@ export function validatePlanInputScope(subject: {
 
 /** The refutation channel exists on `review` only (issue #349). */
 export const COMMANDS_ACCEPTING_REFUTATIONS: readonly string[] = Object.freeze([COMMAND_REVIEW]);
+
+/**
+ * Refuses a migration-only flag on a command that is not `migrate-issue`.
+ *
+ * Same defect class as #248/#267: a globally parsed flag that another command
+ * silently ignores. `migrationFlagsRequested` carries the flag NAMES actually
+ * seen, in command-line order, so the diagnostic names the offending flag.
+ */
+export function validateMigrationFlagScope(subject: {
+  readonly command: string | null;
+  readonly migrationFlagsRequested: readonly string[];
+}): readonly string[] {
+  if (subject.migrationFlagsRequested.length === 0) {
+    return [];
+  }
+  const key = subject.command === null ? '(default)' : subject.command;
+  if (key === COMMAND_MIGRATE_ISSUE) {
+    return [];
+  }
+  return subject.migrationFlagsRequested.map(
+    (flag) => `✗ '${flag}' is only supported by migrate-issue. Remove the flag from '${key}'.`
+  );
+}
 
 /**
  * Refuses `--refute` on any command that does not run a review (issue #349).
@@ -281,7 +319,10 @@ export const COMMAND_CAPABILITIES: Readonly<Record<string, CommandCapability>> =
   commit: { dryRun: 'supported', json: 'refused' },
   release: { dryRun: 'supported', json: 'refused' },
   yolo: { dryRun: 'supported', json: 'refused' },
-  sync: { dryRun: 'supported', json: 'refused' }
+  sync: { dryRun: 'supported', json: 'refused' },
+  // `migrate-issue` (issue #557) writes GitHub (create/comment/close), so it
+  // has a real read-only simulation path (`--dry-run`) and no JSON surface.
+  'migrate-issue': { dryRun: 'supported', json: 'refused' }
 });
 
 /** The structural shape the gate needs — never `CliOptions` (no cycle). */

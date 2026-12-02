@@ -75,7 +75,9 @@ describe('Shell injection fitness guards (#262)', () => {
       'createPullRequest',
       'findPullRequest',
       'labelExists',
-      'createLabel'
+      'createLabel',
+      // Issue #557: a migrated body is free text and must travel as argv.
+      'createIssue'
     ];
 
     for (const name of freeTextMethods) {

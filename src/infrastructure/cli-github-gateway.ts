@@ -13,6 +13,8 @@ import {
   GitHubGatewayOptions,
   GitHubIssueData,
   GitHubComment,
+  CreateIssueOptions,
+  CreatedIssue,
   PRCommentCategory,
   PullRequestReviewComment,
   ReviewThread,
@@ -1016,6 +1018,172 @@ export class CliGitHubGateway implements GitHubGateway {
     const repoFlag = repo ? `--repo ${shellQuote(repo)}` : '';
 
     this.runGh(`issue close ${issueNumber} ${repoFlag}`, { cwd: options.cwd });
+  }
+
+  /**
+   * Creates an issue (issue #557).
+   *
+   * The title, the body, every label and the milestone travel as ARGV
+   * elements: a migrated body is free text and must never reach a shell
+   * parser.
+   */
+  public createIssue(options: CreateIssueOptions): CreatedIssue {
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('createIssue: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+
+    const args: string[] = [
+      'issue',
+      'create',
+      '--repo',
+      repo,
+      '--title',
+      options.title,
+      '--body',
+      options.body
+    ];
+    for (const label of options.labels ?? []) {
+      args.push('--label', label);
+    }
+    if (options.milestone) {
+      args.push('--milestone', options.milestone);
+    }
+
+    const output = this.runGhArgs(args, { cwd: options.cwd });
+    const match = output.match(/\/issues\/(\d+)\s*$/);
+    if (!match) {
+      throw new GitHubContextError('createIssue: gh did not print an issue URL', {
+        cwd: options.cwd,
+        output
+      });
+    }
+    return { number: parseInt(match[1], 10), url: output.trim() };
+  }
+
+  /**
+   * Locates a destination issue whose body STARTS with `marker` (issue #557).
+   *
+   * The marker is the idempotency key, so the match is ANCHORED to the first
+   * line: `Migrated from repo#1` must never match a body for `repo#10` or
+   * `repo#161`. A substring match would resume the wrong issue, copy comments
+   * onto it and post the back-link to it.
+   *
+   * Pull requests share the issues endpoint, so entries with a
+   * `pull_request` key are skipped — a PR body is never a migrated issue.
+   */
+  public findIssueByBodyMarker(
+    marker: string,
+    options: GitHubGatewayOptions = {}
+  ): number | null {
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('findIssueByBodyMarker: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+
+    const raw = this.runGhArgs(
+      ['api', `repos/${repo}/issues?state=all&per_page=100`, '--paginate'],
+      { cwd: options.cwd }
+    );
+    const entries = parsePaginatedJsonArray(raw) as Array<{
+      number?: number;
+      body?: string;
+      pull_request?: unknown;
+    }>;
+    for (const entry of entries) {
+      if (!entry || entry.pull_request) continue;
+      if (
+        typeof entry.number === 'number' &&
+        typeof entry.body === 'string' &&
+        (entry.body === marker || entry.body.startsWith(`${marker}\n`))
+      ) {
+        return entry.number;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Lists the repository's label names verbatim (issue #557).
+   *
+   * The migration filter compares EXACT names against this vocabulary, so it
+   * never guesses whether a label exists.
+   */
+  public listLabels(options: GitHubGatewayOptions = {}): readonly string[] {
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('listLabels: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+
+    const raw = this.runGhArgs(
+      ['label', 'list', '--repo', repo, '--limit', '200', '--json', 'name'],
+      { cwd: options.cwd }
+    );
+    const parsed = JSON.parse(raw) as Array<{ name?: string }>;
+    if (!Array.isArray(parsed)) {
+      throw new GitHubContextError('listLabels: gh label list did not return a JSON array', {
+        cwd: options.cwd
+      });
+    }
+    return parsed
+      .map((entry) => (entry && typeof entry.name === 'string' ? entry.name : ''))
+      .filter((name) => name.length > 0);
+  }
+
+  /** Lists the repository's milestone titles (issue #557). */
+  public listMilestones(options: GitHubGatewayOptions = {}): readonly string[] {
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('listMilestones: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+
+    const raw = this.runGhArgs(
+      ['api', `repos/${repo}/milestones?state=all&per_page=100`, '--paginate'],
+      { cwd: options.cwd }
+    );
+    const entries = parsePaginatedJsonArray(raw) as Array<{ title?: string }>;
+    return entries
+      .map((entry) => (entry && typeof entry.title === 'string' ? entry.title : ''))
+      .filter((title) => title.length > 0);
+  }
+
+  /**
+   * Lists an issue's comments with their author login and original date
+   * (issue #557) — the attribution a copied comment records.
+   */
+  public listIssueComments(
+    issueNumber: number,
+    options: GitHubGatewayOptions = {}
+  ): readonly GitHubComment[] {
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('listIssueComments: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+
+    const raw = this.runGhArgs(
+      ['api', `repos/${repo}/issues/${issueNumber}/comments?per_page=100`, '--paginate'],
+      { cwd: options.cwd }
+    );
+    const entries = parsePaginatedJsonArray(raw) as Array<{
+      user?: { login?: string };
+      body?: string;
+      created_at?: string;
+    }>;
+    return entries.map((entry) => ({
+      author: (entry && entry.user && entry.user.login) || 'unknown',
+      body: (entry && entry.body) || '',
+      createdAt: entry && entry.created_at
+    }));
   }
 
   public static formatIssueForPrompt(issueData: GitHubIssueData | null): string {

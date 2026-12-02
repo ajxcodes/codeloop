@@ -87,5 +87,10 @@ export * from './value-objects/workspace-mutation';
 export * from './value-objects/plan-baseline-snapshot';
 export * from './value-objects/approved-plan-snapshot';
 export * from './entities/state-machine';
+// Issue #557: declared LAST on purpose. `issue-migration` imports
+// `value-objects/plan-directory`, which imports `vocabulary`; requiring it
+// before `messages`/`vocabulary` have initialised would leave their constants
+// undefined (a circular-import regression the baseline suites catch).
+export * from './issue-migration';
 
 
