@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import { STAGE_COMMIT, STAGE_IMPLEMENT, STAGE_QUALITY_GATE, STAGE_REVIEW } from './lifecycle-stages';
 import { GateSmokeCoverageRefusalParams, STATUS_FAILED, VERDICT_INPUT_SOURCE_STDIN } from './gate-verdicts';
-import { BASELINE_COMMAND_CWD_CONTRACT, BASELINE_DECLARED_SHAPE_SENTENCE, HEADING_BASELINE_EVIDENCE, NEW_LIFECYCLE_COMMAND, NODE_RUNTIME_BINARY, PATH_BUNDLED_CRITIQUE_JS, PATH_SIBLING_CRITIQUE_DIR, PATH_USER_DATA_CRITIQUE_DIR, PATH_USER_DATA_CRITIQUE_MAC, PATH_USER_LOCAL_CRITIQUE, REOPEN_COMPLETED_COMMAND, ROOT_BUILD_PROHIBITION_SENTENCE, WORKTREE_GUARD_SIGNAL } from './vocabulary';
+import { BASELINE_COMMAND_CWD_CONTRACT, BASELINE_DECLARED_SHAPE_SENTENCE, ENV_ALLOW_FOREIGN_PLAN_DIR, ENV_FLAG_ENABLED, HEADING_BASELINE_EVIDENCE, NEW_LIFECYCLE_COMMAND, NODE_RUNTIME_BINARY, PATH_BUNDLED_CRITIQUE_JS, PATH_SIBLING_CRITIQUE_DIR, PATH_USER_DATA_CRITIQUE_DIR, PATH_USER_DATA_CRITIQUE_MAC, PATH_USER_LOCAL_CRITIQUE, REOPEN_COMPLETED_COMMAND, ROOT_BUILD_PROHIBITION_SENTENCE, WORKTREE_GUARD_SIGNAL } from './vocabulary';
 import { SMOKE_PROTOCOL_NOT_DECLARED, SMOKE_SANDBOX_MANDATE, SMOKE_SANDBOX_RECOMMENDED_PATH } from './value-objects/smoke-protocol';
 import { COMMAND_CRITIQUE, COMMAND_TRANSITION, FLAG_REFUTE, TOKEN_TEST_METRICS } from './cli-contract';
 import { PLAN_DEVIATION_EXAMPLE, PLAN_DEVIATION_PROSE_LABELS } from './plan-contract';
@@ -79,6 +79,22 @@ export const MSG_PLAN_MODIFIED_DURING_GATE =
 export const MSG_PLAN_APPROVED_MISSING =
   'The approved plan is missing or unreadable: {path}. Expected digest {expected}. Restore the approved plan before re-running the gate.' as const;
 
+/**
+ * Appended to the digest refusal when the checkpoint preserved the approved
+ * BYTES (issue #525, #457 AC5). The live file drifted, but the approval it is
+ * compared against is still recoverable from the checkpoint.
+ */
+export const MSG_PLAN_APPROVED_BYTES_PRESERVED =
+  'The approved bytes are preserved in the checkpoint snapshot.' as const;
+
+/** A write into another, already-completed run's plan directory (issue #525). */
+export const MSG_PLAN_DIR_FOREIGN_OWNED =
+  `The plan directory is owned by issue #{owner}: {path}. A completed run's approved plan directory is immutable; choose a different --plan-dir, or set ${ENV_ALLOW_FOREIGN_PLAN_DIR}=${ENV_FLAG_ENABLED} to acknowledge the correction.` as const;
+
+/** The acknowledgement recorded when that escape is used (issue #525). */
+export const MSG_PLAN_DIR_FOREIGN_ACKNOWLEDGED =
+  `Acknowledged (${ENV_ALLOW_FOREIGN_PLAN_DIR}): writing into issue #{owner}'s completed plan directory {path}.` as const;
+
 export const MSG_SMOKE_PROTOCOL_NOT_EXECUTABLE =
   'Manual Smoke Test Protocol is not executable: check "{check}" at plan line {line} violates rule "{rule}": {excerpt}' as const;
 
@@ -119,6 +135,23 @@ export const MSG_PLAN_BASELINE_WORKSPACE_BUILD_OUTPUT =
 
 export const MSG_PLAN_BASELINE_BODY_MISMATCH =
   'Plan baseline claim "{claim}" at plan line {line} is restated in the plan body as {restated}, but its evidence declares {declared}: {excerpt}. The body and the evidence must state the same value; correct one of them and re-run approval.' as const;
+
+/**
+ * A revised plan's baseline claim no longer matches the pre-state evidence the
+ * first approval recorded (issue #541). The comparison runs over the plan TEXT
+ * and executes nothing, so an implemented tree can never be mistaken for the
+ * pre-state it was certified against.
+ */
+export const MSG_PLAN_BASELINE_SNAPSHOT_MISMATCH =
+  'Plan baseline claim "{claim}" at plan line {line} no longer matches the pre-state evidence recorded at approval: {field} was {approved}, but the revised plan has {revised}. The values measured before implementation cannot be rewritten after it; restore the approved claim, or reset the run with `codeloop reset` so its baselines are measured again from a fresh pre-state.' as const;
+
+/**
+ * A checkpoint that has already implemented carries no pre-state snapshot
+ * (issue #541). Re-measuring would compare the post-state tree with a pre-state
+ * claim, so the honest answer is a migration refusal rather than a guess.
+ */
+export const MSG_PLAN_BASELINE_SNAPSHOT_MISSING =
+  'Plan baseline claim "{claim}" has no recorded pre-state snapshot, but this checkpoint has already implemented: the pre-state evidence cannot be reconstructed after implementation. Restore the approved plan, or reset the run with `codeloop reset` so its baselines are measured again before implementation begins.' as const;
 
 export const MSG_GATE_LINT_MISSING =
   'Lint is mandatory for this Node project, but no resolved gate command is a lint command.' as const;

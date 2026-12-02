@@ -89,6 +89,15 @@ describe('DiffAnalyzer Domain Service', () => {
     assert.strictEqual(scope, 'gate');
   });
 
+  test('INF-GATE1: a gateway path is not the quality-gate module (#522)', () => {
+    assert.strictEqual(
+      DiffAnalyzer.inferScope(['src/infrastructure/cli-github-gateway.ts']),
+      'infra'
+    );
+    assert.strictEqual(DiffAnalyzer.inferScope(['src/ports/github-gateway.ts']), 'ports');
+    assert.strictEqual(DiffAnalyzer.inferScope(['src/domain/value-objects/delegate.ts']), 'domain');
+  });
+
   test('infers scope for domain layer changes', () => {
     const files = [
       'src/domain/constants.ts',

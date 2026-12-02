@@ -363,8 +363,8 @@ AC_EVIDENCE:
     assert.strictEqual(result.acceptanceCriteria.length, 2);
 
     // Verify summary log was updated (issue #284: one reviewRecord, not prose)
-    assert.strictEqual(planGenerator.summaryUpdates.length, 1);
-    const update = planGenerator.summaryUpdates[0].updateData;
+    assert.strictEqual(planGenerator.summaryUpdates.length, 2);
+    const update = planGenerator.summaryUpdates[1].updateData;
     assert.strictEqual(update.stage, 'AI Review');
     assert.strictEqual(update.status, VERDICT_APPROVED);
     assert.strictEqual(update.reviewRecord.verdict, VERDICT_APPROVED);
@@ -443,8 +443,8 @@ REMEDIATION_GUIDANCE:
     );
 
     // Verify summary log update (issue #284: one reviewRecord, not prose)
-    assert.strictEqual(planGenerator.summaryUpdates.length, 1);
-    const update = planGenerator.summaryUpdates[0].updateData;
+    assert.strictEqual(planGenerator.summaryUpdates.length, 2);
+    const update = planGenerator.summaryUpdates[1].updateData;
     assert.strictEqual(update.status, VERDICT_CHANGES_REQUESTED);
     assert.strictEqual(update.reviewRecord.verdict, VERDICT_CHANGES_REQUESTED);
     assert.ok(update.reviewRecord.summary.includes('Acceptance criteria AC 2 unfulfilled'));
@@ -626,8 +626,8 @@ AC_EVIDENCE:
     assert.strictEqual('selfCorrectionPayload' in (lastEntry.metadata ?? {}), false);
 
     // Summary.md update: SKIPPED status + "Review skipped:" note
-    assert.strictEqual(planGenerator.summaryUpdates.length, 1);
-    const update = planGenerator.summaryUpdates[0].updateData;
+    assert.strictEqual(planGenerator.summaryUpdates.length, 2);
+    const update = planGenerator.summaryUpdates[1].updateData;
     assert.strictEqual(update.status, VERDICT_SKIPPED);
     assert.strictEqual(update.reviewRecord.verdict, VERDICT_SKIPPED);
     assert.strictEqual(update.reviewRecord.round, 1);

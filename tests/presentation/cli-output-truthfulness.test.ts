@@ -51,6 +51,9 @@ function makeTruthfulnessSandbox(): Sandbox {
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const BIN = path.join(REPO_ROOT, 'bin', 'codeloop.js');
+// Issue #547: the CLI is a directory barrel now, so the child requires the
+// RESOLVED entry (`dist/presentation/cli/index.js`) instead of the old file.
+const CLI_DIST_ENTRY = require.resolve(path.join(REPO_ROOT, 'dist', 'presentation', 'cli'));
 
 interface Sandbox {
   readonly dir: string;
@@ -182,7 +185,7 @@ describe('a closed consumer never turns a report into a crash (AC-1, AC-2)', () 
           record({ uncaughtCode: err && err.code, uncaughtMessage: err && err.message });
           process.exit(0);
         });
-        const { runCli } = require(${JSON.stringify(path.join(REPO_ROOT, 'dist', 'presentation', 'cli.js'))});
+        const { runCli } = require(${JSON.stringify(CLI_DIST_ENTRY)});
         runCli(['status']).then(() => {
           // The guard listens on process.stdout; emit the failure directly so no
           // real write is required. EPIPE would exit 0 inside the guard, so a

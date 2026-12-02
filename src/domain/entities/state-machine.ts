@@ -19,6 +19,14 @@ import {
   isWorkspaceMutationBaseline
 } from '../value-objects/workspace-mutation';
 import {
+  PlanBaselineSnapshot,
+  isPlanBaselineSnapshot
+} from '../value-objects/plan-baseline-snapshot';
+import {
+  ApprovedPlanSnapshot,
+  isApprovedPlanSnapshot
+} from '../value-objects/approved-plan-snapshot';
+import {
   RecordedPlanDeviation,
   hydrateRecordedPlanDeviations,
   planDeviationIdentity,
@@ -52,9 +60,11 @@ const PLAN_PHASE_STAGES: ReadonlySet<string> = new Set<string>([
  *
  * `missing` is the meaningful case: the branch was pushed and the checkpoint
  * still reached COMPLETED, so the report must say the run is NOT delivered
- * rather than let a terminal stage imply it was.
+ * rather than let a terminal stage imply it was. `merged` records that the
+ * delivery PR is proven merged, so a completed run must not read as merely
+ * created (issue #554, AC2).
  */
-export type RecordedPullRequestStatus = 'created' | 'existing' | 'missing';
+export type RecordedPullRequestStatus = 'created' | 'existing' | 'merged' | 'missing';
 
 export interface RecordedPullRequest {
   readonly number: number | null;
@@ -146,6 +156,19 @@ export interface StateMachineSnapshot {
    * to the pre-#432 checkpoint (AC7).
    */
   readonly planDeviations?: readonly RecordedPlanDeviation[];
+  /**
+   * The pre-state baseline evidence recorded by the first approval that
+   * measured (issue #541). OPTIONAL: a checkpoint written before this field —
+   * or one that never measured — loads as `null`, which the contract reports as
+   * "no pre-state evidence" rather than treating a post-state tree as one.
+   */
+  readonly planBaselineSnapshot?: PlanBaselineSnapshot | null;
+  /**
+   * The approved plan's bytes, recorded alongside the digest (issue #525,
+   * #457). OPTIONAL and written only when recorded, so a run that never
+   * approved serializes byte-identically to the pre-#525 checkpoint.
+   */
+  readonly approvedPlanSnapshot?: ApprovedPlanSnapshot | null;
 }
 
 export interface StateStatusSummary {
@@ -204,6 +227,8 @@ export class StateMachine {
   private _pullRequest: RecordedPullRequest | null;
   private _discoveryMutationBaseline: WorkspaceMutationBaseline | null;
   private _planDeviations: RecordedPlanDeviation[];
+  private _planBaselineSnapshot: PlanBaselineSnapshot | null;
+  private _approvedPlanSnapshot: ApprovedPlanSnapshot | null;
 
   constructor(options: {
     stage?: Stage;
@@ -234,6 +259,8 @@ export class StateMachine {
     pullRequest?: RecordedPullRequest | null;
     discoveryMutationBaseline?: WorkspaceMutationBaseline | null;
     planDeviations?: readonly RecordedPlanDeviation[];
+    planBaselineSnapshot?: PlanBaselineSnapshot | null;
+    approvedPlanSnapshot?: ApprovedPlanSnapshot | null;
   } = {}) {
     this._stage = options.stage || new Stage(STAGE_INITIALIZED);
     this._mode = options.mode || MODE_STANDARD;
@@ -272,6 +299,14 @@ export class StateMachine {
         ? options.discoveryMutationBaseline
         : null;
     this._planDeviations = hydrateRecordedPlanDeviations(options.planDeviations);
+    this._planBaselineSnapshot =
+      options.planBaselineSnapshot && isPlanBaselineSnapshot(options.planBaselineSnapshot)
+        ? options.planBaselineSnapshot
+        : null;
+    this._approvedPlanSnapshot =
+      options.approvedPlanSnapshot && isApprovedPlanSnapshot(options.approvedPlanSnapshot)
+        ? options.approvedPlanSnapshot
+        : null;
 
     if (options.history && options.history.length > 0) {
       this._history = [...options.history];
@@ -341,11 +376,80 @@ export class StateMachine {
    * Records the approved plan's identity (issue #298). Called on a real
    * approval, and on entering IMPLEMENT from a fresh approval — never on a
    * retry/self-correction re-entry, which must preserve the frozen bytes.
+   *
+   * Issue #541: the pre-state baseline evidence measured in the SAME step is
+   * recorded here too, so the digest and the evidence can never diverge.
    */
-  public recordApprovedPlan(planPath: string | null | undefined, digest: string | null | undefined): void {
+  public recordApprovedPlan(
+    planPath: string | null | undefined,
+    digest: string | null | undefined,
+    baselineSnapshot?: PlanBaselineSnapshot | null,
+    content?: string | null
+  ): void {
     this._approvedPlanPath = planPath && planPath.trim() ? planPath.trim() : null;
     this._approvedPlanDigest = digest && digest.trim().length > 0 ? digest : null;
+    if (baselineSnapshot && isPlanBaselineSnapshot(baselineSnapshot)) {
+      this._planBaselineSnapshot = baselineSnapshot;
+    }
+    // Issue #525 (#457 AC2/AC5): keep the approved BYTES, not only their hash.
+    // Set-only: a later call without content must never erase the snapshot that
+    // keeps a completed run's approval recoverable after its plan file changes.
+    if (
+      this._approvedPlanPath &&
+      this._approvedPlanDigest &&
+      typeof content === 'string' &&
+      content.trim().length > 0
+    ) {
+      this._approvedPlanSnapshot = Object.freeze({
+        planPath: this._approvedPlanPath,
+        digest: this._approvedPlanDigest,
+        capturedAt: new Date().toISOString(),
+        content
+      });
+    }
     this._updatedAt = new Date().toISOString();
+  }
+
+  /** The approved plan's durable bytes, or `null` when none was recorded. */
+  public get approvedPlanSnapshot(): ApprovedPlanSnapshot | null {
+    return this._approvedPlanSnapshot;
+  }
+
+  /**
+   * The pre-state baseline evidence recorded at approval, or `null` when none
+   * was measured (issue #541).
+   */
+  public get planBaselineSnapshot(): PlanBaselineSnapshot | null {
+    return this._planBaselineSnapshot;
+  }
+
+  /**
+   * Records the pre-state baseline evidence (issue #541).
+   *
+   * Set-only: an omitted or malformed value is a no-op, never a clear, so a
+   * later approval can never erase the evidence it is supposed to compare
+   * against. `reset()` is the ONE place that clears it.
+   */
+  public recordPlanBaselineSnapshot(snapshot: PlanBaselineSnapshot | null | undefined): void {
+    if (!snapshot || !isPlanBaselineSnapshot(snapshot)) return;
+    this._planBaselineSnapshot = snapshot;
+    this._updatedAt = new Date().toISOString();
+  }
+
+  /**
+   * True when an `IMPLEMENT` history entry follows the LAST `APPROVAL` entry
+   * (issue #541): the tree may already carry the implementation, so a
+   * re-approval must compare the plan text with the recorded pre-state evidence
+   * instead of re-measuring live.
+   */
+  public get implementedSinceApproval(): boolean {
+    let lastApproval = -1;
+    let lastImplement = -1;
+    this._history.forEach((entry, index) => {
+      if (entry.stage === STAGE_APPROVAL) lastApproval = index;
+      if (entry.stage === STAGE_IMPLEMENT) lastImplement = index;
+    });
+    return lastApproval !== -1 && lastImplement > lastApproval;
   }
 
   public get triagePayload(): string | null {
@@ -467,6 +571,38 @@ export class StateMachine {
   public recordImplementationDispatch(): void {
     this._implementationDispatchCount++;
     this._updatedAt = new Date().toISOString();
+  }
+
+  /**
+   * Stamps the LATEST history entry for `stage` with the dispatch that really
+   * ran (issue #525, #490).
+   *
+   * A stage ENTRY is not a dispatch: `transition PLAN`/`implement` can re-enter
+   * a stage without instructing a subagent. This record is what lets the
+   * summary distinguish a dispatched round from a revision/self-correction.
+   * It never appends an entry and never touches another stage's entry, so it
+   * cannot change round numbering.
+   */
+  public recordStageDispatch(
+    stage: StageName,
+    dispatch: { role: string; model: string }
+  ): void {
+    for (let index = this._history.length - 1; index >= 0; index -= 1) {
+      const entry = this._history[index];
+      if (entry.stage !== stage) continue;
+      const now = new Date().toISOString();
+      this._history[index] = Object.freeze({
+        ...entry,
+        metadata: Object.freeze({
+          ...(entry.metadata ?? {}),
+          dispatchedRole: dispatch.role,
+          dispatchedModel: dispatch.model,
+          dispatchedAt: now
+        })
+      });
+      this._updatedAt = now;
+      return;
+    }
   }
 
   public get planEmptyParkCount(): number {
@@ -723,7 +859,13 @@ export class StateMachine {
 
     const previousStage = this._stage.value;
 
-    if (this._stage.value === STAGE_APPROVAL && target.value === STAGE_PLAN) {
+    // Issue #525 (#456): a revision is ANY entry into PLAN after the first one,
+    // not only the APPROVAL -> PLAN edge. `IMPLEMENT -> PLAN` is the documented
+    // "the plan is wrong, revise it" route and must be counted too. Counting
+    // the entries BEFORE the push keeps the initial plan at 0 and counts each
+    // legal re-entry exactly once.
+    const priorPlanEntries = this._history.filter((entry) => entry.stage === STAGE_PLAN).length;
+    if (target.value === STAGE_PLAN && priorPlanEntries > 0) {
       this._planRevisionCount++;
     }
 
@@ -842,6 +984,8 @@ export class StateMachine {
     this._pullRequest = null;
     this._discoveryMutationBaseline = null;
     this._planDeviations = [];
+    this._planBaselineSnapshot = null;
+    this._approvedPlanSnapshot = null;
     this._updatedAt = now;
     this._history = [
       {
@@ -910,6 +1054,12 @@ export class StateMachine {
       planEmptyParkCount: this._planEmptyParkCount,
       pullRequest: this._pullRequest,
       discoveryMutationBaseline: this._discoveryMutationBaseline,
+      // Issue #541: written only when measured, so a run that never measured a
+      // baseline serializes byte-identically to the pre-#541 checkpoint.
+      ...(this._planBaselineSnapshot ? { planBaselineSnapshot: this._planBaselineSnapshot } : {}),
+      // Issue #525 (#457 AC5): written ONLY when recorded, so a run that never
+      // approved a plan serializes byte-identically to the pre-#525 checkpoint.
+      ...(this._approvedPlanSnapshot ? { approvedPlanSnapshot: this._approvedPlanSnapshot } : {}),
       // Issue #432 (AC7): written ONLY when non-empty. A conditional spread
       // keeps a run with no deviation byte-identical to the pre-#432 snapshot.
       ...(this._planDeviations.length > 0
@@ -962,6 +1112,7 @@ export class StateMachine {
             status:
               rawPullRequest.status === 'created' ||
               rawPullRequest.status === 'existing' ||
+              rawPullRequest.status === 'merged' ||
               rawPullRequest.status === 'missing'
                 ? rawPullRequest.status
                 : 'missing'
@@ -1005,7 +1156,19 @@ export class StateMachine {
         isWorkspaceMutationBaseline(snapshot.discoveryMutationBaseline)
           ? snapshot.discoveryMutationBaseline
           : null,
-      planDeviations: hydrateRecordedPlanDeviations(snapshot.planDeviations)
+      planDeviations: hydrateRecordedPlanDeviations(snapshot.planDeviations),
+      // A legacy checkpoint has no `planBaselineSnapshot` key: it loads as
+      // `null`, which is "no pre-state evidence", never "clean" (issue #541).
+      planBaselineSnapshot:
+        snapshot.planBaselineSnapshot && isPlanBaselineSnapshot(snapshot.planBaselineSnapshot)
+          ? snapshot.planBaselineSnapshot
+          : null,
+      // A legacy checkpoint has no `approvedPlanSnapshot` key: it loads as
+      // `null`, which means "unverified", never "broken" (issue #525).
+      approvedPlanSnapshot:
+        snapshot.approvedPlanSnapshot && isApprovedPlanSnapshot(snapshot.approvedPlanSnapshot)
+          ? snapshot.approvedPlanSnapshot
+          : null
     });
   }
 

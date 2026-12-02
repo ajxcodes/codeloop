@@ -9,6 +9,8 @@ export * from './gate-evidence-coverage';
 export * from './gate-target-contract';
 export * from './plan-baseline-contract';
 export * from './plan-digest-contract';
+export * from './plan-integrity';
+export * from './plan-directory-ownership';
 export * from './smoke-protocol-contract';
 export * from './plan-test-register-contract';
 export * from './plan-evidence-contract';
@@ -35,6 +37,7 @@ export * from './run-preflight-check';
 export * from './infer-base-branch';
 export * from './milestone-release';
 export * from './manage-issue-migration';
+export * from './migrate-issue';
 export * from './get-next-action';
 export * from './lifecycle-reentry-policy';
 export * from './triage-pr-comments';
@@ -54,6 +57,7 @@ export {
 export type { PrFeedbackClassification, PrFeedbackLike } from './triage-feedback';
 export * from './sync';
 export * from './abort-pipeline';
+export * from './signal-policy';
 export * from './init-project';
 
 

@@ -44,10 +44,15 @@ import {
   isDiscoveryPlanDocument,
   deriveStageDuration,
   resolveStageRound,
+  collectPlanRevisions,
   planFolderName,
   planIssuePart,
   planArtifactFileName,
-  assertPlanNameWithinLimits
+  assertPlanNameWithinLimits,
+  ENV_ALLOW_FOREIGN_PLAN_DIR,
+  ENV_FLAG_ENABLED,
+  MSG_PLAN_DIR_FOREIGN_ACKNOWLEDGED,
+  planDirectoryFolderName
 } from '../domain';
 import {
   StateRepository,
@@ -61,6 +66,10 @@ import {
 } from '../ports';
 import { ResolveSubagentUseCase, SubagentDescriptor } from './resolve-subagent';
 import { SyncUseCase } from './sync';
+import {
+  assessPlanDirectoryOwnership,
+  assertOwnershipAcknowledged
+} from './plan-directory-ownership';
 import {
   DiscoveryReentryDecision,
   PlanArtifactType,
@@ -88,6 +97,16 @@ export interface StartPlanningParams {
   readonly planPath?: string | null;
   /** An operator-supplied plan directory (issue #267). */
   readonly planDir?: string | null;
+  /**
+   * Issue #533 AC3: skip the best-effort collector sync before planning; the
+   * same contract as `implement --no-sync`.
+   */
+  readonly noSync?: boolean;
+  /**
+   * Issue #533 AC2: where the sync progress/skip/failure lines go; omitted
+   * means `console.error`, so stdout stays the report.
+   */
+  readonly onProgress?: (message: string) => void;
 }
 
 /**
@@ -217,25 +236,6 @@ export class StartPlanningUseCase {
   public async execute(params: StartPlanningParams = {}): Promise<StartPlanningResult> {
     const workspace = params.workspaceDir || process.cwd();
 
-    // 0. Best-effort remote sync of the base collector branch
-    if (this.commandExecutor && this.worktreeManager && !params.dryRun) {
-      try {
-        const syncUseCase = new SyncUseCase(
-          this.commandExecutor,
-          this.githubGateway,
-          this.stateRepo,
-          this.worktreeManager
-        );
-        const syncResult = await syncUseCase.execute({ workspaceDir: workspace });
-        if (!syncResult.success) {
-          // Best-effort: never abort, but never claim success either (#328).
-          console.warn(`Auto-sync before planning is incomplete: ${syncResult.message}`);
-        }
-      } catch (e) {
-        console.warn('Auto-sync before planning failed:', e instanceof Error ? e.message : String(e));
-      }
-    }
-
     // 1. Rehydrate or initialize StateMachine
     const snapshot = await this.stateRepo.load();
     let sm: StateMachine;
@@ -343,6 +343,12 @@ export class StartPlanningUseCase {
     // 3. Scaffold plan directory (or accept the operator-supplied plan)
     let scaffoldInfo: ScaffoldResult | null = null;
     let suppliedPlanPath: string | null = null;
+    /**
+     * The owner issue acknowledged when `AGYLOOP_ALLOW_FOREIGN_PLAN_DIR` let
+     * this run write into a completed run's directory (issue #525, #457 AC1).
+     * Recorded on the PLAN transition so the run's own evidence states it.
+     */
+    let foreignPlanDirAcknowledged: number | null = null;
     // Captured BEFORE the scaffold can repoint `sm.planDir`, because after the
     // repoint the original value is unrecoverable: this is the plan directory
     // the checkpoint itself tracked, which is the only record of where the
@@ -404,6 +410,15 @@ export class StartPlanningUseCase {
       // summary INTO that directory, beside the supplied plan (issue #267).
       sm.setPlanPath(resolved.planPath);
     } else if (!params.dryRun && !willPark) {
+      // Issue #525 (#457 AC1): `artifacts/plans/` is gitignored, so the
+      // checkpoint is the only durable owner record. Refuse to write into
+      // another, already-completed run's directory unless the documented
+      // escape is set.
+      const requestedPlanDir = params.planDir ?? checkpointPlanDir;
+      foreignPlanDirAcknowledged = await this.assertPlanDirectoryOwnership(
+        requestedPlanDir,
+        activeIssue
+      );
       scaffoldInfo = this.planGenerator.scaffoldPlanDirectory({
         projectRoot: workspace,
         issue: activeIssue,
@@ -415,6 +430,18 @@ export class StartPlanningUseCase {
         // `--plan-dir`) so an ad-hoc run can ignore one that names another title.
         planDirIsCheckpoint: !params.planDir && Boolean(checkpointPlanDir)
       });
+      // Issue #525 (#457 AC1): the scaffold may ADOPT a different existing
+      // directory (the #283 heal). That directory is the one actually written,
+      // so it gets the same ownership check.
+      const adoptedOwner =
+        scaffoldInfo?.planDir &&
+        (!requestedPlanDir ||
+          planDirectoryFolderName(scaffoldInfo.planDir) !== planDirectoryFolderName(requestedPlanDir))
+          ? await this.assertPlanDirectoryOwnership(scaffoldInfo.planDir, activeIssue)
+          : null;
+      if (adoptedOwner !== null) {
+        foreignPlanDirAcknowledged = adoptedOwner;
+      }
       // Adopt the returned directory when:
       //  - the checkpoint has no plan directory of its own (first run), or
       //  - the caller explicitly supplied one, or
@@ -435,6 +462,63 @@ export class StartPlanningUseCase {
         scaffoldInfo?.checkpointDirIgnored === true;
       if (shouldAdopt && scaffoldInfo?.planDir && sm.planDir !== scaffoldInfo.planDir) {
         sm.setPlanDir(scaffoldInfo.planDir);
+      }
+    }
+
+    // 3b. Best-effort remote sync of the base collector branch (issues #514,
+    //     #533).
+    //     Deliberately AFTER the checkpoint load, the rehydration/reset and
+    //     every guard that can refuse or park: a closed issue, an unusable
+    //     label set, a missing/blank supplied plan and a DISCOVERY park all
+    //     cost no merged-PR history walk, and `codeloop plan` no longer looks
+    //     hung before it refuses. Best-effort semantics are unchanged (#328):
+    //     a failure or an incomplete sync never aborts planning and never
+    //     claims success — only where the line goes changed, from a bare
+    //     `console.warn` to the caller's `onProgress` (stderr by default).
+    let syncRan = false;
+    if (!params.dryRun && !willPark) {
+      const report = params.onProgress ?? ((message: string) => console.error(message));
+      if (params.noSync) {
+        report('Skipping collector sync before planning (--no-sync).');
+      } else if (this.commandExecutor && this.worktreeManager) {
+        syncRan = true;
+        const syncBase = sm.baseBranch || 'the collector branch';
+        report(`Syncing ${syncBase} before planning…`);
+        try {
+          const syncUseCase = new SyncUseCase(
+            this.commandExecutor,
+            this.githubGateway,
+            this.stateRepo,
+            this.worktreeManager
+          );
+          const syncResult = await syncUseCase.execute({
+            workspaceDir: workspace,
+            onProgress: report
+          });
+          if (!syncResult.success) {
+            // Best-effort: never abort, but never claim success either (#328).
+            report(`Auto-sync before planning is incomplete: ${syncResult.message}`);
+          }
+        } catch (e) {
+          report(
+            `Auto-sync before planning failed: ${e instanceof Error ? e.message : String(e)}`
+          );
+        }
+      }
+    }
+
+    // 3c. Issue #554, AC3: the best-effort sync above may have just recorded a
+    //     `merged` delivery on the checkpoint this run loaded into `sm`. Re-read
+    //     and adopt it before the final `stateRepo.save(sm.toSnapshot())`, or
+    //     that save would overwrite the proof. A read failure is swallowed.
+    if (syncRan && sm.pullRequest?.status !== 'merged') {
+      try {
+        const reloaded = await this.stateRepo.load();
+        if (reloaded?.pullRequest?.status === 'merged') {
+          sm.recordPullRequest(reloaded.pullRequest);
+        }
+      } catch {
+        // Best effort: an unreadable checkpoint must not block planning.
       }
     }
 
@@ -479,7 +563,8 @@ export class StartPlanningUseCase {
       if (sm.currentStage === STAGE_INITIALIZED || sm.currentStage === STAGE_DISCOVERY) {
         sm.transition(STAGE_PLAN, {
           note: `Plan supplied by the operator: ${suppliedPlanPath}`,
-          suppliedPlan: suppliedPlanPath
+          suppliedPlan: suppliedPlanPath,
+          ...(foreignPlanDirAcknowledged !== null ? { foreignPlanDirAcknowledged } : {})
         });
       }
     } else if (sm.currentStage === STAGE_APPROVAL && params.userFeedback) {
@@ -487,7 +572,8 @@ export class StartPlanningUseCase {
       sm.transition(STAGE_PLAN, {
         note: 'Plan revision requested based on developer feedback',
         userFeedback: params.userFeedback,
-        previousPlanContent: params.previousPlanContent
+        previousPlanContent: params.previousPlanContent,
+        ...(foreignPlanDirAcknowledged !== null ? { foreignPlanDirAcknowledged } : {})
       });
     } else if (sm.currentStage === STAGE_INITIALIZED) {
       // Issue #379: the entry stage comes from the plan-entry policy, not from
@@ -526,7 +612,8 @@ export class StartPlanningUseCase {
           ...(planEntry.source === 'discovery-report-present' &&
           discoveryReportEvidence.populatedPath
             ? { discoveryReportPath: discoveryReportEvidence.populatedPath }
-            : {})
+            : {}),
+          ...(foreignPlanDirAcknowledged !== null ? { foreignPlanDirAcknowledged } : {})
         });
       } else {
         sm.transition(STAGE_DISCOVERY, {
@@ -577,7 +664,8 @@ export class StartPlanningUseCase {
         sm.transition(STAGE_PLAN, {
           note: NOTE_GENERATING_SPECS,
           // Auditable trail: a bypassed RCA gate is recorded in history metadata.
-          skipDiscovery: params.skipDiscovery === true
+          skipDiscovery: params.skipDiscovery === true,
+          ...(foreignPlanDirAcknowledged !== null ? { foreignPlanDirAcknowledged } : {})
         });
       }
       // PARK_AT_DISCOVERY: intentionally NO transition is issued.
@@ -585,7 +673,10 @@ export class StartPlanningUseCase {
       // Issue #267: re-planning from IMPLEMENT is the supported recovery from
       // the blank-plan park. `IMPLEMENT -> PLAN` is a legal transition now, and
       // the planner payload is produced at PLAN.
-      sm.transition(STAGE_PLAN, { note: NOTE_REOPENED_PLAN_FROM_IMPLEMENT });
+      sm.transition(STAGE_PLAN, {
+        note: NOTE_REOPENED_PLAN_FROM_IMPLEMENT,
+        ...(foreignPlanDirAcknowledged !== null ? { foreignPlanDirAcknowledged } : {})
+      });
     }
 
     // 5b. Dry-run preview (#339 item 2 + audit extra E1): a read-only mirror of
@@ -719,11 +810,18 @@ export class StartPlanningUseCase {
           });
           this.planGenerator.updateSummaryLog(summaryPath, {
             stage: SUMMARY_STAGE_PLAN_REVIEW,
-            subagent: plannerDef.name,
-            model: plannerDef.model,
             status: SUMMARY_STATUS_IN_PROGRESS,
-            planRevisionCount: sm.planRevisionCount,
-            round: planningRound
+            round: planningRound,
+            // Issue #525 (#490): `start-planning` never dispatches the planner —
+            // `next` does — so it names no subagent and never clones a round row
+            // that was never dispatched.
+            createIfMissing: false,
+            ...(sm.planRevisionCount > 0
+              ? {
+                  planRevisionCount: sm.planRevisionCount,
+                  planRevisions: collectPlanRevisions(sm.history)
+                }
+              : {})
           });
         } else {
           this.planGenerator.updateSummaryLog(summaryPath, {
@@ -795,6 +893,40 @@ export class StartPlanningUseCase {
    * `implementation_plan.md` is skipped BEFORE scoring and can never populate
    * the gate, name itself as `evaluatedPath`, or invent missing evidence.
    */
+  /**
+   * The plan-directory ownership guard (issue #525, #457 AC1).
+   *
+   * Returns the acknowledged owner issue when the escape allowed a foreign,
+   * completed directory, `null` otherwise. Throws on a refusal so nothing is
+   * scaffolded and nothing is saved.
+   */
+  private async assertPlanDirectoryOwnership(
+    planDir: string | null,
+    issue: number | string | null
+  ): Promise<number | null> {
+    // Issue #525 (#457 AC1): the documented escape is exactly `=1`, matching
+    // the `ENV_ALLOW_WORKTREE_ISSUE_MISMATCH === ENV_FLAG_ENABLED` pattern and
+    // the user-facing message.
+    const allowForeign = process.env[ENV_ALLOW_FOREIGN_PLAN_DIR] === ENV_FLAG_ENABLED;
+    const result = await assessPlanDirectoryOwnership({
+      planDir,
+      issue,
+      stateRepo: this.stateRepo,
+      allowForeign
+    });
+    assertOwnershipAcknowledged(result, planDir ?? '');
+    if (allowForeign && result.ownerIssue !== null) {
+      console.warn(
+        MSG_PLAN_DIR_FOREIGN_ACKNOWLEDGED.replace(
+          '{owner}',
+          String(result.ownerIssue)
+        ).replace('{path}', planDir ?? '')
+      );
+      return result.ownerIssue;
+    }
+    return null;
+  }
+
   private inspectDiscoveryReport(
     workspace: string,
     activeIssue: number | string | null,

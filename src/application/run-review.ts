@@ -30,6 +30,7 @@ import {
   MODE_STANDARD,
   ROLE_REVIEWER,
   SUMMARY_STAGE_AI_REVIEW,
+  SUMMARY_STAGE_QUALITY_GATES,
   VERDICT_CHANGES_REQUESTED,
   NOTE_EXECUTING_REVIEW,
   NOTE_REVIEW_APPROVED,
@@ -44,6 +45,7 @@ import {
   REVIEW_SOURCE_CRITIQUE_REPORT,
   REVIEW_SOURCE_SKIPPED,
   REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED,
+  REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_UNVERIFIABLE,
   InvalidTransitionError,
   ReviewerSubagentError,
   RefutationRefusedError,
@@ -86,7 +88,22 @@ import {
   DEFAULT_BASE_BRANCH,
   critiqueProvenanceMismatch,
   formatCritiqueProvenanceUnbound,
-  type CritiqueProvenance
+  type CritiqueProvenance,
+  // Issue #524 (AC6): mirrored domain symbols for the Quality Gate summary row.
+  SUMMARY_STATUS_COMPLETED,
+  SUMMARY_STATUS_FAILED,
+  SUMMARY_STATUS_NOT_RECORDED,
+  STATUS_PASSED,
+  STATUS_FAILED,
+  EVIDENCE_NOT_RECORDED,
+  DURATION_NOT_RECORDED,
+  SMOKE_PROTOCOL_NOT_REPORTED,
+  formatStageDuration,
+  formatGateReportedDuration,
+  measureStageWindowMs,
+  parseQualityGateTargets,
+  formatActNotRunReason,
+  type GateReportNotRun
 } from '../domain';
 import {
   StateRepository,
@@ -98,7 +115,8 @@ import {
   CritiqueInstallerPort,
   ConfirmationPromptPort,
   CommandExecutorPort,
-  GateReportRepositoryPort
+  GateReportRepositoryPort,
+  SummaryNotRunEntry
 } from '../ports';
 import { ResolveSubagentUseCase, SubagentDescriptor } from './resolve-subagent';
 import { computeChangeSetDigest, resolveDeliveredChangeSet } from './delivered-change-set';
@@ -185,6 +203,11 @@ export interface RunReviewResult {
    * report describing another change set never certifies this one.
    */
   readonly critiqueVerified: boolean;
+  /**
+   * The captured cause when the Tier 1 critique run threw (issue #524, AC4).
+   * `null` when it did not throw (or was not executed).
+   */
+  readonly critiqueError?: string | null;
   readonly currentStage: string;
   /**
    * The stage the checkpoint was at BEFORE this call transitioned it — the
@@ -658,12 +681,6 @@ export class RunReviewUseCase {
     // stays on disk, so the report must never present the unwritten next stage
     // as the current one (#248 AC-248.7).
     const previousStage = sm.currentStage;
-    // Issue #284: which round this verdict certifies. Counted BEFORE the
-    // transition, so the round a summary bullet names is the round that ran.
-    const reviewRound = Math.max(
-      1,
-      sm.history.filter((entry) => entry.stage === STAGE_REVIEW).length
-    );
     const activeIssue = params.issue || sm.issue;
     if (activeIssue) {
       sm.setIssue(activeIssue);
@@ -703,12 +720,27 @@ export class RunReviewUseCase {
       });
     }
 
+    // Issue #524 (AC6): carry gateNotRun onto the REVIEW entry and keep the
+    // Quality Gate summary row in sync.
+    let gateNotRun: readonly SummaryNotRunEntry[] = [];
+    let gateWallMs: number | null = null;
+
     // 2. Enforce lifecycle transition rules
     if (sm.currentStage === STAGE_QUALITY_GATE) {
+      if (certifiedGate) {
+        gateNotRun = this.resolveNotRunReasons(
+          certifiedGate.report.notRun,
+          resolvedPlan?.planPath ?? sm.approvedPlanPath ?? null
+        );
+      }
       sm.transition(STAGE_REVIEW, {
         note: NOTE_EXECUTING_REVIEW,
-        ...(certifiedGate?.metadata ?? {})
+        ...(certifiedGate?.metadata ?? {}),
+        ...(gateNotRun.length > 0 ? { gateNotRun } : {})
       });
+      if (certifiedGate) {
+        gateWallMs = measureStageWindowMs(sm.history, STAGE_QUALITY_GATE);
+      }
     } else if (sm.currentStage === STAGE_REVIEW) {
       // Re-running review in REVIEW stage
     } else if (sm.currentStage === STAGE_COMPLETED) {
@@ -746,6 +778,13 @@ export class RunReviewUseCase {
         `Cannot run review from stage '${sm.currentStage}'. Pipeline must be in '${STAGE_QUALITY_GATE}', '${STAGE_COMPLETED}' (or re-running in '${STAGE_REVIEW}').`
       );
     }
+
+    // Issue #524 (AC1): count review rounds AFTER the transition that opens
+    // the round, so the round that ran is the round recorded.
+    const reviewRound = Math.max(
+      1,
+      sm.history.filter((entry) => entry.stage === STAGE_REVIEW).length
+    );
 
     // 3. Load config and resolve subagent descriptor
     const config = this.configRepo.loadConfig({
@@ -821,6 +860,7 @@ export class RunReviewUseCase {
     // produced. On the filing path the run is non-interactive (no install
     // prompt, no update check) and carries a bounded timeout.
     let aiReport: AiReviewReport | null = null;
+    let critiqueError: string | null = null;
     let critiqueReportText: string | null = params.critiqueReport || null;
     let critiqueResolution: CritiqueResolution | null = null;
 
@@ -886,8 +926,10 @@ export class RunReviewUseCase {
         if (aiReport) {
           critiqueReportText = aiReport.formatMarkdownReport();
         }
-      } catch {
-        // Non-fatal if critique execution fails
+      } catch (err) {
+        // Non-fatal if critique execution fails, but record the cause.
+        critiqueError = err instanceof Error ? err.message : String(err);
+        console.warn(`[codeloop] Warning: critique execution failed: ${critiqueError}`);
       }
     }
 
@@ -1097,11 +1139,15 @@ export class RunReviewUseCase {
     // escalation (the source must never claim the reviewer asked for changes
     // the reviewer never asked for).
     if (
-      (invariant.escalatedBy === 'critique' ||
-        invariant.escalatedBy === 'unverifiable-evidence') &&
+      invariant.escalatedBy === 'critique' &&
       reviewSource === REVIEW_SOURCE_REVIEWER_OUTPUT
     ) {
       reviewSource = REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED;
+    } else if (
+      invariant.escalatedBy === 'unverifiable-evidence' &&
+      reviewSource === REVIEW_SOURCE_REVIEWER_OUTPUT
+    ) {
+      reviewSource = REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_UNVERIFIABLE;
     }
 
     // ONE provenance object, spread into every transition arm: the records
@@ -1115,6 +1161,7 @@ export class RunReviewUseCase {
       reviewTokens: verdict.formatStructuredTokens(),
       reviewSource,
       critiqueVerified,
+      ...(critiqueError ? { critiqueError } : {}),
       reviewRound,
       ...(reviewedBaseCommit ? { reviewedBaseCommit } : {}),
       ...(reviewerVerdict ? { reviewerVerdict } : {}),
@@ -1213,6 +1260,44 @@ export class RunReviewUseCase {
       }
 
       if (resolvedPlan && resolvedPlan.summaryPath) {
+        if (certifiedGate) {
+          const gateRowStatus =
+            certifiedGate.report.verdict === STATUS_PASSED
+              ? SUMMARY_STATUS_COMPLETED
+              : certifiedGate.report.verdict === STATUS_FAILED
+                ? SUMMARY_STATUS_FAILED
+                : SUMMARY_STATUS_NOT_RECORDED;
+          const gateReportedMs =
+            typeof certifiedGate.metadata.gateReportedDurationMs === 'number'
+              ? (certifiedGate.metadata.gateReportedDurationMs as number)
+              : certifiedGate.report.durationMs !== null
+                ? certifiedGate.report.durationMs
+                : undefined;
+          const gateRowRound = Math.max(1, certifiedGate.round);
+          this.planGenerator.updateSummaryLog(resolvedPlan.summaryPath, {
+            stage: SUMMARY_STAGE_QUALITY_GATES,
+            status: gateRowStatus,
+            duration:
+              gateWallMs !== null ? formatStageDuration(gateWallMs) : DURATION_NOT_RECORDED,
+            round: gateRowRound,
+            gateSelfReport:
+              gateReportedMs !== undefined
+                ? {
+                    round: gateRowRound,
+                    text: formatGateReportedDuration(gateReportedMs, gateWallMs)
+                  }
+                : undefined,
+            buildStatus: certifiedGate.report.buildStatus,
+            testsStatus: certifiedGate.testsStatus ?? EVIDENCE_NOT_RECORDED,
+            buildSystem: certifiedGate.report.buildSystem,
+            executedCommands: certifiedGate.commands,
+            smokeChecks: certifiedGate.smokeChecks,
+            smokeProtocol:
+              certifiedGate.report.smokeProtocol ?? SMOKE_PROTOCOL_NOT_REPORTED,
+            notRun: gateNotRun
+          });
+        }
+
         const reviewRecord = {
           round: reviewRound,
           verdict: verdict.status,
@@ -1238,6 +1323,7 @@ export class RunReviewUseCase {
       verdict,
       reviewSource,
       critiqueVerified,
+      critiqueError,
       reviewerVerdict,
       reviewedBaseCommit,
       reviewRound,
@@ -1328,6 +1414,43 @@ export class RunReviewUseCase {
       issues: report.issues ?? Object.freeze([]),
       ...(note ? { note } : {})
     };
+  }
+
+  /**
+   * Rewrites the `Not Run` reasons the TOOL can evidence (issue #325.4, AC-19),
+   * mirroring TransitionStageUseCase.resolveNotRunReasons.
+   */
+  private resolveNotRunReasons(
+    notRun: readonly GateReportNotRun[],
+    planPath: string | null
+  ): readonly SummaryNotRunEntry[] {
+    if (!Array.isArray(notRun) || notRun.length === 0) {
+      return [];
+    }
+    const mentionsAct = notRun.some((entry) => this.isActEntry(entry));
+    let planTargetCount = 0;
+    if (mentionsAct && planPath) {
+      try {
+        planTargetCount = parseQualityGateTargets(this.planGenerator.readPlanDocument(planPath)).commands
+          .length;
+      } catch {
+        planTargetCount = 0;
+      }
+    }
+    return notRun.map((entry) =>
+      planTargetCount > 0 && this.isActEntry(entry)
+        ? {
+            id: entry.id,
+            label: entry.label,
+            reason: formatActNotRunReason({ planTargetCount, actSkip: 'plan-precedence' })
+          }
+        : { id: entry.id, label: entry.label, reason: entry.reason }
+    );
+  }
+
+  /** True when a not-run entry names the `act` CI simulation. */
+  private isActEntry(entry: GateReportNotRun): boolean {
+    return /^act\b/i.test(entry.id) || /^act\b/i.test(entry.label);
   }
 
   /**

@@ -68,6 +68,11 @@
  *        (#503 AC3)
  * SP60 - a shell -c program's own cd and --workspace anchor the invocation
  *        (#503 AC4)
+ * SP61 - a nested variable indirection credits the parent it creates (#537 F1)
+ * SP62 - a helper-scoped mkdir is replayed at its call site (#519 AC2, #462)
+ * SP63 - cp -a credits its destination directory (#519 AC3, #470)
+ * SP64 - a quoted launcher in command position is refused as sandbox-missing
+ *        (#519 AC2, #510)
  */
 
 const { test, describe } = require('node:test');
@@ -2211,5 +2216,195 @@ describe('SmokeProtocol.fromPlan (issue #298)', () => {
         label
       );
     }
+  });
+
+  // -------------------------------------------------------------------------
+  // Issue #555 (#537 F1, #519, #510, #462, #470): five independent false
+  // refusals/certifications on the approval surface.
+  // -------------------------------------------------------------------------
+
+  test('SP61: a nested variable indirection credits the parent it creates (#537 F1)', () => {
+    const nested = planOf([
+      '```bash',
+      'SBX="$HOME/.cache/codeloop/smoke-555/nested"',
+      'WS="$SBX/ws"',
+      'rm -rf "$SBX"',
+      'mkdir -p "$WS"',
+      'printf x > "$SBX/out.json"',
+      '```'
+    ]);
+    assert.deepStrictEqual(parentFindings(nested), []);
+
+    const flat = planOf([
+      '```bash',
+      'SBX="$HOME/.cache/codeloop/smoke-555/flat"',
+      'rm -rf "$SBX"',
+      'mkdir -p "$SBX"',
+      'printf x > "$SBX/out.json"',
+      '```'
+    ]);
+    assert.deepStrictEqual(parentFindings(flat), []);
+
+    // The mkdir creates only SBX, so the write beneath SBX/ws is still refused.
+    const missing = planOf([
+      '```bash',
+      'SBX="$HOME/.cache/codeloop/smoke-555/missing"',
+      'WS="$SBX/ws"',
+      'rm -rf "$SBX"',
+      'mkdir -p "$SBX"',
+      'printf x > "$WS/out.json"',
+      '```'
+    ]);
+    assert.strictEqual(parentFindings(missing).length, 1);
+
+    // A variable the rule cannot resolve is still skipped, never guessed.
+    const unresolved = planOf(['```bash', 'printf x > "$n-555/out.json"', '```']);
+    assert.deepStrictEqual(parentFindings(unresolved), []);
+  });
+
+  test('SP62: a helper-scoped mkdir is replayed at its call site (#519 AC2, #462)', () => {
+    const helper = planOf([
+      '```bash',
+      'set -eu',
+      'write_plan() {',
+      '  {',
+      '    echo hi',
+      '  } > artifacts/plans/555/implementation_plan.md',
+      '}',
+      'seed() {',
+      '  mkdir -p artifacts/plans/555',
+      '  write_plan',
+      '}',
+      'seed',
+      '```'
+    ]);
+    assert.deepStrictEqual(parentFindings(helper), []);
+
+    // A definition that is never called contributes no coverage.
+    const neverCalled = planOf([
+      '```bash',
+      'set -eu',
+      'write_plan() {',
+      '  {',
+      '    echo hi',
+      '  } > artifacts/plans/555/implementation_plan.md',
+      '}',
+      'printf "unrelated\\n"',
+      '```'
+    ]);
+    assert.deepStrictEqual(parentFindings(neverCalled), []);
+
+    // A recursive call edge is not re-expanded.
+    const recursive = planOf([
+      '```bash',
+      'set -eu',
+      'seed() {',
+      '  mkdir -p artifacts/plans/555',
+      '  seed',
+      '}',
+      'seed',
+      '```'
+    ]);
+    assert.deepStrictEqual(parentFindings(recursive), []);
+
+    // A write textually before its creator is still judged before it.
+    const orderedAfter = planOf([
+      '```bash',
+      'SBX="$HOME/.cache/codeloop/smoke-555/order"',
+      'rm -rf "$SBX"',
+      'printf x > "$SBX/out.json"',
+      'mkdir -p "$SBX"',
+      '```'
+    ]);
+    assert.strictEqual(parentFindings(orderedAfter).length, 1);
+  });
+
+  test('SP63: cp -a credits its destination directory (#519 AC3, #470)', () => {
+    const copied = planOf([
+      '```bash',
+      'ROOT="$HOME/.cache/codeloop/smoke-555/copy"',
+      'mkdir -p "$ROOT"',
+      'cp -a "$ROOT/base" "$ROOT/worktree-git-file"',
+      "printf 'gitdir: x\\n' > \"$ROOT/worktree-git-file/.git\"",
+      '```'
+    ]);
+    assert.deepStrictEqual(parentFindings(copied), []);
+
+    const cpNothing = planOf([
+      '```bash',
+      'ROOT="$HOME/.cache/codeloop/smoke-555/copy"',
+      'mkdir -p "$ROOT"',
+      "printf 'gitdir: x\\n' > \"$ROOT/worktree-git-file/.git\"",
+      '```'
+    ]);
+    assert.strictEqual(parentFindings(cpNothing).length, 1);
+
+    // A trailing slash means "copy INTO", never "create".
+    const trailingSlash = planOf([
+      '```bash',
+      'ROOT="$HOME/.cache/codeloop/smoke-555/copy"',
+      'mkdir -p "$ROOT"',
+      'cp -a "$ROOT/base" "$ROOT/worktree-git-file/"',
+      "printf 'gitdir: x\\n' > \"$ROOT/worktree-git-file/.git\"",
+      '```'
+    ]);
+    assert.strictEqual(parentFindings(trailingSlash).length, 1);
+
+    // `cp` cannot invent a missing ancestor.
+    const missingAncestor = planOf([
+      '```bash',
+      'ROOT="$HOME/.cache/codeloop/smoke-555/copy"',
+      'mkdir -p "$ROOT"',
+      'cp -a "$ROOT/base" "$ROOT/missing/deep"',
+      "printf 'gitdir: x\\n' > \"$ROOT/missing/deep/.git\"",
+      '```'
+    ]);
+    assert.strictEqual(parentFindings(missingAncestor).length, 1);
+  });
+
+  test('SP64: a quoted launcher in command position is refused as sandbox-missing (#519 AC2, #510)', () => {
+    const rulesOf = (lines: string[]): string[] =>
+      SmokeProtocol.fromPlan(planOf(['```bash', ...lines, '```'])).findings.map(
+        (finding: any) => finding.rule
+      );
+
+    const quoted = [
+      '"$ROOT/bin/codeloop" next --json',
+      '"$ROOT/bin/codeloop.js" next --json',
+      '"codeloop" next --json',
+      'FOO=bar "codeloop" next --json',
+      '("$ROOT/bin/codeloop" next --json)'
+    ];
+    assert.deepStrictEqual(rulesOf(quoted), [SMOKE_RULE_SANDBOX_MISSING]);
+
+    // The same spelling is accepted inside an entered sandbox.
+    assert.deepStrictEqual(
+      rulesOf([
+        'SBX="$HOME/.cache/codeloop/smoke-555/quoted"',
+        'mkdir -p "$SBX"',
+        'cd "$SBX"',
+        '"$ROOT/bin/codeloop" next --json'
+      ]),
+      []
+    );
+
+    // Declared but not entered is `sandbox-cwd`.
+    assert.deepStrictEqual(
+      rulesOf([
+        'SBX="$HOME/.cache/codeloop/smoke-555/quoted"',
+        'mkdir -p "$SBX"',
+        '"$ROOT/bin/codeloop" next --json'
+      ]),
+      [SMOKE_RULE_SANDBOX_CWD]
+    );
+
+    // Whole-statement prose, echo arguments, node -e seeds and --help stay clean.
+    const prose = [
+      '"node bin/codeloop.js transition --issue 362"',
+      'echo "run ./bin/codeloop next --json"',
+      'node -e \'const cmd = "./bin/codeloop next --json"\'',
+      './bin/codeloop --help'
+    ];
+    assert.deepStrictEqual(rulesOf(prose), []);
   });
 });

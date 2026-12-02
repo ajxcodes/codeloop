@@ -18,6 +18,7 @@ const { planSlug, planFolderName, planDirectoryPrefix,
   planByteLength,
   sanitizePlanTitle,
   assertPlanNameWithinLimits,
+  truncateUtf8,
   PLAN_DIR_NAME_MAX_BYTES,
   PLAN_FILE_NAME_MAX_BYTES,
   PLAN_NAME_HASH_HEX,
@@ -237,6 +238,13 @@ describe('plan directory grammar (#283)', () => {
         `${artifacts[0]} is ${Buffer.byteLength(artifacts[0])} bytes`
       );
       assert.strictEqual(fs.readdirSync(plansDirOf(tempDir)).length, 1);
+    });
+
+    test('T-364.14: truncateUtf8 budgets UTF-8 bytes without splitting a code point (#548)', () => {
+      assert.strictEqual(truncateUtf8('\u4e2d'.repeat(100), 10), '\u4e2d\u4e2d\u4e2d');
+      assert.strictEqual(truncateUtf8('a\ud83d\ude00b', 2), 'a');
+      assert.strictEqual(truncateUtf8('abc', 3), 'abc');
+      assert.strictEqual(truncateUtf8('abc', 0), '');
     });
 
     test('T-364.11: a failed write leaves no half-scaffolded folder', () => {

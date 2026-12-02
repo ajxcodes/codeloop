@@ -198,4 +198,101 @@ describe('subject truncation grammar (issue #376, Defect 2)', () => {
     assert.strictEqual(stripOwnIssueToken('trailing own token #4', 4), 'trailing own token');
     assert.strictEqual(stripOwnIssueToken('no issue given (#4)', null), 'no issue given (#4)');
   });
+
+  test('ST9: a trailing quantifier is dropped and its head kept (#522)', () => {
+    const description =
+      'the #506 operator-step diagnostic treats any declaration that mentions an AC as declaring it out of scope';
+    assert.strictEqual(
+      truncateSubjectDescription(description, 50),
+      'the #506 operator-step diagnostic treats'
+    );
+
+    const subject = CommitMessage.create({
+      type: 'fix',
+      scope: 'reviewer',
+      issueNumber: 512,
+      description
+    }).toSingleLine();
+    assert.strictEqual(
+      subject,
+      'fix(reviewer): the #506 operator-step diagnostic treats (#512)'
+    );
+    assert.ok(subject.length <= 72, subject);
+    assert.ok(
+      !SUBJECT_DANGLING_TOKENS.has(lastToken(subject.replace(/ \(#\d+\)$/, ''))),
+      `the subject must not end on a dangling quantifier, got: ${subject}`
+    );
+  });
+
+  test('ST10: a trailing hyphenated premodifier is dropped, never left without its noun (#522)', () => {
+    const description = 'a plan smoke fence that nests a single-quoted literal';
+    assert.strictEqual(
+      truncateSubjectDescription(description, 52),
+      'a plan smoke fence that nests'
+    );
+
+    const subject = CommitMessage.create({
+      type: 'fix',
+      scope: 'domain',
+      issueNumber: 467,
+      description
+    }).toSingleLine();
+    assert.strictEqual(subject, 'fix(domain): a plan smoke fence that nests (#467)');
+    assert.ok(subject.length <= 72, subject);
+  });
+
+  test('ST11: the exact-boundary cut also drops a trailing hyphenated premodifier (#522)', () => {
+    assert.strictEqual(
+      truncateSubjectDescription('a plan smoke fence nests a single-quoted literal', 40),
+      'a plan smoke fence nests'
+    );
+  });
+
+  test('ST12: a hyphenated premodifier whose noun fits inside the budget is kept (#522)', () => {
+    const description = 'a plan smoke fence that nests a single-quoted value and more';
+    assert.strictEqual(
+      truncateSubjectDescription(description, 52),
+      'a plan smoke fence that nests a single-quoted value'
+    );
+
+    const subject = CommitMessage.create({
+      type: 'fix',
+      scope: 'domain',
+      issueNumber: 467,
+      description
+    }).toSingleLine();
+    assert.strictEqual(
+      subject,
+      'fix(domain): a plan smoke fence that nests a single-quoted value (#467)'
+    );
+    assert.ok(subject.length <= 72, subject);
+  });
+
+  test('ST13: a clause cut that ends on a hyphenated word is never shortened (#522)', () => {
+    assert.strictEqual(
+      truncateSubjectDescription('a plan guard that is over-inclusive: a table', 40),
+      'a plan guard that is over-inclusive'
+    );
+  });
+
+  test('ST14: a trailing numeral is dropped on the subject surface only (#522)', () => {
+    const subject = CommitMessage.create({
+      type: 'fix',
+      scope: 'cli',
+      issueNumber: 521,
+      description: 'the stale-dist and sync freshness guards have four holes'
+    }).toSingleLine();
+    assert.strictEqual(subject, 'fix(cli): the stale-dist and sync freshness guards (#521)');
+    assert.ok(subject.length <= 72, subject);
+
+    // The shared trimmer also bounds plan FILENAMES, where a numeral is legal.
+    assert.strictEqual(trimDanglingTail('round four'), 'round four');
+  });
+
+  test('ST15: the only/merely postmodifier survives truncation (#522)', () => {
+    assert.strictEqual(
+      truncateSubjectDescription('the guard is syntactic only and the rewrite moved the check', 27),
+      'the guard is syntactic only'
+    );
+  });
 });

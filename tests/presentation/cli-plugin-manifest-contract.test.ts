@@ -19,9 +19,13 @@ const path = require('node:path');
 
 const { CLI_DOCUMENTED_COMMANDS } = require('../../dist/domain');
 
+const { readSourceTree } = require('../helpers/source-tree.ts');
+
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const MANIFEST_FILE = path.join(PROJECT_ROOT, 'plugin.json');
-const CLI_SOURCE = path.join(PROJECT_ROOT, 'src', 'presentation', 'cli.ts');
+// Issue #547: the CLI is a module tree; the manifest contract resolves each
+// subcommand's `case` wherever it now lives.
+const CLI_SOURCE = readSourceTree('src/presentation/cli');
 const CONSTANTS_SOURCE = path.join(PROJECT_ROOT, 'src', 'domain', 'cli-contract.ts');
 
 function loadManifest(): any {
@@ -30,7 +34,7 @@ function loadManifest(): any {
 
 /** The command names the CLI switch can resolve (constants + string literal cases). */
 function cliCaseNames(): Set<string> {
-  const cliSource = fs.readFileSync(CLI_SOURCE, 'utf8');
+  const cliSource = CLI_SOURCE;
   const constantsSource = fs.readFileSync(CONSTANTS_SOURCE, 'utf8');
 
   const constants = new Map<string, string>();
@@ -66,7 +70,7 @@ describe('Plugin manifest <-> CLI contract (issue #276)', () => {
         );
         assert.ok(
           cases.has(subcommand),
-          `plugin.json command '${commandName}' advertises '${subcommand}', which has no case in src/presentation/cli.ts`
+          `plugin.json command '${commandName}' advertises '${subcommand}', which has no case in src/presentation/cli/`
         );
       }
     }

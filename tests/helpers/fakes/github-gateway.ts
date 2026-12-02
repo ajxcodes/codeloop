@@ -7,9 +7,29 @@
  * families). Lenient methods return the configured values or defaults;
  * `fetchIssueStrict` mirrors the fail-closed contract (throws
  * GitHubContextError when no issue is configured).
+ *
+ * Issue #557 extends it into a small STATEFUL double that can carry a whole
+ * cross-repo migration lifecycle in ONE instance: created issues, copied
+ * comments, closed sources and destination lookups all persist across calls,
+ * so a resume can be exercised against the same object.
  */
 
-import type { GitHubGateway } from '../../../src/ports';
+import type {
+  GitHubGateway,
+  GitHubGatewayOptions,
+  GitHubComment,
+  CreateIssueOptions,
+  CreatedIssue
+} from '../../../src/ports';
+
+interface CreatedIssueRecord {
+  number: number;
+  url: string;
+  title: string;
+  body: string;
+  labels: string[];
+  milestone: string | null;
+}
 
 interface FakeGitHubGatewayOptions {
   /** `getCurrentRepo()` body. Default 'ajxcodes/agyloop'. */
@@ -19,16 +39,44 @@ interface FakeGitHubGatewayOptions {
   strictIssue?: Record<string, unknown>;
   /** `gh issue view` fails even with a configured issue (fail-closed fixtures). */
   strictFails?: Error | boolean;
+  /** Per-issue source data for the migration suites (issue #557). */
+  issuesByNumber?: Record<number, Record<string, unknown>>;
+  /** Issue numbers whose `fetchIssueStrict` throws (issue #557). */
+  strictFailsFor?: number[];
   /** head branch/issue -> PR data map for findPullRequest. */
   pullRequests?: Record<string, Record<string, unknown>> | null;
   createdPullRequest?: Record<string, unknown>;
   labels?: string[];
+  /** Destination label vocabulary for `migrate-issue` (issue #557). */
+  destinationLabels?: string[];
+  /** Destination milestone titles for `migrate-issue` (issue #557). */
+  destinationMilestones?: string[];
   labelExistsMap?: Record<string, boolean>;
   comments?(): Record<string, unknown>[];
   reviewComments?: Record<string, unknown>[];
   reviewThreads?: Record<string, unknown>[];
   /** Post-failure mode: every write THROWS (write-guard fixtures). */
   throwsOnWrite?: Error;
+  /** `migrate-issue` destination issues found by marker (issue #557). */
+  destinationIssues?: Array<{ number: number; body: string }>;
+  /** Per-issue comments used as a fallback source (issue #557). */
+  issueComments?: Record<string, GitHubComment[]>;
+  /** Number assigned to the first created issue. Default 101. */
+  createdIssueNumber?: number;
+  /** URL of a created issue; computed from the repo when omitted. */
+  createdIssueUrl?: string;
+  /** The capability the double must NOT provide (issue #557). */
+  missingCapability?:
+    | 'createIssue'
+    | 'findIssueByBodyMarker'
+    | 'listLabels'
+    | 'listMilestones'
+    | 'listIssueComments';
+  /**
+   * Throw on the Nth call of a write method, then behave normally — the
+   * partial-migration fixture (issue #557).
+   */
+  writeFailures?: Partial<Record<'createIssue' | 'commentOnIssue' | 'closeIssue', number>>;
 }
 
 const { GitHubContextError } = require('../../../dist/domain');
@@ -46,13 +94,20 @@ class FakeGitHubGateway implements GitHubGateway {
     commentOnIssue: [],
     closeIssue: [],
     fetchPullRequestComments: [],
-    listReviewThreads: []
+    listReviewThreads: [],
+    createIssue: [],
+    findIssueByBodyMarker: [],
+    listLabels: [],
+    listMilestones: [],
+    listIssueComments: []
   };
 
   public currentRepo: string | null;
   public issueData: Record<string, unknown> | null;
   public strictIssueData: Record<string, unknown> | undefined;
   public strictFails: Error | boolean;
+  public issuesByNumber: Record<number, Record<string, unknown>>;
+  public strictFailsFor: number[];
   public pullRequests: Record<string, Record<string, unknown>> | null;
   public createdPullRequest: Record<string, unknown> | undefined;
   public appliedLabels: Array<{ number: unknown; labels: string[] }> = [];
@@ -64,6 +119,30 @@ class FakeGitHubGateway implements GitHubGateway {
   public reviewThreads: Record<string, unknown>[];
   public throwsOnWrite: Error | undefined;
 
+  /** Destination label vocabulary (issue #557). */
+  public labels: string[] = [];
+  /** Destination milestone titles (issue #557). */
+  public milestones: string[] = [];
+  /** Destination issues found by body marker (issue #557). */
+  public destinationIssues: Array<{ number: number; body: string }> = [];
+  /** Fallback per-issue comments, keyed by issue number (issue #557). */
+  public issueComments: Record<string, GitHubComment[]> = {};
+  /** The next number a created issue receives (issue #557). */
+  public createdIssueNumber: number;
+  /** The URL a created issue reports; computed when omitted (issue #557). */
+  public createdIssueUrl: string | undefined;
+  /** Every issue created in this lifecycle, in order (issue #557). */
+  public createdIssues: CreatedIssueRecord[] = [];
+  /** A capability the double deliberately lacks (issue #557). */
+  public missingCapability: string | undefined;
+
+  private readonly writeFailures: Partial<
+    Record<'createIssue' | 'commentOnIssue' | 'closeIssue', number>
+  >;
+  private readonly writeAttempts: Record<string, number> = {};
+  private readonly commentsByRepo: Record<string, GitHubComment[]> = {};
+  private readonly issueStates: Record<string, string> = {};
+
   constructor(options: FakeGitHubGatewayOptions = {}) {
     this.currentRepo = options.currentRepo === undefined ? 'ajxcodes/agyloop' : options.currentRepo;
     this.issueData =
@@ -72,6 +151,8 @@ class FakeGitHubGateway implements GitHubGateway {
         : options.issue;
     this.strictIssueData = options.strictIssue;
     this.strictFails = options.strictFails ?? false;
+    this.issuesByNumber = options.issuesByNumber ?? {};
+    this.strictFailsFor = options.strictFailsFor ?? [];
     this.pullRequests = options.pullRequests ?? null;
     this.createdPullRequest = options.createdPullRequest;
     this.appliedLabels = [];
@@ -82,6 +163,31 @@ class FakeGitHubGateway implements GitHubGateway {
     this.reviewComments = options.reviewComments ?? [];
     this.reviewThreads = options.reviewThreads ?? [];
     this.throwsOnWrite = options.throwsOnWrite;
+
+    this.labels = options.destinationLabels ?? options.labels ?? [];
+    this.milestones = options.destinationMilestones ?? [];
+    this.destinationIssues = options.destinationIssues ?? [];
+    this.issueComments = options.issueComments ?? {};
+    this.createdIssueNumber = options.createdIssueNumber ?? 101;
+    this.createdIssueUrl = options.createdIssueUrl;
+    this.missingCapability = options.missingCapability;
+    this.writeFailures = options.writeFailures ?? {};
+
+    if (this.missingCapability) {
+      (this as unknown as Record<string, unknown>)[this.missingCapability] = undefined;
+    }
+  }
+
+  private repoIssueKey(repo: string | undefined, issueNumber: number): string {
+    return `${repo ?? this.currentRepo ?? ''}:${issueNumber}`;
+  }
+
+  private maybeFailWrite(name: 'createIssue' | 'commentOnIssue' | 'closeIssue'): void {
+    const attempts = (this.writeAttempts[name] ?? 0) + 1;
+    this.writeAttempts[name] = attempts;
+    if (this.writeFailures[name] === attempts) {
+      throw new Error(`${name} failed (simulated failure ${attempts})`);
+    }
   }
 
   public async getCurrentRepo(): Promise<string | null> {
@@ -95,18 +201,23 @@ class FakeGitHubGateway implements GitHubGateway {
     return { ...this.issueData, number: issueNumber } as never;
   }
 
-  public async fetchIssueStrict(issueNumber: number): Promise<never> {
-    this.calls.fetchIssueStrict.push([issueNumber]);
-    if (this.strictFails) {
+  public async fetchIssueStrict(issueNumber: number, options?: GitHubGatewayOptions): Promise<never> {
+    this.calls.fetchIssueStrict.push([issueNumber, options]);
+    if (this.strictFails || this.strictFailsFor.includes(issueNumber)) {
       const error = this.strictFails instanceof Error ? this.strictFails : new Error('gh issue view failed');
       throw error;
     }
-    const source = this.strictIssueData ?? this.issueData;
-    const state = source ? source.state : undefined;
-    if (!source || (state !== 'OPEN' && state !== 'CLOSED')) {
+    const configured = this.issuesByNumber[issueNumber];
+    const source = configured ?? this.strictIssueData ?? this.issueData;
+    if (!source) {
       throw new GitHubContextError('no recognisable OPEN/CLOSED state');
     }
-    return { ...source, number: issueNumber } as never;
+    const state =
+      this.issueStates[this.repoIssueKey(options && options.repo, issueNumber)] ?? source.state;
+    if (state !== 'OPEN' && state !== 'CLOSED') {
+      throw new GitHubContextError('no recognisable OPEN/CLOSED state');
+    }
+    return { ...source, state, number: issueNumber } as never;
   }
 
   public async findPullRequest(options: never): Promise<any> {
@@ -150,16 +261,24 @@ class FakeGitHubGateway implements GitHubGateway {
     this.createdLabels.push(name);
   }
 
-  public async commentOnIssue(issueNumber: number, comment: string, _options?: never): Promise<void> {
-    this.calls.commentOnIssue.push([issueNumber, comment]);
+  public async commentOnIssue(issueNumber: number, comment: string, options?: GitHubGatewayOptions): Promise<void> {
+    this.calls.commentOnIssue.push([issueNumber, comment, options]);
     if (this.throwsOnWrite) throw this.throwsOnWrite;
+    this.maybeFailWrite('commentOnIssue');
     this.postedComments.push({ number: issueNumber, comment });
+    const key = this.repoIssueKey(options && options.repo, issueNumber);
+    const list = this.commentsByRepo[key] ?? (this.commentsByRepo[key] = []);
+    list.push({ author: 'codeloop', body: comment, createdAt: '2026-12-01T00:00:00Z' });
   }
 
-  public async closeIssue(issueNumber: number, _options?: never): Promise<void> {
-    this.calls.closeIssue.push([issueNumber]);
+  public async closeIssue(issueNumber: number, options?: GitHubGatewayOptions): Promise<void> {
+    this.calls.closeIssue.push([issueNumber, options]);
     if (this.throwsOnWrite) throw this.throwsOnWrite;
+    this.maybeFailWrite('closeIssue');
     this.closedIssues.push(issueNumber);
+    this.issueStates[this.repoIssueKey(options && options.repo, issueNumber)] = 'CLOSED';
+    const configured = this.issuesByNumber[issueNumber];
+    if (configured) configured.state = 'CLOSED';
   }
 
   public async fetchPullRequestComments(prNumber: number, _options?: never): Promise<any> {
@@ -170,6 +289,65 @@ class FakeGitHubGateway implements GitHubGateway {
   public async listReviewThreads(prNumber: number, _options?: never): Promise<any> {
     this.calls.listReviewThreads.push([prNumber]);
     return this.reviewThreads as never;
+  }
+
+  public async createIssue(options: CreateIssueOptions): Promise<CreatedIssue> {
+    this.calls.createIssue.push([options]);
+    if (this.throwsOnWrite) throw this.throwsOnWrite;
+    this.maybeFailWrite('createIssue');
+    const number = this.createdIssueNumber;
+    const url =
+      this.createdIssueUrl ?? `https://github.com/${options.repo ?? 'unknown'}/issues/${number}`;
+    const labels = [...(options.labels ?? [])];
+    const milestone = options.milestone ?? null;
+    this.createdIssues.push({
+      number,
+      url,
+      title: options.title,
+      body: options.body,
+      labels,
+      milestone
+    });
+    this.destinationIssues.push({ number, body: options.body });
+    const key = this.repoIssueKey(options.repo, number);
+    this.commentsByRepo[key] = this.commentsByRepo[key] ?? [];
+    return { number, url };
+  }
+
+  public async findIssueByBodyMarker(marker: string, options?: GitHubGatewayOptions): Promise<number | null> {
+    this.calls.findIssueByBodyMarker.push([marker, options]);
+    for (const issue of [...this.destinationIssues, ...this.createdIssues]) {
+      // Anchored to the first line, matching the real adapter (#557 review):
+      // `Migrated from repo#1` must not match a body for `repo#10`/`repo#161`.
+      if (
+        typeof issue.body === 'string' &&
+        (issue.body === marker || issue.body.startsWith(`${marker}\n`))
+      ) {
+        return issue.number;
+      }
+    }
+    return null;
+  }
+
+  public async listLabels(_options?: GitHubGatewayOptions): Promise<readonly string[]> {
+    this.calls.listLabels.push([_options]);
+    return [...this.labels];
+  }
+
+  public async listMilestones(_options?: GitHubGatewayOptions): Promise<readonly string[]> {
+    this.calls.listMilestones.push([_options]);
+    return [...this.milestones];
+  }
+
+  public async listIssueComments(
+    issueNumber: number,
+    options?: GitHubGatewayOptions
+  ): Promise<readonly GitHubComment[]> {
+    this.calls.listIssueComments.push([issueNumber, options]);
+    const key = this.repoIssueKey(options && options.repo, issueNumber);
+    if (this.commentsByRepo[key]) return [...this.commentsByRepo[key]];
+    const fallback = this.issueComments[String(issueNumber)];
+    return fallback ? [...fallback] : [];
   }
 }
 

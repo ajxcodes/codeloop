@@ -75,6 +75,15 @@ export interface SummaryPlanDeviation {
   readonly acknowledged: boolean;
 }
 
+/** One PLAN revision, as `## Plan Revisions` renders it (issue #525, #456). */
+export interface SummaryPlanRevision {
+  readonly round: number;
+  readonly timestamp: string;
+  readonly enteredFrom: string | null;
+  readonly dispatched: boolean;
+  readonly note: string | null;
+}
+
 export interface SummaryUpdateData {
   readonly stage?: string;
   readonly status?: string;
@@ -91,6 +100,13 @@ export interface SummaryUpdateData {
    * round can never silently replace an earlier one.
    */
   readonly round?: number;
+  /**
+   * Whether a missing round row may be CREATED by cloning the plain row
+   * (issue #525, #490). Defaults to `true`, so every existing caller is
+   * unaffected. A revision/self-correction entry passes `false`: it dispatched
+   * no subagent, so a cloned row would name work that never ran.
+   */
+  readonly createIfMissing?: boolean;
   /**
    * The Quality Gate's OWN timer for this round (issue #376, AC16).
    *
@@ -164,6 +180,12 @@ export interface SummaryUpdateData {
   readonly commitMessage?: string;
   readonly commitTimestamp?: string;
   readonly planRevisionCount?: number;
+  /**
+   * The PLAN revisions themselves (issue #525, #456). Tri-state: `undefined`
+   * leaves `## Plan Revisions` untouched, an empty list with count `0` removes
+   * it, and a non-empty list replaces it with one bullet per revision.
+   */
+  readonly planRevisions?: readonly SummaryPlanRevision[];
   /**
    * The implementer's filed plan deviations (issue #432).
    *
@@ -309,4 +331,22 @@ export interface PlanGeneratorPort {
    * as UNVERIFIED instead of failing.
    */
   hashPlanDocument?(planPath: string): string | null;
+
+  /**
+   * Returns the sha256 of already-NORMALIZED plan bytes (issue #525).
+   *
+   * The durable approved-plan snapshot stores the normalized text, so a
+   * checkpoint can re-hash what was approved without the plan directory.
+   * Optional: a legacy mock without it reports the snapshot as unverifiable.
+   */
+  hashPlanContent?(content: string): string | null;
+
+  /**
+   * Rewrites an approved plan's `**Status:**` line to `APPROVED` (issue #525).
+   *
+   * Idempotent and touches no other line. Returns `true` only when the bytes
+   * actually changed; a missing file returns `false`. Optional so existing
+   * fakes need no change.
+   */
+  markPlanApproved?(planPath: string): boolean;
 }

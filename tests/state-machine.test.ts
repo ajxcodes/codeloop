@@ -173,6 +173,42 @@ describe('StateMachine Core & File Repository (TypeScript)', () => {
     assert.strictEqual(sm.planRevisionCount, 2);
   });
 
+  test('IMPLEMENT -> PLAN increments planRevisionCount exactly once and never double-counts a re-approval loop (#525)', () => {
+    const sm = StateMachine.createInitial({ mode: 'standard' });
+    sm.transition(STAGE_PLAN);
+    assert.strictEqual(sm.planRevisionCount, 0);
+
+    sm.transition(STAGE_APPROVAL);
+    sm.transition(STAGE_PLAN);
+    assert.strictEqual(sm.planRevisionCount, 1);
+
+    // A second APPROVAL -> PLAN hop is another revision, not a replay.
+    sm.transition(STAGE_APPROVAL);
+    sm.transition(STAGE_PLAN);
+    assert.strictEqual(sm.planRevisionCount, 2);
+
+    // Leaving APPROVAL for IMPLEMENT is not itself a revision…
+    sm.transition(STAGE_APPROVAL);
+    sm.transition(STAGE_IMPLEMENT);
+    assert.strictEqual(sm.planRevisionCount, 2);
+
+    // …but the documented IMPLEMENT -> PLAN recovery route is.
+    sm.transition(STAGE_PLAN);
+    assert.strictEqual(sm.planRevisionCount, 3);
+  });
+
+  test('a re-approval loop counts each APPROVAL -> PLAN hop and the initial plan counts none (#525)', () => {
+    const sm = StateMachine.createInitial({ mode: 'standard' });
+    sm.transition(STAGE_PLAN);
+    sm.transition(STAGE_APPROVAL);
+    sm.transition(STAGE_PLAN);
+    sm.transition(STAGE_APPROVAL);
+    sm.transition(STAGE_PLAN);
+
+    assert.strictEqual(sm.planRevisionCount, 2);
+    assert.strictEqual(sm.history.filter((entry: any) => entry.stage === STAGE_PLAN).length, 3);
+  });
+
   test('tracks gate pause and resume duration cleanly', () => {
     // Issue #223/Defect 2: the old version called `pauseAtGate()` with NO
     // argument, so no pause was ever set, `resumeFromGate()` operated on an
@@ -506,6 +542,46 @@ describe('Approved plan digest state (issue #298)', () => {
 
     assert.strictEqual(sm.approvedPlanDigest, null);
     assert.strictEqual(sm.approvedPlanPath, null);
+  });
+
+  // Issue #541: the pre-state baseline evidence is serialised with the digest
+  // it was measured alongside, and a legacy checkpoint has none.
+  test('SM-D4: the pre-state baseline snapshot round-trips and a legacy checkpoint loads none (#541)', () => {
+    const capturedAt = new Date().toISOString();
+    const snapshot = {
+      planPath: '/repo/artifacts/plans/41/implementation_plan.md',
+      capturedAt,
+      stage: STAGE_APPROVAL,
+      claims: [
+        {
+          id: 'DA-METRICS-1',
+          line: 9,
+          command: 'grep -c . count.txt',
+          declared: '14',
+          output: '14',
+          measured: '14',
+          workspaceDir: '/repo',
+          capturedAt
+        }
+      ]
+    };
+
+    const sm = StateMachine.fromSnapshot(snapshotWithoutDigest());
+    sm.recordApprovedPlan('/repo/plan.md', 'sha256-abc', snapshot);
+
+    const serialized = sm.toSnapshot();
+    assert.strictEqual(serialized.planBaselineSnapshot.claims.length, 1);
+
+    const reloaded = StateMachine.fromSnapshot(serialized);
+    assert.strictEqual(reloaded.planBaselineSnapshot.claims.length, 1);
+    assert.strictEqual(reloaded.planBaselineSnapshot.claims[0].declared, '14');
+
+    // A legacy checkpoint (no key at all) loads `null`: no pre-state evidence.
+    assert.strictEqual(StateMachine.fromSnapshot(snapshotWithoutDigest()).planBaselineSnapshot, null);
+
+    // `reset` is the ONE place that clears it.
+    reloaded.reset('standard', 41);
+    assert.strictEqual(reloaded.planBaselineSnapshot, null);
   });
 });
 

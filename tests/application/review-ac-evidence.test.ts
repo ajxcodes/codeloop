@@ -463,7 +463,7 @@ describe('Review AC evidence (issue #432)', () => {
     });
 
     assert.strictEqual(result.verdict.status, 'CHANGES_REQUESTED');
-    assert.strictEqual(result.reviewSource, 'reviewer-output+critique-escalation');
+    assert.strictEqual(result.reviewSource, 'reviewer-output+unverifiable-evidence-escalation');
     const last = repo.snapshot.history[repo.snapshot.history.length - 1];
     assert.deepStrictEqual(last.metadata.reviewAcEvidence.unverifiable, [
       'AC2 — `.agyloop/critique/445.json`'
@@ -510,7 +510,7 @@ describe('Review AC evidence (issue #432)', () => {
     });
 
     assert.strictEqual(result.verdict.status, 'CHANGES_REQUESTED');
-    assert.strictEqual(result.reviewSource, 'reviewer-output+critique-escalation');
+    assert.strictEqual(result.reviewSource, 'reviewer-output+unverifiable-evidence-escalation');
     const last = repo.snapshot.history[repo.snapshot.history.length - 1];
     assert.deepStrictEqual(last.metadata.reviewAcEvidence.unverifiable, [
       'AC1 — `src/domain/missing.ts`'
@@ -584,7 +584,7 @@ describe('Review AC evidence (issue #432)', () => {
     });
 
     assert.strictEqual(result.verdict.status, 'CHANGES_REQUESTED');
-    assert.strictEqual(result.reviewSource, 'reviewer-output+critique-escalation');
+    assert.strictEqual(result.reviewSource, 'reviewer-output+unverifiable-evidence-escalation');
     const criteria = result.verdict.unfulfilledCriteria.join('\n');
     assert.ok(criteria.includes('out-of-scope'), criteria);
     assert.ok(criteria.includes("AC4's label provisioning is an operator step"), criteria);
@@ -631,7 +631,7 @@ describe('Review AC evidence (issue #432)', () => {
     });
 
     assert.strictEqual(result.verdict.status, 'CHANGES_REQUESTED');
-    assert.strictEqual(result.reviewSource, 'reviewer-output+critique-escalation');
+    assert.strictEqual(result.reviewSource, 'reviewer-output+unverifiable-evidence-escalation');
     const criteria = result.verdict.unfulfilledCriteria.join('\n');
     const remediation = result.verdict.remediationGuidance.join('\n');
     assert.ok(

@@ -272,6 +272,15 @@ export const ENV_NODE_TEST_CONTEXT = 'NODE_TEST_CONTEXT' as const;
 export const ENV_ALLOW_WORKTREE_ISSUE_MISMATCH = 'AGYLOOP_ALLOW_WORKTREE_ISSUE_MISMATCH' as const;
 
 /**
+ * The plan-directory ownership escape hatch (issue #525, #457 AC1).
+ *
+ * Set to `ENV_FLAG_ENABLED` (`1`) to acknowledge a write into a plan directory
+ * owned by another, already-completed issue. One source of truth: the refusal
+ * and acknowledgement messages interpolate THIS constant.
+ */
+export const ENV_ALLOW_FOREIGN_PLAN_DIR = 'AGYLOOP_ALLOW_FOREIGN_PLAN_DIR' as const;
+
+/**
  * The gate's smoke signal (issue #440): set ONLY on the frozen smoke script's
  * execution options, so a checkpoint mutation outside a recognised sandbox is
  * refused at runtime even for a block the static rule could not classify.
@@ -514,6 +523,20 @@ export const DOTNET_EXTENSIONS = Object.freeze([
   MARKER_EXT_SLN,
   MARKER_EXT_FSPROJ
 ] as const);
+
+
+/**
+ * .NET project-file extensions a scoped `dotnet test` may target (#483).
+ *
+ * Derived from `DOTNET_EXTENSIONS` — the list the directory classifier itself
+ * produces — minus the solution marker, which `pickDotnetManifest` prefers
+ * above project files. Deriving (instead of re-declaring literals) stops the
+ * manifest list from naming an extension the classifier can never yield; the
+ * old list carried `.vbproj`, which `DOTNET_EXTENSIONS` never matches.
+ */
+export const DOTNET_PROJECT_EXTENSIONS: readonly string[] = Object.freeze(
+  DOTNET_EXTENSIONS.filter((extension) => extension !== MARKER_EXT_SLN)
+);
 
 
 // Ecosystem Priority Numbers
@@ -1237,6 +1260,33 @@ export type TriageDispositionAction = (typeof TRIAGE_DISPOSITION_ACTIONS)[number
 
 
 /**
+ * The worktree subcommand vocabulary (issue #556).
+ *
+ * ONE definition for everything that names a worktree subcommand: the CLI
+ * validates against it, and `bin/stale-dist.js` keeps an executable copy that a
+ * test pins to this list. `list` is the only read-only subcommand; `clean` and
+ * `prune` share `ManageWorktreeUseCase.clean`, which runs `git worktree prune`
+ * and removes orphan directories (a git write).
+ */
+export const WORKTREE_SUBCOMMANDS: readonly string[] = Object.freeze([
+  'list',
+  'clean',
+  'prune',
+  'remove',
+  'rm'
+]);
+
+
+/** The write subset of {@link WORKTREE_SUBCOMMANDS}. */
+export const WORKTREE_WRITE_SUBCOMMANDS: readonly string[] = Object.freeze([
+  'clean',
+  'prune',
+  'remove',
+  'rm'
+]);
+
+
+/**
  * The ONE routing-command template the triage directive names (issue #241, D1).
  *
  * The dispatched prompt and the operator-facing surfaces are both built from
@@ -1729,6 +1779,11 @@ export const HINT_VERDICT_STDIN_INPUT =
  *   critique report carried a blocking/error finding. The source names BOTH
  *   contributors: plain `reviewer-output` would claim that the reviewer asked
  *   for changes the reviewer never asked for.
+ * - `reviewer-output+unverifiable-evidence-escalation` — the reviewer APPROVED,
+ *   but the TWO-TIER INVARIANT escalated the verdict to CHANGES_REQUESTED
+ *   because at least one acceptance criterion cited evidence outside the
+ *   delivered change set. Distinct from the critique escalation so the two
+ *   contributors can never be conflated.
  */
 export const REVIEW_SOURCE_REVIEWER_OUTPUT = 'reviewer-output' as const;
 
@@ -1738,12 +1793,15 @@ export const REVIEW_SOURCE_SKIPPED = 'skipped' as const;
 
 export const REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED = 'reviewer-output+critique-escalation' as const;
 
+export const REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_UNVERIFIABLE = 'reviewer-output+unverifiable-evidence-escalation' as const;
+
 
 export type ReviewSource =
   | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT)
   | (typeof REVIEW_SOURCE_CRITIQUE_REPORT)
   | (typeof REVIEW_SOURCE_SKIPPED)
-  | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED);
+  | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED)
+  | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_UNVERIFIABLE);
 
 
 export const FORGE_GITHUB = 'github' as const;

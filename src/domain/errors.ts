@@ -335,6 +335,28 @@ export class WorktreeCleanupError extends WorktreeError {
   }
 }
 
+/**
+ * A cross-repo issue migration that cannot proceed (issue #557).
+ *
+ * Every reason is operator-actionable and names the repository, the issue or
+ * the missing gateway capability. `migrate-issue` throws these BEFORE the
+ * first write wherever it can, and reports them per issue (as a `failed` or
+ * `partial` outcome) once a migration is already in flight.
+ */
+export class IssueMigrationError extends CodeLoopError {
+  public readonly code = ERR_ISSUE_MIGRATION;
+  public readonly reason: string;
+
+  constructor(reason: string, details?: Record<string, unknown>, cause?: unknown) {
+    const causeMsg = cause instanceof Error ? `: ${cause.message}` : '';
+    super(`${reason}${causeMsg}`, details);
+    this.reason = reason;
+    if (cause) {
+      this.cause = cause;
+    }
+  }
+}
+
 export class PreFlightHaltError extends CodeLoopError {
   public readonly code = ERR_PREFLIGHT_HALT;
   public readonly reason: string;
@@ -415,6 +437,8 @@ export const ERR_WORKTREE = 'ERR_WORKTREE' as const;
 
 export const ERR_PREFLIGHT_HALT = 'ERR_PREFLIGHT_HALT' as const;
 
+export const ERR_ISSUE_MIGRATION = 'ERR_ISSUE_MIGRATION' as const;
+
 export const ERR_MILESTONE_RELEASE = 'ERR_MILESTONE_RELEASE' as const;
 
 export const ERR_MILESTONE_SEALED = 'ERR_MILESTONE_SEALED' as const;
@@ -448,6 +472,7 @@ export const ERROR_CODES = Object.freeze({
   COMMIT_EXECUTION: ERR_COMMIT_EXECUTION,
   WORKTREE: ERR_WORKTREE,
   PREFLIGHT_HALT: ERR_PREFLIGHT_HALT,
+  ISSUE_MIGRATION: ERR_ISSUE_MIGRATION,
   MILESTONE_RELEASE: ERR_MILESTONE_RELEASE,
   MILESTONE_SEALED: ERR_MILESTONE_SEALED,
   CIRCUIT_BREAKER_TRIPPED: ERR_CIRCUIT_BREAKER_TRIPPED,

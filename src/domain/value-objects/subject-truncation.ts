@@ -21,7 +21,12 @@
  *    retains at least {@link CLAUSE_RETENTION_RATIO} of the budget;
  * 4. otherwise the last space;
  * 5. then `trimDanglingTail()` removes trailing label punctuation, dangling
- *    function words and an unmatched opening quote/bracket.
+ *    function words/quantifiers, a subject-only trailing numeral and an
+ *    unmatched opening quote/bracket;
+ * 6. a NON-clause cut whose final token is a hyphenated premodifier
+ *    (`single-quoted`) drops that modifier, because its head noun fell outside
+ *    the budget (#522, findings 1–2). A clause cut keeps it: there the word is
+ *    a predicate/postmodifier (`… is over-inclusive`), not an orphan.
  *
  * Purity note: this module imports NOTHING — no Node built-in, no external
  * package, no sibling module. The repository's architecture fitness test
@@ -110,6 +115,20 @@ export const SUBJECT_DANGLING_TOKENS: ReadonlySet<string> = new Set<string>([
   'we',
   'you',
   'i',
+  // Quantifiers / determiners with no noun (issue #522, finding 2)
+  'any',
+  'some',
+  'every',
+  'each',
+  'no',
+  'all',
+  'most',
+  'such',
+  'another',
+  'many',
+  'much',
+  'few',
+  'several',
   // Copulas / auxiliaries
   'is',
   'are',
@@ -158,6 +177,43 @@ export const SUBJECT_DANGLING_TOKENS: ReadonlySet<string> = new Set<string>([
   'furthermore'
 ]);
 
+/**
+ * Number words a SUBJECT must never end on (issue #522, AC6).
+ *
+ * Kept OUT of {@link SUBJECT_DANGLING_TOKENS} because the shared trimmer also
+ * bounds derived plan FILENAMES: `… round four` is a legitimate name. Only
+ * `truncateSubjectDescription` opts into this set.
+ */
+export const SUBJECT_NUMERAL_TOKENS: ReadonlySet<string> = new Set<string>([
+  'one',
+  'two',
+  'three',
+  'four',
+  'five',
+  'six',
+  'seven',
+  'eight',
+  'nine',
+  'ten',
+  'eleven',
+  'twelve'
+]);
+
+/**
+ * `single-quoted`, `well-formed`: an internal hyphen plus adjective morphology.
+ *
+ * A trailing one of these is a premodifier whose head noun fell outside the
+ * budget, so the bounded head ends on a word that cannot stand alone (#522,
+ * finding 1). `-only`/`-merely` finals are excluded: they postmodify the
+ * preceding word and dropping them inverts the claim (#413).
+ */
+function isHyphenatedPremodifier(token: string): boolean {
+  const bare = token.toLowerCase().replace(/[^a-z0-9-]+/g, '');
+  if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/.test(bare)) return false;
+  if (/-(?:only|merely)$/.test(bare)) return false;
+  return /(?:ed|ing|ly|al|ive|ous|able|ible|less|ful|ic|ary|ish)$/.test(bare);
+}
+
 /** Opening marks and the closing mark each has to be balanced against. */
 const QUOTE_PAIRS: readonly (readonly [string, string])[] = [
   ['"', '"'],
@@ -201,20 +257,31 @@ function lastToken(head: string): string {
  *
  * Loops: trailing whitespace and label punctuation (`: , ; - / — .`) are
  * trimmed first, then — while the head still has two or more whitespace tokens
- * AND its last token is a {@link SUBJECT_DANGLING_TOKENS} entry or the head
- * leaves a quote/bracket unclosed — the last token is dropped.
+ * AND its last token is a {@link SUBJECT_DANGLING_TOKENS} entry, an
+ * `extraTokens` entry, or the head leaves a quote/bracket unclosed — the last
+ * token is dropped.
  *
  * Never returns `''`: a drop that would empty the head is refused, so the
  * caller keeps the pre-drop head instead of an empty subject.
+ *
+ * @param head - The bounded head to trim.
+ * @param extraTokens - Surface-specific dangling tokens (e.g. the subject-only
+ *   {@link SUBJECT_NUMERAL_TOKENS}). Absent for the filename surface.
  */
-export function trimDanglingTail(head: string): string {
+export function trimDanglingTail(
+  head: string,
+  extraTokens?: ReadonlySet<string>
+): string {
   if (!head || typeof head !== 'string') return '';
   let current = head.replace(TRAILING_LABEL_PUNCTUATION, '');
   // The loop is bounded by the token count: each iteration removes one token.
   for (;;) {
     const tokens = current.trim().split(/\s+/).filter((token) => token.length > 0);
     if (tokens.length < 2) return current.trim();
-    const dangling = SUBJECT_DANGLING_TOKENS.has(lastToken(current)) || hasUnclosedQuote(current);
+    const dangling =
+      SUBJECT_DANGLING_TOKENS.has(lastToken(current)) ||
+      extraTokens?.has(lastToken(current)) === true ||
+      hasUnclosedQuote(current);
     if (!dangling) return current.trim();
     const withoutLast = tokens.slice(0, -1).join(' ').replace(TRAILING_LABEL_PUNCTUATION, '');
     if (withoutLast.length === 0) return current.trim();
@@ -231,7 +298,15 @@ export function trimDanglingTail(head: string): string {
  * - otherwise the rightmost clause separator fully inside the budget that
  *   retains at least {@link CLAUSE_RETENTION_RATIO} of it.
  * - otherwise the last space; and when there is none, a hard cut.
- * - finally {@link trimDanglingTail}.
+ * - finally {@link trimDanglingTail}, plus the hyphenated-premodifier rule on a
+ *   NON-clause cut (a clause cut's final hyphenated word is a predicate, so it
+ *   is kept — `… is over-inclusive`).
+ *
+ * INTENTIONALLY DISTINCT (#548): `markdown.truncate` is a plain slice at a
+ * character budget plus an ellipsis. This helper must choose a GRAMMAR-aware
+ * boundary (clause separator, whole word, dangling tail) and must NOT append a
+ * suffix — the commit subject reserves its own issue-token budget and the plan
+ * filename appends `.md` itself — so it cannot delegate to that core.
  *
  * @param description - The already-normalised description.
  * @param budget - The maximum number of characters the head may occupy.
@@ -242,6 +317,7 @@ export function truncateSubjectDescription(description: string, budget: number):
   if (description.length <= budget) return description;
 
   let head: string;
+  let clauseCut = false;
   if (description.charAt(budget) === ' ') {
     head = description.slice(0, budget);
   } else {
@@ -260,13 +336,21 @@ export function truncateSubjectDescription(description: string, budget: number):
     }
     if (cutIndex >= 0) {
       head = description.slice(0, cutIndex);
+      clauseCut = true;
     } else {
       const lastSpace = description.lastIndexOf(' ', budget);
       head = lastSpace > 0 ? description.slice(0, lastSpace) : description.slice(0, budget);
     }
   }
 
-  return trimDanglingTail(head);
+  let bounded = trimDanglingTail(head, SUBJECT_NUMERAL_TOKENS);
+  if (!clauseCut) {
+    const tokens = bounded.trim().split(/\s+/).filter((token) => token.length > 0);
+    if (tokens.length > 1 && isHyphenatedPremodifier(tokens[tokens.length - 1])) {
+      bounded = trimDanglingTail(tokens.slice(0, -1).join(' '), SUBJECT_NUMERAL_TOKENS);
+    }
+  }
+  return bounded;
 }
 
 import { escapeRegExp as escapeRegExpImpl } from './markdown';

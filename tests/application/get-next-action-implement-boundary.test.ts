@@ -376,7 +376,14 @@ describe('IMPLEMENT re-dispatch record (#327 AC-10/AC-13)', () => {
     // `updatedAt` may be identical when both writes land in the same
     // millisecond, so it is allowed but not required.
     assert.ok(
-      changed.every((key) => key === 'implementationDispatchCount' || key === 'updatedAt'),
+      changed.every(
+        (key) =>
+          key === 'implementationDispatchCount' ||
+          // Issue #525 (#490): the round's dispatch record rides the same
+          // persisted snapshot (it stamps the IMPLEMENT history entry).
+          key === 'history' ||
+          key === 'updatedAt'
+      ),
       `only the declared fields may change, got ${JSON.stringify(changed)}`
     );
     assert.ok(changed.includes('implementationDispatchCount'));

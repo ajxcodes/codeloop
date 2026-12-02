@@ -272,7 +272,19 @@ To prevent context rot, token degradation, and hallucination during multi-step d
 | `codeloop release [phaseBranch]` | Creates a Milestone Release PR from phase collector to main with automated SemVer labeling and changelog. | `[phaseBranch]`, `--base-branch <branch>`, `--dry-run`, `--refresh` |
 | `codeloop reset` | Resets the `.agyloop/state.json` checkpoint for the repository (or a task checkpoint with `--issue`). | `--issue <id>`, `--all`, `--dry-run` (`--json` is refused) |
 | `codeloop transition <TARGET_STAGE>` | Moves the state machine to the TARGET stage (the stage you want to enter, not the current one). Follow the sequence DISCOVERY -> PLAN -> APPROVAL -> IMPLEMENT -> QUALITY_GATE -> REVIEW -> COMMIT -> COMPLETED. Calling `transition X` while already in stage `X` throws `InvalidTransitionError`. | `<TARGET_STAGE>` (e.g. `PLAN`, `IMPLEMENT`, `QUALITY_GATE`, `REVIEW`, `COMMIT`) |
-| `codeloop abort` / `bin/codeloop abort` | Emergency Stop: terminates active subagents, clears git index locks, quarantines uncommitted changes, and shuts down test sandboxes. | `-f` / `--force`, `--quarantine`, `--no-quarantine`, `--reason "<text>"`, `--dry-run` |
+| `codeloop abort` / `bin/codeloop abort` | Emergency Stop: terminates active subagents, clears git index locks, quarantines uncommitted changes, and shuts down test sandboxes. `SIGINT`/`SIGTERM` now preserve the checkpoint and worktree (passive, exit 130/143); `SIGUSR1` — or `--signal-abort` / `CODELOOP_SIGNAL_ABORT=abort` — runs this emergency abort (exit 138), and `--no-signal-abort` / `CODELOOP_SIGNAL_ABORT=off` makes every signal passive. | `-f` / `--force`, `--quarantine`, `--no-quarantine`, `--reason "<text>"`, `--dry-run`, `--signal-abort`, `--no-signal-abort` |
+| `codeloop migrate-issue` | Cross-repo issue migration: copies the title, body (prefixed with a `Migrated from <source>#<n>` marker) and every comment (with author/date attribution and a per-comment dedupe marker), applies mapped/filtered labels and a destination-validated milestone, and closes the source with a `Migrated to <url>` back-link unless `--keep-source`. Idempotent: a re-run skips an issue whose marker already exists. `--dry-run` prints the plan and writes nothing. Replaces the deprecated `ajxcodes/projects/scripts/migrate.sh` (`~/.local/bin/migrate-issue`). | `-i` / `--issues <n[,n]>`, `-d` / `--dest <owner/repo>`, `--source <owner/repo>`, `--milestone <title>`, `--add-label <label>`, `--map-label FROM=TO`, `--rewrite-ref OLD=NEW`, `--no-comments`, `--keep-source`, `--plans-dir <dir>`, `--create-plan-dir`, `--dry-run` (`--json` is refused) |
+
+### Cross-Repo Issue Migration
+
+`codeloop migrate-issue` is the first-class, typed, tested replacement for the standalone Bash script `ajxcodes/projects/scripts/migrate.sh` (symlinked as `~/.local/bin/migrate-issue`, root commit `897b492`). **The Bash script is deprecated once this command ships** — it is retained only until the CLI has been exercised on a real migration. The command is resumable: an issue created before a comment/close failure is reported as `partial` (exit 1) and a re-run completes only the missing steps, without duplicates.
+
+Deliberate differences from `migrate.sh`:
+
+1. `--source` defaults to the current repository (resolved from the git remote) instead of the hardcoded `ajxcodes/projects`; pass `--source ajxcodes/projects` for exact Bash parity.
+2. The issue list is `-i` / `--issues`; the long form is renamed because `--issue` is CodeLoop's global single-issue checkpoint flag (digits only, so `1,2` would be rejected).
+3. `-m`, `-s` and `-n` are **not** aliases here: `-m` is `--message`, `-s` is `--staged`, and dry run is the global `--dry-run`. Use the long forms `--milestone`, `--source`, `--dry-run`.
+4. Copied comments gain an attribution header and a `<!-- migrated-comment … -->` dedupe marker (the Bash script copied bodies verbatim); a re-run therefore resumes instead of re-posting.
 
 ### Stale-Build Refusal
 
@@ -282,11 +294,11 @@ When the build is stale, every command whose body performs git/gh work refuses w
 
 - the release path: `codeloop sync` (including `sync --dry-run`), `codeloop release`, and `codeloop commit`;
 - **any** invocation carrying `--commit-after`, whatever the command: `codeloop yolo <issue> --commit-after`, `codeloop <issue> --commit-after`, and `codeloop --yolo --commit-after`. The flag implies `--create-pr`, so the stale run would draft, commit, push and open the delivery PR;
-- the other git/gh-writing families (issue #497): `codeloop abort` (halts subagents, clears locks, quarantines worktrees), `codeloop triage <action>` for every routing action (`implement`, `plan`, `discovery`, `completed`, `dismiss` — `codeloop triage dismiss` replies to and resolves PR threads), and `codeloop worktree clean`, `codeloop worktree remove <id>` / `codeloop worktree rm <id>`.
+- the other git/gh-writing families (issue #497): `codeloop abort` (halts subagents, clears locks, quarantines worktrees), `codeloop triage <action>` for every routing action (`implement`, `plan`, `discovery`, `completed`, `dismiss` — `codeloop triage dismiss` replies to and resolves PR threads), `codeloop worktree clean`, `codeloop worktree prune`, `codeloop worktree remove <id>` / `codeloop worktree rm <id>`, and `codeloop migrate-issue` (creates, comments on and closes GitHub issues).
 
-Read-only commands (`codeloop next`, `codeloop status`, `codeloop triage list`, bare `codeloop triage`, `codeloop triage --help`, `codeloop worktree list`, `codeloop worktree prune`), `--help`/`--version`, and `codeloop yolo <issue>` **without** `--commit-after` keep the warning and run normally: plain `yolo` stops at the COMMIT gate and never drafts or commits.
+Read-only commands (`codeloop next`, `codeloop status`, bare `codeloop triage`, `codeloop triage --help`, `codeloop worktree list`), `--help`/`--version`, and `codeloop yolo <issue>` **without** `--commit-after` keep the warning and run normally: plain `yolo` stops at the COMMIT gate and never drafts or commits.
 
-A **missing build** is its own state (issue #474): when `dist/presentation/cli.js is missing` on a source checkout, every non-help invocation refuses with the same `npm run build` diagnostic instead of a raw `MODULE_NOT_FOUND` stack, and `--help` / `--version` print a static usage block (which also names `npm run build`) and exit 0.
+A **missing build** is its own state (issue #474): when `dist/presentation/cli.js is missing` — whether or not `src/` is present — every non-help invocation refuses with the same `npm run build` diagnostic instead of a raw `MODULE_NOT_FOUND` stack, and `--help` / `--version` print a static usage block (which also names `npm run build`) and exit 0.
 
 `codeloop sync` re-checks freshness **after its own fast-forward** (issue #516). A `sync` whose own `pull` advances `src/` past `dist/` refuses before it scans or writes: the build it would continue with is stale, so the refusal names the pull as the cause and `npm run build` as the remedy. A pull that leaves `src/` unchanged completes normally.
 

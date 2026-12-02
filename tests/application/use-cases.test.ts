@@ -337,8 +337,14 @@ describe('Application Layer Use Cases (with Mock Adapters)', () => {
     assert.strictEqual(discoveryUpdate!.duration, '2m 14s');
 
     const planReviewUpdate = planGen.summaryUpdates.find(u => u.stage === 'Plan Review');
-    assert.ok(planReviewUpdate, 'Expected Plan Review update in summary');
-    assert.strictEqual(planReviewUpdate!.status, 'IN PROGRESS');
+    // Issue #525 (#490): entering PLAN is not a planner dispatch, so no
+    // `Plan Review` row is written at entry. `next` writes it (with the
+    // planner/model it actually dispatched) when a dispatch happens.
+    assert.strictEqual(
+      planReviewUpdate,
+      undefined,
+      'a PLAN entry must not claim a Plan Review row naming a planner'
+    );
   });
 
   test('TransitionStageUseCase subtracts ONLY the wait this transition consumed, never the cumulative total', async () => {
@@ -364,7 +370,16 @@ describe('Application Layer Use Cases (with Mock Adapters)', () => {
       updatedAt: hundredSecondsAgo,
       history: [
         { stage: 'APPROVAL', timestamp: hundredSecondsAgo },
-        { stage: 'IMPLEMENT', timestamp: hundredSecondsAgo }
+        {
+          stage: 'IMPLEMENT',
+          timestamp: hundredSecondsAgo,
+          // Issue #525 (#490): a dispatched round owns the summary row.
+          metadata: {
+            dispatchedRole: 'implementer',
+            dispatchedModel: 'inherit',
+            dispatchedAt: hundredSecondsAgo
+          }
+        }
       ],
       totalHumanWaitMs: 40000
     };
@@ -397,7 +412,16 @@ describe('Application Layer Use Cases (with Mock Adapters)', () => {
       updatedAt: new Date().toISOString(),
       history: [
         { stage: 'APPROVAL', timestamp: hundredSecondsAgo },
-        { stage: 'IMPLEMENT', timestamp: hundredSecondsAgo }
+        {
+          stage: 'IMPLEMENT',
+          timestamp: hundredSecondsAgo,
+          // Issue #525 (#490): a dispatched round owns the summary row.
+          metadata: {
+            dispatchedRole: 'implementer',
+            dispatchedModel: 'inherit',
+            dispatchedAt: hundredSecondsAgo
+          }
+        }
       ],
       pausedAtGate: null,
       pausedAtTimestamp: new Date(Date.now() - 40000).toISOString(),

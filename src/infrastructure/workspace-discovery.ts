@@ -131,6 +131,11 @@ export function withWorkingDirectory(relDir: string, command: string): string {
   return `${CMD_SCOPE_WITH_DIR} ${relDir} ${CMD_SCOPE_SEPARATOR} ${command}`;
 }
 
+/** Collapses whitespace so two spellings of one command compare equal (#334, #483). */
+export function normalizeCommand(command: string): string {
+  return String(command || '').trim().replace(/\s+/g, ' ');
+}
+
 /**
  * The tokens of the LAST shell segment of a command, with `cd <dir>` dropped and
  * the executable canonicalised (`./gradlew` → `gradle`).

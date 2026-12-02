@@ -110,6 +110,12 @@ export function planByteLength(text: string): number {
  * Iterates CODE POINTS, never code units, so a CJK title can never be cut
  * mid-sequence (no U+FFFD, no split surrogate pair).
  *
+ * INTENTIONALLY DISTINCT (#548): `markdown.truncate` counts CHARACTERS and
+ * appends an ellipsis, while a filename/slug budget is UTF-8 BYTES and takes
+ * no suffix (the caller owns the extension). Sharing the character core here
+ * would let a 100-character CJK slug occupy 300 bytes and overflow the disk
+ * limit, so this helper keeps the code-point walk.
+ *
  * @param text - The text to truncate.
  * @param maxBytes - The byte budget.
  */
@@ -432,4 +438,38 @@ export function assertPlanNameWithinLimits(names: {
       `the derived plan file "${names.fileName}" is ${fileBytes} bytes, over the ${PLAN_FILE_NAME_MAX_BYTES}-byte limit; pass a shorter --title, or choose the folder with --plan-dir`
     );
   }
+}
+
+/**
+ * The LAST path segment of a directory string (issue #525, #457 AC1).
+ *
+ * Pure string splitting: the domain may not import `node:path`. Both POSIX and
+ * Windows separators are accepted, and trailing separators are ignored, so a
+ * checkpoint's recorded path and an operator's `--plan-dir` compare by their
+ * folder name even when one is spelled with a trailing slash.
+ */
+export function planDirectoryFolderName(dirPath: string): string {
+  const trimmed = (dirPath ?? '').replace(/[/\\]+$/, '');
+  if (trimmed.length === 0) return '';
+  const parts = trimmed.split(/[/\\]+/);
+  return parts[parts.length - 1];
+}
+
+/**
+ * The issue a `<issue>-<slug>` plan folder claims, or `null` (issue #525).
+ *
+ * An ad-hoc folder (`adhoc-<slug>`) claims no issue: it cannot be another
+ * run's completed artifact. A malformed prefix is `null`, never a throw.
+ *
+ * Exported as part of the plan-directory grammar required by plan §F, and
+ * consumed by the ownership tests: `assessPlanDirectoryOwnership` compares the
+ * whole FOLDER NAME (a folder may carry a truncated slug or no leading issue),
+ * while this reader is the one way to ask which issue a canonical folder
+ * claims without re-parsing the prefix.
+ */
+export function planDirectoryIssue(dirPath: string): number | null {
+  const match = /^(\d+)-/.exec(planDirectoryFolderName(dirPath));
+  if (!match) return null;
+  const issue = Number(match[1]);
+  return Number.isFinite(issue) && Number.isSafeInteger(issue) ? issue : null;
 }

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
-export const CLI_VERSION = '0.7.0' as const;
+export { CLI_VERSION } from './cli-version.generated';
 
 
 /** Plan-sourced command definitions (issue #298). */
@@ -233,6 +233,17 @@ export const COMMAND_TRIAGE = 'triage' as const;
 export const COMMAND_SYNC = 'sync' as const;
 
 
+/**
+ * The first-class cross-repo issue migration command (issue #557).
+ *
+ * Declared beside the other `COMMAND_*` constants, above `CLI_COMMANDS`,
+ * because a declaration below the registry is how a command goes missing from
+ * it. The command writes GitHub, never `.agyloop/state.json`, so it is
+ * deliberately absent from `STATE_MUTATING_COMMANDS` (the `sync` precedent).
+ */
+export const COMMAND_MIGRATE_ISSUE = 'migrate-issue' as const;
+
+
 export const COMMAND_ABORT = 'abort' as const;
 
 export const COMMAND_INIT = 'init' as const;
@@ -367,6 +378,7 @@ export const CLI_COMMANDS = Object.freeze({
   OPENCODE: COMMAND_OPENCODE,
   TRIAGE: COMMAND_TRIAGE,
   SYNC: COMMAND_SYNC,
+  MIGRATE_ISSUE: COMMAND_MIGRATE_ISSUE,
   ABORT: COMMAND_ABORT,
   HALT: COMMAND_HALT,
   REVIEW: COMMAND_REVIEW,

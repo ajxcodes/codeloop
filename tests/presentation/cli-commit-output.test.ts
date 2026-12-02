@@ -38,10 +38,15 @@ interface Sandbox {
   readonly dir: string;
   readonly binDir: string;
   readonly ghLog: string;
+  readonly bodyLog: string;
   readonly summaryPath: string;
 }
 
-function makeCommitOutputSandbox(baseBranch: string, options: { gitignore?: boolean } = {}): Sandbox {
+function makeCommitOutputSandbox(
+  baseBranch: string,
+  options: { gitignore?: boolean; plan?: boolean } = {}
+): Sandbox {
+  const withPlan = options.plan !== false;
   const sandbox = makeSandboxCanonical({
     prefix: 'codeloop-cli-commit-output-',
     dirName: '',
@@ -61,14 +66,20 @@ function makeCommitOutputSandbox(baseBranch: string, options: { gitignore?: bool
   g(['remote', 'add', 'origin', origin]);
 
   const planDir = path.join(dir, 'artifacts', 'plans', `${ISSUE}-smoke`);
-  fs.mkdirSync(planDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(planDir, 'implementation_plan.md'),
-    '# [Implementation] - Smoke\n\n- [ ] Step 1: probe\n',
-    'utf8'
-  );
   const summaryPath = path.join(planDir, 'CodeLoop Summary.md');
-  fs.copyFileSync(path.join(REPO_ROOT, 'templates', 'summary-log.md'), summaryPath);
+  if (withPlan) {
+    fs.mkdirSync(planDir, { recursive: true });
+    // Issue #522: a prose Summary paragraph is what the commit-body emission
+    // gate keys on, so the fake PR body can carry evidence above `Closes #N`.
+    // No list items: an `## … Acceptance Criteria` heading followed by a bullet
+    // would declare a reviewable AC, which this fixture does not need.
+    fs.writeFileSync(
+      path.join(planDir, 'implementation_plan.md'),
+      '# [Implementation] - Smoke\n\n## 1. Summary & Acceptance Criteria\n\nThe smoke plan drafts a commit body from an approved plan.\n',
+      'utf8'
+    );
+    fs.copyFileSync(path.join(REPO_ROOT, 'templates', 'summary-log.md'), summaryPath);
+  }
 
   fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'tests', 'new.test.ts'), 'probe\n', 'utf8');
@@ -79,12 +90,18 @@ function makeCommitOutputSandbox(baseBranch: string, options: { gitignore?: bool
   // Outside the repo: a log written INSIDE it would be staged by `git add -A`
   // and then make the PR wrapper's stash dance fail.
   const ghLog = `${dir}.gh-calls.log`;
+  const bodyLog = `${dir}.gh-body.log`;
   const ghPath = path.join(binDir, 'gh');
   fs.writeFileSync(
     ghPath,
     [
       '#!/bin/sh',
       'printf \'%s\\n\' "$*" >> "$GH_CALL_LOG"',
+      'prev=""',
+      'for arg in "$@"; do',
+      '  if [ "$prev" = "--body" ] && [ -n "$GH_BODY_LOG" ]; then printf \'%s\' "$arg" > "$GH_BODY_LOG"; fi',
+      '  prev="$arg"',
+      'done',
       'case "$*" in',
       '  *"pr list"*) echo \'[]\' ;;',
       '  *"pr create"*) echo "https://example.test/pull/9" ;;',
@@ -113,7 +130,12 @@ function makeCommitOutputSandbox(baseBranch: string, options: { gitignore?: bool
         mode: 'standard',
         issue: ISSUE,
         baseBranch,
-        planDir: `artifacts/plans/${ISSUE}-smoke`,
+        ...(withPlan
+          ? {
+              planDir: `artifacts/plans/${ISSUE}-smoke`,
+              approvedPlanPath: `artifacts/plans/${ISSUE}-smoke/implementation_plan.md`
+            }
+          : {}),
         createdAt: new Date(now - 1_800_000).toISOString(),
         updatedAt: new Date(now).toISOString(),
         history: [{ stage: 'REVIEW', timestamp: new Date(now - 3_000).toISOString() }],
@@ -135,7 +157,7 @@ function makeCommitOutputSandbox(baseBranch: string, options: { gitignore?: bool
   );
 
   fs.mkdirSync(path.join(dir, '.home'), { recursive: true });
-  return { dir, binDir, ghLog, summaryPath };
+  return { dir, binDir, ghLog, bodyLog, summaryPath };
 }
 
 function runCommit(sandbox: Sandbox, extraArgs: string[] = []) {
@@ -158,6 +180,7 @@ function runCommit(sandbox: Sandbox, extraArgs: string[] = []) {
         PATH: `${sandbox.binDir}${path.delimiter}${process.env.PATH}`,
         HOME: path.join(sandbox.dir, '.home'),
         GH_CALL_LOG: sandbox.ghLog,
+        GH_BODY_LOG: sandbox.bodyLog,
         AGY_SUBAGENT: ''
       }
     }
@@ -187,6 +210,7 @@ function runCommitWithoutIssue(sandbox: Sandbox, extraArgs: string[] = []) {
         PATH: `${sandbox.binDir}${path.delimiter}${process.env.PATH}`,
         HOME: path.join(sandbox.dir, '.home'),
         GH_CALL_LOG: sandbox.ghLog,
+        GH_BODY_LOG: sandbox.bodyLog,
         AGY_SUBAGENT: ''
       }
     }
@@ -425,15 +449,18 @@ describe('commit output accuracy (issue #284)', () => {
       );
 
       // The caveat is about the REAL body: the PR the tool created carries the
-      // same `Closes #N` it warns about.
+      // same `Closes #N` it warns about. The body is multi-line evidence now
+      // (#522), so the operand is read from the recorded `--body`, not from one
+      // log line.
       const ghCalls = fs
         .readFileSync(sandbox.ghLog, 'utf8')
         .split('\n')
         .filter((line: string) => line.includes('pr create'));
       assert.strictEqual(ghCalls.length, 1, `exactly one PR creation expected, got: ${JSON.stringify(ghCalls)}`);
+      const prBody = fs.readFileSync(sandbox.bodyLog, 'utf8');
       assert.ok(
-        ghCalls[0].includes(`Closes #${ISSUE}`),
-        `the caveat's issue and the body's keyword must be the same operand, got: ${ghCalls[0]}`
+        prBody.includes(`Closes #${ISSUE}`),
+        `the caveat's issue and the body's keyword must be the same operand, got: ${prBody}`
       );
     } finally {
       fs.rmSync(sandbox.dir, { recursive: true, force: true });
@@ -672,6 +699,58 @@ describe('commit exclusions and root-scoped execution (#301)', () => {
 
       const persisted = JSON.parse(fs.readFileSync(statePath, 'utf8'));
       assert.strictEqual(persisted.currentStage, 'COMPLETED');
+    } finally {
+      fs.rmSync(sandbox.dir, { recursive: true, force: true });
+      fs.rmSync(`${sandbox.dir}.origin.git`, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
+ * Issue #522 (finding 4) — the PR body carries the drafted evidence.
+ *
+ * The commit gate now drafts a body from the approved plan and the filed gate
+ * evidence, so `--create-pr` publishes it above exactly one `Closes #N`
+ * instead of the bare keyword. A run with no plan keeps the bare keyword.
+ */
+describe('the PR body carries the drafted evidence (#522)', () => {
+  test('--create-pr publishes a non-empty body above one Closes #N (issue #522)', () => {
+    const sandbox = makeCommitOutputSandbox('main');
+    try {
+      const review = runReviewToCommit(sandbox);
+      assert.strictEqual(review.status, 0, `${review.stdout}\n${review.stderr}`);
+
+      const run = runCommit(sandbox, ['--create-pr']);
+      const output = `${run.stdout}\n${run.stderr}`;
+      assert.strictEqual(run.status, 0, output);
+
+      const body = fs.readFileSync(sandbox.bodyLog, 'utf8');
+      const bodyLines = body.split('\n');
+      assert.strictEqual(
+        bodyLines.filter((line: string) => line === `Closes #${ISSUE}`).length,
+        1,
+        body
+      );
+      assert.notStrictEqual(bodyLines[0].trim(), `Closes #${ISSUE}`, body);
+      assert.notStrictEqual(bodyLines[0].trim(), '', body);
+    } finally {
+      fs.rmSync(sandbox.dir, { recursive: true, force: true });
+      fs.rmSync(`${sandbox.dir}.origin.git`, { recursive: true, force: true });
+    }
+  });
+
+  test('--create-pr on a run with no plan publishes only Closes #N (issue #522)', () => {
+    const sandbox = makeCommitOutputSandbox('main', { plan: false });
+    try {
+      const review = runReviewToCommit(sandbox);
+      assert.strictEqual(review.status, 0, `${review.stdout}\n${review.stderr}`);
+
+      const run = runCommit(sandbox, ['--create-pr']);
+      const output = `${run.stdout}\n${run.stderr}`;
+      assert.strictEqual(run.status, 0, output);
+
+      const body = fs.readFileSync(sandbox.bodyLog, 'utf8');
+      assert.strictEqual(body.trim(), `Closes #${ISSUE}`);
     } finally {
       fs.rmSync(sandbox.dir, { recursive: true, force: true });
       fs.rmSync(`${sandbox.dir}.origin.git`, { recursive: true, force: true });

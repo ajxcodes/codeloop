@@ -110,6 +110,7 @@ export function certifyReviewExit(
     expectedDigest: sm.approvedPlanDigest,
     boundary: 'gate',
     dryRun: params.dryRun,
+    snapshot: sm.approvedPlanSnapshot,
     suffix: usable ? ` ${formatGateReportPreservedNote(issue, round)}` : ''
   });
 

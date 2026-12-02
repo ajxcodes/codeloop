@@ -47,6 +47,8 @@ import {
   formatStageDuration,
   measureStageWindowMs,
   resolveStageRound,
+  resolveStageDispatch,
+  collectPlanRevisions,
   SMOKE_PROTOCOL_NOT_REPORTED,
   parseQualityGateTargets,
   formatActNotRunReason,
@@ -55,7 +57,8 @@ import {
   PreFlightHaltError,
   HALT_TYPE_MISSING_PLAN_DIR,
   formatGateReportSaveFaultNote,
-  formatTransitionRecoveryCommands
+  formatTransitionRecoveryCommands,
+  PlanBaselineSnapshot
 } from '../domain';
 import {
   StateRepository,
@@ -73,6 +76,8 @@ import { assertGateTargetContract as enforceGateTargetContract } from './gate-ta
 import { assertPlanBaselineContract as enforcePlanBaselineContract } from './plan-baseline-contract';
 import {
   assertApprovedPlanUnchanged as enforceApprovedPlanUnchanged,
+  markPlanApproved,
+  readApprovedPlanContent,
   resolvePlanDigest
 } from './plan-digest-contract';
 import { assertSmokeProtocolContract as enforceSmokeProtocolContract } from './smoke-protocol-contract';
@@ -81,6 +86,15 @@ import {
   resolveTestRegisterBaseRef
 } from './plan-test-register-contract';
 import { assertPlanEvidenceContract as enforcePlanEvidenceContract } from './plan-evidence-contract';
+
+/** A mutable holder for the pre-state evidence measured in this transition. */
+interface BaselineSink {
+  measured: PlanBaselineSnapshot | null;
+}
+
+function createBaselineSink(): BaselineSink {
+  return { measured: null };
+}
 
 export interface TransitionParams {
   readonly targetStage: string | StageName;
@@ -171,6 +185,15 @@ export class TransitionStageUseCase {
     }
 
     const prevStage = sm.currentStage;
+    // Issue #541: capture "already implemented" BEFORE `sm.transition` below
+    // pushes THIS transition's own history row. Read after the transition, an
+    // `APPROVAL -> IMPLEMENT` hop would make a legacy digest-only checkpoint
+    // look implemented (a false migration refusal, disagreeing with
+    // `codeloop implement`), and an `IMPLEMENT -> PLAN -> APPROVAL` hop would
+    // look unimplemented (the migration refusal would be unreachable and the
+    // post-state tree would be re-measured). Mirrors
+    // `start-implementation.ts`'s own before-the-transition capture.
+    const implementedBefore = sm.implementedSinceApproval;
     // Issue #284 (AC5): ONE wait measurement, taken by the ONLY code that banks
     // wait. `resumeFromGate()` is already a no-op when there is no pause, so it
     // is called unconditionally — the two pause shapes (gate name + timestamp,
@@ -347,11 +370,18 @@ export class TransitionStageUseCase {
     // — the class an operator uses to tell "wrong stage" from "wrong plan".
     // Nothing is persisted and nothing is provisioned on either refusal.
     if (targetStageStr === STAGE_APPROVAL) {
+      const baselineSink = createBaselineSink();
       this.assertGateTargetContract(sm, params, { freshApproval: true });
       // Issues #388: a protocol that dies at seed can never be approved, and a
       // declared baseline must be measured before it becomes normative.
       this.assertSmokeProtocolContract(sm, params, { freshApproval: true });
-      await this.assertPlanBaselineContract(sm, params, { freshApproval: true });
+      await this.assertPlanBaselineContract(
+        sm,
+        params,
+        { freshApproval: true },
+        implementedBefore,
+        baselineSink
+      );
       // Issue #432: a Test Register literal the pinned test contradicts and an
       // AC/checklist target on a path the commit can never contain are both
       // refused HERE, before the digest records the plan as normative.
@@ -362,8 +392,11 @@ export class TransitionStageUseCase {
       // `codeloop implement` is compared against the bytes the operator saw.
       // A refused contract throws before this line, so a refused approval binds
       // no bytes. `--dry-run` records nothing.
+      //
+      // Issue #541: the pre-state baseline evidence rides the same call, so a
+      // later re-approval compares against what THIS gate measured.
       if (!params.dryRun) {
-        this.recordApprovedPlanDigest(sm, params, { freshApproval: true });
+        this.recordApprovedPlanDigest(sm, params, { freshApproval: true }, baselineSink.measured);
       }
     }
 
@@ -378,6 +411,7 @@ export class TransitionStageUseCase {
     // QUALITY_GATE -> REVIEW loop. Entering IMPLEMENT from a fresh approval
     // records the digest; entering from a retry/self-correction preserves it.
     if (targetStageStr === STAGE_IMPLEMENT) {
+      const baselineSink = createBaselineSink();
       const fromFreshApproval =
         prevStage === STAGE_PLAN || prevStage === STAGE_APPROVAL || prevStage === STAGE_COMPLETED;
       // Issue #421: a checkpoint parked at APPROVAL with a recorded digest is
@@ -399,7 +433,13 @@ export class TransitionStageUseCase {
         }
         this.assertGateTargetContract(sm, params, { freshApproval: true });
         this.assertSmokeProtocolContract(sm, params, { freshApproval: true });
-        await this.assertPlanBaselineContract(sm, params, { freshApproval: true });
+        await this.assertPlanBaselineContract(
+          sm,
+          params,
+          { freshApproval: true },
+          implementedBefore,
+          baselineSink
+        );
         this.assertPlanTestRegisterContract(sm, params, { freshApproval: true });
         this.assertPlanEvidenceContract(sm, params, { freshApproval: true });
       }
@@ -408,7 +448,12 @@ export class TransitionStageUseCase {
         !approvedAtGate &&
         (fromFreshApproval || !sm.approvedPlanDigest)
       ) {
-        this.recordApprovedPlanDigest(sm, params, { freshApproval: fromFreshApproval });
+        this.recordApprovedPlanDigest(
+          sm,
+          params,
+          { freshApproval: fromFreshApproval },
+          baselineSink.measured
+        );
       }
     }
 
@@ -648,8 +693,19 @@ export class TransitionStageUseCase {
           const prevRound = resolveStageRound(sm.history, exitedStage);
           const targetRound = resolveStageRound(sm.history, targetStageStr);
 
+          // Issue #525 (#490): a PLAN/IMPLEMENT row exists only for a round
+          // that actually DISPATCHED. `transition PLAN` and `implement` can
+          // re-enter a stage without instructing a subagent, and the entry
+          // itself is not evidence of work.
+          const exitRequiresDispatch =
+            exitedStage === STAGE_PLAN || exitedStage === STAGE_IMPLEMENT;
+          const exitDispatch = exitRequiresDispatch
+            ? resolveStageDispatch(sm.history, exitedStage, prevRound)
+            : null;
+          const exitRowAllowed = !exitRequiresDispatch || exitDispatch !== null;
+
           // 1. Mark preceding stage as COMPLETED if transitioning forward
-          if (prevMappedStage && prevMappedStage !== mappedStage) {
+          if (prevMappedStage && exitRowAllowed && prevMappedStage !== mappedStage) {
             if (exitedStage === STAGE_QUALITY_GATE) {
               // Issue #284 (AC1/AC2): the gate row reports the gate that
               // actually ran — verdict, build system, test count and measured
@@ -718,19 +774,31 @@ export class TransitionStageUseCase {
                 stage: prevMappedStage,
                 status: SUMMARY_STATUS_COMPLETED,
                 round: prevRound,
+                ...(exitDispatch
+                  ? { subagent: exitDispatch.role, model: exitDispatch.model }
+                  : {}),
                 ...(approvalDuration !== undefined ? { duration: approvalDuration } : {})
               });
             }
-          } else if (prevMappedStage && prevDurationStr !== undefined) {
+          } else if (prevMappedStage && exitRowAllowed && prevDurationStr !== undefined) {
             this.planGenerator.updateSummaryLog(resolvedPlan.summaryPath, {
               stage: prevMappedStage,
               duration: prevDurationStr,
-              round: prevRound
+              round: prevRound,
+              ...(exitDispatch
+                ? { subagent: exitDispatch.role, model: exitDispatch.model }
+                : {})
             });
           }
 
-          // 2. Update current target stage
-          if (mappedStage) {
+          // 2. Update current target stage. A PLAN/IMPLEMENT ENTRY never writes
+          // a row (issue #525, #490): entry precedes dispatch, so any row here
+          // would name a subagent that has not run and measure a transition.
+          if (
+            mappedStage &&
+            targetStageStr !== STAGE_PLAN &&
+            targetStageStr !== STAGE_IMPLEMENT
+          ) {
             const statusMap: Record<string, string> = {
               [STAGE_APPROVAL]: SUMMARY_STATUS_PENDING,
               [STAGE_IMPLEMENT]: SUMMARY_STATUS_IN_PROGRESS,
@@ -741,6 +809,16 @@ export class TransitionStageUseCase {
               status: statusMap[targetStageStr] || SUMMARY_STATUS_IN_PROGRESS,
               round: targetRound,
               notes: (params.metadata?.note as string) || undefined
+            });
+          }
+
+          // Issue #525 (#456): every revision entry reaches the summary, so an
+          // `IMPLEMENT -> PLAN` revision can no longer record `0` and drop the
+          // section entirely.
+          if (sm.planRevisionCount > 0) {
+            this.planGenerator.updateSummaryLog(resolvedPlan.summaryPath, {
+              planRevisionCount: sm.planRevisionCount,
+              planRevisions: collectPlanRevisions(sm.history)
             });
           }
 
@@ -901,7 +979,9 @@ export class TransitionStageUseCase {
   private async assertPlanBaselineContract(
     sm: StateMachine,
     params: TransitionParams,
-    resolvedOptions: { freshApproval?: boolean } = {}
+    resolvedOptions: { freshApproval?: boolean } = {},
+    implementedBefore: boolean,
+    sink?: BaselineSink
   ): Promise<void> {
     const resolved = this.resolveCurrentPlan(sm, params, resolvedOptions);
     if (!resolved) return;
@@ -910,7 +990,16 @@ export class TransitionStageUseCase {
       planPath: resolved.planPath,
       workspaceDir: params.workspaceDir || process.cwd(),
       commandExecutor: this.commandExecutor,
-      dryRun: params.dryRun
+      dryRun: params.dryRun,
+      // Issue #541: a recorded snapshot decides re-approval; a legacy checkpoint
+      // that already implemented is refused instead of re-measured.
+      // `implementedBefore` is captured BEFORE `sm.transition`, so this
+      // transition's own history row cannot invert the verdict.
+      snapshot: sm.planBaselineSnapshot,
+      priorApprovalWithoutSnapshot: sm.approvedPlanDigest !== null && implementedBefore,
+      onMeasured: (snapshot) => {
+        if (sink) sink.measured = snapshot;
+      }
     });
   }
 
@@ -965,20 +1054,37 @@ export class TransitionStageUseCase {
       planPath: resolved?.planPath ?? sm.approvedPlanPath,
       expectedDigest: sm.approvedPlanDigest,
       boundary: 'approval',
-      dryRun: params.dryRun
+      dryRun: params.dryRun,
+      snapshot: sm.approvedPlanSnapshot
     });
   }
 
   private recordApprovedPlanDigest(
     sm: StateMachine,
     params: TransitionParams,
-    resolvedOptions: { freshApproval?: boolean } = {}
+    resolvedOptions: { freshApproval?: boolean } = {},
+    baselineSnapshot?: PlanBaselineSnapshot | null
   ): void {
     const resolved = this.resolveCurrentPlan(sm, params, resolvedOptions);
     if (!resolved) return;
+    // Issue #525: the digest must cover the APPROVED status line. Rewrite it
+    // first, then hash — hashing first would invalidate the approval it just
+    // recorded.
+    markPlanApproved(this.planGenerator, resolved.planPath);
     const digest = this.hashPlan(resolved.planPath);
     if (digest) {
-      sm.recordApprovedPlan(resolved.planPath, digest);
+      // Issue #541: the digest and the measured pre-state evidence are one
+      // in-memory step, so the checkpoint can never carry one without the other.
+      // Issue #525 (#457 AC5): the approved BYTES ride the same write, so a
+      // later edit is detectable and the approval stays recoverable.
+      sm.recordApprovedPlan(
+        resolved.planPath,
+        digest,
+        baselineSnapshot,
+        readApprovedPlanContent(this.planGenerator, resolved.planPath)
+      );
+      return;
     }
+    if (baselineSnapshot) sm.recordPlanBaselineSnapshot(baselineSnapshot);
   }
 }

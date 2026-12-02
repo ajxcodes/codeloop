@@ -10,7 +10,8 @@ const assert = require('node:assert');
 const {
   closingKeywordPattern,
   prAssertsIssueDelivery,
-  branchNameReferencesIssue
+  branchNameReferencesIssue,
+  withClosingKeyword
 } = require('../../dist/domain');
 
 describe('closingKeywordPattern', () => {
@@ -97,5 +98,19 @@ describe('branchNameReferencesIssue', () => {
         `Expected '${String(name)}' NOT to reference issue 226`
       );
     }
+  });
+});
+
+describe('withClosingKeyword (issue #522, finding 4)', () => {
+  test('withClosingKeyword: appends Closes #N once and never duplicates it (#522)', () => {
+    assert.strictEqual(
+      withClosingKeyword('## Summary\n\nBody', 62),
+      '## Summary\n\nBody\n\nCloses #62'
+    );
+    assert.strictEqual(withClosingKeyword('Closes #62', 62), 'Closes #62');
+    assert.strictEqual(
+      withClosingKeyword('Closes #63', 62),
+      'Closes #63\n\nCloses #62'
+    );
   });
 });

@@ -21,7 +21,7 @@
 import { StateHistoryEntry } from '../entities/state-machine';
 import {
   DURATION_NOT_RECORDED, HUMAN_WAIT_GATES, MS_PER_SECOND, SECONDS_PER_MINUTE } from '../vocabulary';
-import { StageName } from '../lifecycle-stages';
+import { StageName, STAGE_PLAN } from '../lifecycle-stages';
 /**
  * Formats a measured millisecond duration as the summary's `1m 24s` / `16s`
  * shape.
@@ -183,4 +183,89 @@ export function consumedHumanWaitMs(before: number, after: number): number {
     return 0;
   }
   return Math.max(0, after - before);
+}
+
+/** The dispatch really recorded on a stage history entry (issue #525, #490). */
+export interface StageDispatchRecord {
+  readonly role: string;
+  readonly model: string;
+  readonly dispatchedAt: string;
+}
+
+/**
+ * The dispatch stamped on the `round`-th (1-based) entry for `stage`, or
+ * `null` when that entry never dispatched a subagent.
+ *
+ * 1-based rounds match `resolveStageRound`. A malformed or absent history is
+ * empty, never a throw: this is a reader of recorded evidence, not a guard.
+ */
+export function resolveStageDispatch(
+  history:
+    | readonly { readonly stage?: string; readonly metadata?: Record<string, unknown> }[]
+    | null
+    | undefined,
+  stage: string,
+  round: number
+): StageDispatchRecord | null {
+  const entries = Array.isArray(history) ? history.filter((entry) => entry?.stage === stage) : [];
+  const index = Math.trunc(round) - 1;
+  if (!Number.isFinite(index) || index < 0 || index >= entries.length) {
+    return null;
+  }
+  const metadata = entries[index].metadata;
+  if (!metadata || typeof metadata !== 'object') {
+    return null;
+  }
+  const role = metadata.dispatchedRole;
+  const model = metadata.dispatchedModel;
+  const dispatchedAt = metadata.dispatchedAt;
+  if (typeof role !== 'string' || typeof model !== 'string' || typeof dispatchedAt !== 'string') {
+    return null;
+  }
+  return { role, model, dispatchedAt };
+}
+
+/** One PLAN entry after the initial one, as the summary reports it (issue #525). */
+export interface PlanRevisionRecord {
+  /** The PLAN round this entry started (1-based, matching `resolveStageRound`). */
+  readonly round: number;
+  readonly timestamp: string;
+  readonly enteredFrom: string | null;
+  readonly dispatched: boolean;
+  readonly note: string | null;
+}
+
+/**
+ * One record per PLAN entry AFTER the first (issue #525, #456).
+ *
+ * `resolveStageRound(history, STAGE_PLAN) - 1 === collectPlanRevisions(history).length`,
+ * so this is the same fact the revision counter records, seen from history.
+ * Total: a null or malformed history yields `[]`.
+ */
+export function collectPlanRevisions(
+  history:
+    | readonly { readonly stage?: string; readonly timestamp?: string; readonly metadata?: Record<string, unknown> }[]
+    | null
+    | undefined
+): PlanRevisionRecord[] {
+  const entries = Array.isArray(history) ? history : [];
+  const revisions: PlanRevisionRecord[] = [];
+  let planEntryCount = 0;
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (entry?.stage !== STAGE_PLAN) continue;
+    planEntryCount += 1;
+    if (planEntryCount === 1) continue;
+    const metadata =
+      entry.metadata && typeof entry.metadata === 'object' ? entry.metadata : {};
+    const previous = index > 0 ? entries[index - 1] : null;
+    revisions.push({
+      round: planEntryCount,
+      timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
+      enteredFrom: previous && typeof previous.stage === 'string' ? previous.stage : null,
+      dispatched: typeof metadata.dispatchedRole === 'string',
+      note: typeof metadata.note === 'string' ? metadata.note : null
+    });
+  }
+  return revisions;
 }

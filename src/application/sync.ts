@@ -1,5 +1,5 @@
 import { CommandExecutorPort, GitHubGateway, GitHubIssueData, StateRepository, WorktreeManagerPort } from '../ports';
-import { shellQuote, SYNC_MERGED_PR_PAGE_SIZE, SYNC_MERGED_PR_SCAN_CEILING } from '../domain';
+import { shellQuote, StateMachine, SYNC_MERGED_PR_PAGE_SIZE, SYNC_MERGED_PR_SCAN_CEILING } from '../domain';
 
 /**
  * The subset of `bin/stale-dist.js`'s `detectStaleDist` result `sync` reads
@@ -361,6 +361,41 @@ export class SyncUseCase {
   }
 
   /**
+   * Records the merge on the issue's EXISTING checkpoint (issue #554, AC3).
+   *
+   * A merged PR that proved it delivered the issue is the one place the record
+   * can be upgraded from `created` to `merged`. The write is best effort: it is
+   * independent of the issue's own state (an already-closed issue is the normal
+   * case for a completed run), returns immediately when no checkpoint exists,
+   * and never downgrades a record that already says merged. A failure to write
+   * becomes a warning, never a failed close.
+   */
+  private async recordMergedDelivery(
+    issueId: number,
+    pr: { readonly number?: unknown; readonly url?: unknown },
+    warnings: string[]
+  ): Promise<void> {
+    try {
+      if (typeof this.stateRepo.forIssue !== 'function') return;
+      const taskRepo = this.stateRepo.forIssue(issueId);
+      const snapshot = await taskRepo.load();
+      if (!snapshot) return;
+      const sm = StateMachine.fromSnapshot(snapshot);
+      if (sm.pullRequest?.status === 'merged') return;
+      sm.recordPullRequest({
+        number: typeof pr.number === 'number' ? pr.number : null,
+        url: typeof pr.url === 'string' && pr.url ? pr.url : null,
+        status: 'merged'
+      });
+      await taskRepo.save(sm.toSnapshot());
+    } catch (e) {
+      warnings.push(
+        `could not update the checkpoint for #${issueId} (${shortReason(e)})`.slice(0, 300)
+      );
+    }
+  }
+
+  /**
    * Scans the collector branch's merged PRs and closes the issues they prove
    * they delivered.
    *
@@ -489,6 +524,13 @@ export class SyncUseCase {
           );
           logs.push(`Skipped #${issueId}: no non-test source change in PR #${pr.number}`);
           continue;
+        }
+
+        // Issue #554, AC3: the diff just proved this PR delivered the issue, so
+        // record the merge on the checkpoint BEFORE the issue-state branches —
+        // an already-closed issue still records its merge.
+        if (!dryRun) {
+          await this.recordMergedDelivery(issueId, pr, warnings);
         }
 
         // 1. Capability. A gateway that cannot prove the state cannot authorize

@@ -38,6 +38,25 @@ export function prAssertsIssueDelivery(
 }
 
 /**
+ * Appends exactly one `Closes #N`, unless the body already closes the issue
+ * (issue #522, finding 4).
+ *
+ * The ONE definition of "this body already carries the closing keyword": the
+ * commit gate drafts evidence without a keyword, and `--create-pr` is the only
+ * place one is appended. A body that closes a DIFFERENT issue still gets this
+ * issue's line, which always lands last.
+ */
+export function withClosingKeyword(
+  body: string | null | undefined,
+  issueNumber: number | string
+): string {
+  const closing = `Closes #${String(issueNumber).trim()}`;
+  const trimmed = typeof body === 'string' ? body.trim() : '';
+  if (!trimmed) return closing;
+  return closingKeywordPattern(issueNumber).test(trimmed) ? trimmed : `${trimmed}\n\n${closing}`;
+}
+
+/**
  * True when `headRefName` merely *names* the issue (`task/<n>`, `fix/<n>`, …).
  * Kept as an exported predicate so the warning text and any future callers share
  * one definition rather than re-inlining the regex.

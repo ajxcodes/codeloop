@@ -420,6 +420,22 @@ export function extractTestBlock(
       }
       continue;
     }
+    // Issue #540: a comment is never brace or quote syntax. A `//` runs to the
+    // end of its line; a `/*` runs to its closing `*/` (or to EOF). Only the
+    // OUTSIDE of a quoted span can open a comment, so a `//` inside a string
+    // stays data and the declaration regexes are untouched.
+    if (char === '/' && source[index + 1] === '/') {
+      const newline = source.indexOf('\n', index + 2);
+      if (newline === -1) break;
+      index = newline;
+      continue;
+    }
+    if (char === '/' && source[index + 1] === '*') {
+      const close = source.indexOf('*/', index + 2);
+      if (close === -1) break;
+      index = close + 1;
+      continue;
+    }
     if (char === '"' || char === "'" || char === '`') {
       quote = char;
       continue;

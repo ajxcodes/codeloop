@@ -128,10 +128,53 @@ class PlanGeneratorDouble implements Partial<PlanGeneratorPort> {
     };
   }
 
+  public readPlanDocument(_planPath: string): string {
+    return APPROVED_PLAN_FIXTURE;
+  }
+
   public updateSummaryLog(summaryFilePath: string, updateData: any): boolean {
     this.updatedSummary = { path: summaryFilePath, data: updateData };
     return true;
   }
+}
+
+/**
+ * The approved plan a commit-body draft reads (issue #522, finding 4): a prose
+ * summary paragraph and one Test Register row.
+ */
+const APPROVED_PLAN_FIXTURE = `# [Implementation] - Task Plan
+
+## 1. Summary & Acceptance Criteria
+
+The commit gate drafts a body from the approved plan and the filed gate evidence.
+
+### Test Register
+
+- **TR-1** — **New test:** \`tests/domain/subject-truncation.test.ts\` :: \`a trailing quantifier is dropped\`
+`;
+
+/** The gate/review evidence a completed run records in its checkpoint. */
+function commitEvidenceHistory(): any[] {
+  const now = Date.now();
+  return [
+    {
+      stage: 'QUALITY_GATE',
+      timestamp: new Date(now - 60_000).toISOString(),
+      metadata: {
+        gateVerdict: 'PASSED',
+        gateTests: 'PASSED (173 passed)',
+        gateSmokeChecks: [
+          { id: 'S1', passed: true },
+          { id: 'S2', passed: true }
+        ]
+      }
+    },
+    {
+      stage: 'REVIEW',
+      timestamp: new Date(now - 30_000).toISOString(),
+      metadata: { reviewVerdict: 'APPROVED' }
+    }
+  ];
 }
 
 class ConfirmationPromptDouble implements ConfirmationPromptPort {
@@ -276,6 +319,65 @@ new file mode 100644
           return true;
         }
       );
+    });
+
+    test('DCD3 a run with an approved plan drafts a body from the plan and gate history (#522)', async () => {
+      const sm = new StateMachine({
+        stage: new Stage(STAGE_COMMIT),
+        issue: 30,
+        worktree: mockWorktree,
+        planDir: '/mock/artifacts/plans/522-task',
+        approvedPlanPath: '/mock/artifacts/plans/522-task/implementation_plan.md',
+        history: commitEvidenceHistory()
+      });
+
+      const stateRepo = new StateRepositoryDouble(sm.toSnapshot());
+      const useCase = new DraftCommitUseCase(
+        stateRepo,
+        new CommandExecutorDouble(),
+        new GitHubGatewayDouble(),
+        new PlanGeneratorDouble() as unknown as PlanGeneratorPort
+      );
+
+      const result = await useCase.execute({ workingDiff: 'diff --git a/file.ts b/file.ts' });
+
+      assert.ok(result.commitMessage.body, 'the draft must carry a body');
+      assert.ok(result.commitMessage.body.includes('## Summary'), result.commitMessage.body);
+      assert.ok(
+        result.commitMessage.toFullMessage().includes('## Test Evidence'),
+        result.commitMessage.toFullMessage()
+      );
+      assert.ok(
+        !result.commitMessage.body.includes('Closes #'),
+        'the draft body never carries a closing keyword'
+      );
+    });
+
+    test('DCD4 an explicit message suppresses the drafted body (#522)', async () => {
+      const sm = new StateMachine({
+        stage: new Stage(STAGE_COMMIT),
+        issue: 30,
+        worktree: mockWorktree,
+        planDir: '/mock/artifacts/plans/522-task',
+        approvedPlanPath: '/mock/artifacts/plans/522-task/implementation_plan.md',
+        history: commitEvidenceHistory()
+      });
+
+      const stateRepo = new StateRepositoryDouble(sm.toSnapshot());
+      const useCase = new DraftCommitUseCase(
+        stateRepo,
+        new CommandExecutorDouble(),
+        new GitHubGatewayDouble(),
+        new PlanGeneratorDouble() as unknown as PlanGeneratorPort
+      );
+
+      const result = await useCase.execute({
+        workingDiff: 'diff --git a/file.ts b/file.ts',
+        userMessage: 'fix(scope): explicit subject (#30)\n\nHand-written summary.'
+      });
+
+      assert.strictEqual(result.commitMessage.body, 'Hand-written summary.');
+      assert.ok(!result.commitMessage.body.includes('## Summary'), result.commitMessage.body);
     });
 
     test('lists untracked files alongside the tracked diff (issue #240/Defect 2)', async () => {
@@ -1464,6 +1566,78 @@ diff --git a/src/app.ts b/src/app.ts
         result.prCommand,
         'gh pr create --base \'main\' --head \'task/62-override\' --title \'feat: commit with body (#62)\' --body \'Detailed feature description.\n\nCloses #62\' --milestone \'v0.7.0\''
       );
+    });
+
+    test('ECB1 the PR body publishes the drafted body above one Closes #N (#522)', async () => {
+      const wt = WorktreeDescriptor.create({
+        taskId: 62,
+        worktreePath: '/mock/repo/.worktrees/62',
+        branch: 'task/62',
+        baseBranch: 'main'
+      });
+      const sm = new StateMachine({ stage: new Stage(STAGE_COMMIT), worktree: wt });
+      sm.setIssue(62);
+      const stateRepo = new StateRepositoryDouble(sm.toSnapshot());
+      const executor = new CommandExecutorDouble();
+      executor.responses['git status --porcelain'] = { stdout: 'M src/file.ts\n' };
+      executor.responses['git add -A'] = { exitCode: 0 };
+      executor.responses['git rev-parse HEAD'] = { stdout: 'commit62hash\n' };
+      executor.responses['git push -u origin "task/62"'] = { exitCode: 0 };
+      executor.responses["gh pr list --head 'task/62' --json number"] = { exitCode: 0, stdout: '[]' };
+
+      const useCase = new ExecuteCommitUseCase(stateRepo, executor);
+      const commitMsg = CommitMessage.create({
+        type: 'fix',
+        description: 'probe',
+        body: '## Summary\n\nBody',
+        issueNumber: 62
+      });
+
+      const result = await useCase.execute({
+        commitMessage: commitMsg,
+        confirmed: true,
+        workspaceDir: '/mock/repo'
+      });
+
+      assert.ok(result.prCommand, 'a manual PR command is expected');
+      assert.ok(result.prCommand!.includes("--body '## Summary"), result.prCommand);
+      assert.strictEqual((result.prCommand!.match(/Closes #62/g) || []).length, 1);
+      assert.ok(result.prCommand!.endsWith("\n\nCloses #62'"), result.prCommand);
+    });
+
+    test('ECB2 a body that already closes the issue gets exactly one Closes line (#522)', async () => {
+      const wt = WorktreeDescriptor.create({
+        taskId: 62,
+        worktreePath: '/mock/repo/.worktrees/62',
+        branch: 'task/62',
+        baseBranch: 'main'
+      });
+      const sm = new StateMachine({ stage: new Stage(STAGE_COMMIT), worktree: wt });
+      sm.setIssue(62);
+      const stateRepo = new StateRepositoryDouble(sm.toSnapshot());
+      const executor = new CommandExecutorDouble();
+      executor.responses['git status --porcelain'] = { stdout: 'M src/file.ts\n' };
+      executor.responses['git add -A'] = { exitCode: 0 };
+      executor.responses['git rev-parse HEAD'] = { stdout: 'commit62hash\n' };
+      executor.responses['git push -u origin "task/62"'] = { exitCode: 0 };
+      executor.responses["gh pr list --head 'task/62' --json number"] = { exitCode: 0, stdout: '[]' };
+
+      const useCase = new ExecuteCommitUseCase(stateRepo, executor);
+      const commitMsg = CommitMessage.create({
+        type: 'fix',
+        description: 'probe',
+        body: '## Summary\n\nCloses #62',
+        issueNumber: 62
+      });
+
+      const result = await useCase.execute({
+        commitMessage: commitMsg,
+        confirmed: true,
+        workspaceDir: '/mock/repo'
+      });
+
+      assert.ok(result.prCommand, 'a manual PR command is expected');
+      assert.strictEqual((result.prCommand!.match(/Closes #62/g) || []).length, 1);
     });
 
     test('generates prCommand without title, body, or milestone when no issue is present', async () => {

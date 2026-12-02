@@ -299,4 +299,33 @@ describe('FileProjectScaffolder - monorepo markers (#334)', () => {
     assert.ok(e2e, 'an e2e-smoke step must exist');
     assert.strictEqual(e2e.command, 'cd apps/web && pnpm run test:e2e');
   });
+
+  test('FPS-483-1 omits a smoke step whose command an emitted gate already runs (#483 AC1)', async () => {
+    const m = await scaffolder.detectMarkers(dir);
+    const playwrightGate = {
+      id: 'playwright:apps/web',
+      label: 'Playwright',
+      command: 'cd apps/web && pnpm run test:e2e'
+    };
+
+    const profile = scaffolder.buildVerificationProfile(m, 'node+dotnet', [
+      ...gates,
+      playwrightGate
+    ]);
+    const emitted = [
+      ...profile.gates.map((gate: any) => gate.command),
+      ...profile.smoke.steps.map((step: any) => step.command)
+    ];
+
+    assert.strictEqual(
+      emitted.filter((command) => command === 'cd apps/web && pnpm run test:e2e').length,
+      1
+    );
+    assert.deepStrictEqual(profile.smoke.steps.map((step: any) => step.id), ['api-health']);
+
+    const withoutGate = scaffolder.buildVerificationProfile(m, 'node+dotnet', gates);
+    const e2e = withoutGate.smoke.steps.find((step: any) => step.id === 'e2e-smoke');
+    assert.ok(e2e, 'without a Playwright gate the e2e-smoke step must still exist');
+    assert.strictEqual(e2e.command, 'cd apps/web && pnpm run test:e2e');
+  });
 });
