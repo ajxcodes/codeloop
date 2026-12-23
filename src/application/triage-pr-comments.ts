@@ -709,7 +709,8 @@ export class TriagePrCommentsUseCase {
     // disposition WOULD be recorded instead of serialising one.
     let disposition: TriageDisposition | null = null;
     let dispositionRecorded = false;
-    const wouldRecordDisposition = prNumber !== null && actionable.length > 0;
+    const hasDispositionAnchor = prNumber !== null || activeIssue !== null;
+    const wouldRecordDisposition = hasDispositionAnchor && actionable.length > 0;
 
     // A dismissal records ONLY the feedback it actually disposed of (#336,
     // AC-2). The other actions triaged every actionable item, so they keep the
@@ -719,9 +720,10 @@ export class TriagePrCommentsUseCase {
         ? (dismissal?.handledFeedbackKeys ?? [])
         : feedbackKeysOf(actionable);
 
-    if (!dryRun && prNumber !== null && dismissedKeys.length > 0) {
+    if (!dryRun && hasDispositionAnchor && dismissedKeys.length > 0) {
       disposition = TriageDisposition.merge(sm.triageDisposition, {
         prNumber,
+        issue: activeIssue ?? null,
         action: selectedAction,
         recordedAt: new Date().toISOString(),
         feedbackKeys: dismissedKeys

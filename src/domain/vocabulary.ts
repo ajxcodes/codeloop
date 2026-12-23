@@ -1414,8 +1414,38 @@ export const TRIAGE_DISPOSITION_SURFACES = Object.freeze([
 
 
 export type TriageDispositionSurface = (typeof TRIAGE_DISPOSITION_SURFACES)[number];
+
+
+// ============================================================================
+// Triage Evidence (issue #573)
+// ============================================================================
+
+/**
+ * The frozen schema version of a serialized `TriageEvidence` record.
+ *
+ * Declared before ajxcodes/projects#124 absorbs the records into the event
+ * ledger so the migration replays the same shape without a second model.
+ */
+export const TRIAGE_EVIDENCE_SCHEMA_VERSION = 1 as const;
+
+
+/** The sources a piece of TRIAGE evidence can come from. */
+export const TRIAGE_EVIDENCE_SOURCES = Object.freeze([
+  'pr-comment',
+  'ci-check',
+  'operator-note'
+] as const);
+
+
+export type TriageEvidenceSource = (typeof TRIAGE_EVIDENCE_SOURCES)[number];
+
+
+/** The operator-facing label of the triage evidence lines. */
+export const LABEL_TRIAGE_EVIDENCE = 'Triage Evidence' as const;
+
+
 const TRIAGE_DISPOSITION_RECORDED_FRAME =
-  'recorded (action={actionUpper}, PR #{prNumber}, {count} feedback item(s), at {recordedAt})' as const;
+  'recorded (action={actionUpper}, {subject}, {count} feedback item(s), at {recordedAt})' as const;
 
 
 /**
@@ -1425,7 +1455,8 @@ const TRIAGE_DISPOSITION_RECORDED_FRAME =
  *
  * - `{action}` — the disposition action, as recorded (`completed`);
  * - `{actionUpper}` — the same action, upper-cased (`COMPLETED`);
- * - `{prNumber}` — the pull request the disposition applies to;
+ * - `{subject}` — `PR #N` when the disposition carries a pull request,
+ *   otherwise `task #N` (issue #573);
  * - `{count}` — the number of dispositioned feedback items;
  * - `{recordedAt}` — the instant the disposition was recorded;
  * - `{label}` — the operator-facing label of the line.
@@ -1442,9 +1473,9 @@ const TRIAGE_DISPOSITION_RECORDED_FRAME =
  */
 
 export const TRIAGE_DISPOSITION_LINE_TEMPLATES = Object.freeze({
-  'history-note': 'Triage disposition recorded: {action} (PR #{prNumber}, {count} feedback item(s) at {recordedAt})',
+  'history-note': 'Triage disposition recorded: {action} ({subject}, {count} feedback item(s) at {recordedAt})',
   'idle-report':
-    'Triage disposition recorded: action={action}, PR #{prNumber}, {count} feedback item(s), at {recordedAt}.',
+    'Triage disposition recorded: action={action}, {subject}, {count} feedback item(s), at {recordedAt}.',
   'triage-cli': `{label} : ${TRIAGE_DISPOSITION_RECORDED_FRAME}`,
   'status-report': `{label} : ${TRIAGE_DISPOSITION_RECORDED_FRAME}`
 } as const);

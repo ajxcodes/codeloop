@@ -49,10 +49,13 @@ export * from './critique-report-path';
 export {
   actionableReviewFeedback,
   classifyPrFeedback,
+  ciCheckEvidenceKey,
   feedbackKeyOf,
   feedbackKeysOf,
   isAutomatedSummaryPost,
-  isToolOwnedPrReply
+  isToolOwnedPrReply,
+  normaliseOperatorNoteText,
+  operatorNoteEvidenceKey
 } from './triage-feedback';
 export type { PrFeedbackClassification, PrFeedbackLike } from './triage-feedback';
 export * from './sync';

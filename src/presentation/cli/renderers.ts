@@ -162,14 +162,22 @@ export function formatStaleWorktreeNote(worktreePath: string, issue?: number | n
  */
 export function formatPullRequestDelivery(
   pullRequest: RecordedPullRequest | null | undefined,
-  disposition?: { readonly prNumber: number } | null
+  disposition?: {
+    readonly prNumber?: number | null;
+    readonly issue?: number | null;
+  } | null
 ): string {
   if (!pullRequest || pullRequest.status === 'missing') {
-    if (disposition) {
+    if (disposition && disposition.prNumber !== undefined && disposition.prNumber !== null) {
       // The triage PR is evidence that a PR EXISTED; the delivery record is
       // simply absent. Saying "no PR recorded" would contradict `next`, which
       // names the same PR (#336 Defect 2).
       return `pushed, NOT delivered (delivery PR not recorded; triage disposition names PR #${disposition.prNumber})`;
+    }
+    if (disposition && disposition.issue !== undefined && disposition.issue !== null) {
+      // Issue #573: a disposition without a pull request is anchored by the
+      // task issue; never render "PR #null".
+      return `pushed, NOT delivered (delivery PR not recorded; triage disposition names task #${disposition.issue})`;
     }
     return 'pushed, NOT delivered (no PR recorded)';
   }

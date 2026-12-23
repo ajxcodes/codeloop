@@ -1,4 +1,9 @@
-import { StageFinding, StateMachine } from '../../domain';
+import {
+  StageFinding,
+  StateMachine,
+  TriageEvidence,
+  TriageEvidenceSerialized
+} from '../../domain';
 import { BuildDetectorPort, GateReportRepositoryPort, GitHubGateway, PlanGeneratorPort, StateRepository, WorkspaceMutationProbePort } from '../../ports';
 import type { ImplementationProbe } from '../detect-implementation-diff';
 import { ResolveSubagentUseCase } from '../resolve-subagent';
@@ -24,17 +29,22 @@ export interface GetNextActionParams {
 }
 
 /**
- * Result of probing an open PR for unaddressed review feedback.
+ * Result of probing the task for unaddressed TRIAGE evidence (issue #573).
  *
  * Fields are `readonly` and the shape is internal to this use case: it carries
- * only what the TRIAGE route needs, and it exists so `detectOpenReviewFeedback`
- * can fail closed (return `null`) without a sentinel "no feedback" object that
- * a caller could mistake for feedback.
+ * only what the TRIAGE route needs, and it exists so `detectTriageEvidence`
+ * can fail closed (return `null`) without a sentinel "no evidence" object that
+ * a caller could mistake for evidence.
  */
-export interface OpenReviewFeedback {
+export interface TriageEvidenceDetection {
   readonly prNumber: number | null;
+  /** The actionable, unseen evidence that routes the pipeline to TRIAGE. */
+  readonly evidence: readonly TriageEvidence[];
+  /** Every current (non-stale) evidence record, covered keys included. */
+  readonly detected: readonly TriageEvidence[];
+  /** The actionable unseen PR-comment count (the legacy `commentsCount`). */
   readonly commentCount: number;
-  /** `- [author]: body` lines, same format as run-lifecycle.ts's TRIAGE route. */
+  /** One summary line per actionable evidence item. */
   readonly payload: string;
 }
 
@@ -173,6 +183,12 @@ export interface NextActionResult {
    * `implementationPresent` / `discoveryReportPopulated`.
    */
   readonly stageFindings?: readonly StageFinding[];
+  /**
+   * The checkpoint's source-tagged TRIAGE evidence records (issue #573).
+   * Additive: carried on every directive as serialized records so `next --json`
+   * exposes source/key/summary without changing existing fields.
+   */
+  readonly triageEvidence?: readonly TriageEvidenceSerialized[];
 }
 
 /**

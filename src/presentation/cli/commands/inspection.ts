@@ -4,7 +4,7 @@ import { readPersistedGatePause } from '../gate-pause';
 import { formatStageBadge } from '../formatting';
 import { RESUME_COMMAND } from '../parsing';
 import type { RecordedPullRequest } from '../../../domain';
-import { StateMachine, IssueNumber, EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TriageDisposition, STAGE_COMPLETED, formatTriageDispositionLine, GATE_CIRCUIT_BREAKER, LABEL_REVIEW_DISPATCHES, LABEL_DISCOVERY_DISPATCHES, LABEL_PLAN_DISPATCHES, LABEL_IMPLEMENT_DISPATCHES, LABEL_PLAN_EMPTY_PARKS } from '../../../domain';
+import { StateMachine, IssueNumber, EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TriageDisposition, hydrateTriageEvidence, STAGE_COMPLETED, formatTriageDispositionLine, GATE_CIRCUIT_BREAKER, LABEL_REVIEW_DISPATCHES, LABEL_DISCOVERY_DISPATCHES, LABEL_PLAN_DISPATCHES, LABEL_IMPLEMENT_DISPATCHES, LABEL_PLAN_EMPTY_PARKS, LABEL_TRIAGE_EVIDENCE } from '../../../domain';
 import { GetPipelineStatusUseCase, assessApprovedPlanIntegrity, ListModelsUseCase } from '../../../application';
 import * as fs from 'fs';
 import type { CliCommandContext } from '../context';
@@ -132,6 +132,12 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
     const triageDisposition = TriageDisposition.fromJSON(
       result.resolvedSnapshot?.triageDisposition
     );
+    // Issue #573: source-tagged TRIAGE evidence, read through the domain
+    // hydrator so malformed records are dropped and a legacy checkpoint
+    // reports an empty list.
+    const triageEvidence = hydrateTriageEvidence(
+      result.resolvedSnapshot?.triageEvidence
+    );
     // Issue #315 (AC-9 / G7): `stateFilePath` is the RESOLUTION TARGET, which
     // may not exist yet on a fresh install. Printing it as `Checkpoint :` was
     // a report naming a file that did not exist, so the text path says so and
@@ -210,6 +216,9 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
             // field; `status` dropping it is how the two surfaces
             // disagreed about the same PR.
             triageDisposition: triageDisposition ? triageDisposition.toJSON() : null,
+            // Issue #573: the source-tagged evidence records (always an array;
+            // legacy checkpoints report []).
+            triageEvidence: triageEvidence.map((evidence) => evidence.toJSON()),
             reviewDispatchCount: result.status.reviewDispatchCount,
             discoveryDispatchCount: result.status.discoveryDispatchCount,
             planDispatchCount: result.status.planDispatchCount,
@@ -277,6 +286,15 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
     // two facts in the order the operator cares about them.
     if (triageDisposition) {
       console.log(formatTriageDispositionLine(triageDisposition, 'status-report'));
+    }
+
+    // Issue #573: source, source-qualified key and a one-line summary of each
+    // recorded evidence item.
+    for (const evidence of triageEvidence) {
+      const summary = evidence.summary.replace(/\s+/g, ' ').trim();
+      console.log(
+        `${LABEL_TRIAGE_EVIDENCE} : ${evidence.source} ${evidence.key} — ${summary}`
+      );
     }
 
     if (statusPause) {
