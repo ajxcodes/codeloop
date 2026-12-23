@@ -20,7 +20,7 @@ const ISSUE = 574;
 const NOW = '2026-12-01T00:00:00.000Z';
 const BASE_PATH = process.env.PATH ?? '';
 
-const FAKE_GH = `#!/usr/bin/env bash
+const FAKE_GH = `#!/bin/sh
 set -u
 DIR="\${FAKE_GH_DIR:?}"
 printf '%s\\n' "$*" >> "$DIR/calls.log"
@@ -31,19 +31,17 @@ fi
 if [ "\${1:-}" = "api" ]; then
   case "\${2:-}" in
     repos/*/issues/*/comments)
-      if [[ " $* " == *" --method POST "* ]] || [[ " $* " == *" -X POST "* ]] || [[ " $* " == *" -f "* ]]; then
-        echo '{"id":999999}'
-      else
-        cat "$DIR/issue-comments.json"
-      fi
+      case " $* " in
+        *" --method POST "*|*" -X POST "*|*" -f "*) echo '{"id":999999}' ;;
+        *) cat "$DIR/issue-comments.json" ;;
+      esac
       ;;
     repos/*/pulls/*/reviews) cat "$DIR/reviews.json" ;;
     repos/*/pulls/*/comments)
-      if [[ " $* " == *" --method POST "* ]] || [[ " $* " == *" -X POST "* ]] || [[ " $* " == *" -f "* ]]; then
-        echo '{"id":999998}'
-      else
-        cat "$DIR/pull-comments.json"
-      fi
+      case " $* " in
+        *" --method POST "*|*" -X POST "*|*" -f "*) echo '{"id":999998}' ;;
+        *) cat "$DIR/pull-comments.json" ;;
+      esac
       ;;
     graphql*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
     *) echo '[]' ;;
