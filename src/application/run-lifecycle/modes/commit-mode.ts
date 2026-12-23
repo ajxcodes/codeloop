@@ -1,5 +1,5 @@
 import { RunLifecycleParams, RunLifecycleResult } from '../types';
-import { StateMachine, MODE_COMMIT, StageName, NOTE_LIFECYCLE_COMPLETED } from '../../../domain';
+import { StateMachine, MODE_COMMIT, StageName, NOTE_LIFECYCLE_COMPLETED, STAGE_AWAIT_CI, NOTE_PR_CREATED_WAITING_FOR_CI, NOTE_PR_EXISTS_WAITING_FOR_CI } from '../../../domain';
 import type { LifecycleModeRunner } from '../types';
 import { teardownWorktree } from '../worktree-policy';
 
@@ -53,6 +53,12 @@ export async function runCommitMode(runner: LifecycleModeRunner,
     draftCommitResult: draftResult,
     executeCommitResult: execResult,
     worktree: execResult.success ? null : worktree,
-    message: execResult.success ? NOTE_LIFECYCLE_COMPLETED : 'Commit not executed.'
+    message: execResult.success
+      ? execResult.currentStage === STAGE_AWAIT_CI
+        ? execResult.prCreated
+          ? NOTE_PR_CREATED_WAITING_FOR_CI
+          : NOTE_PR_EXISTS_WAITING_FOR_CI
+        : NOTE_LIFECYCLE_COMPLETED
+      : 'Commit not executed.'
   };
 }

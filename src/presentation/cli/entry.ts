@@ -7,7 +7,7 @@ import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePl
 import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS } from '../../domain';
 import * as fs from 'fs';
 import { formatPreservedTermination } from '../signal-termination';
-import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope } from '../cli-flags';
+import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope, validateSimpleFlagScope } from '../cli-flags';
 import * as path from 'path';
 import { createCommandContext } from './context';
 import { dispatch } from './dispatch';
@@ -364,6 +364,18 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
   });
   if (triageFlagViolations.length > 0) {
     for (const line of triageFlagViolations) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #575: `--simple` is scoped to `status`.
+  const simpleViolations = validateSimpleFlagScope({
+    command: effectiveCommand,
+    simple: options.simple
+  });
+  if (simpleViolations.length > 0) {
+    for (const line of simpleViolations) {
       console.error(line);
     }
     return EXIT_CODE_FAILURE;

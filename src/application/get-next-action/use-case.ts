@@ -3,7 +3,7 @@ import { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGateway, Wo
 import { ResolveSubagentUseCase } from '../resolve-subagent';
 import type { InferBaseBranchUseCase } from '../infer-base-branch';
 import type { ImplementationProbe } from '../detect-implementation-diff';
-import { StateMachine, parseIssueToken, ValidationError, IssueNumber, STAGE_COMPLETED, STAGE_TRIAGE, NOTE_PAUSED_TRIAGE_GATE, GATE_TRIAGE, STAGE_DISCOVERY, NOTE_RESTARTED_FROM_COMPLETED, formatTriageGateEndedNote, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, STAGE_INITIALIZED, STAGE_PLAN, STAGE_APPROVAL, STAGE_IMPLEMENT, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT } from '../../domain';
+import { StateMachine, parseIssueToken, ValidationError, IssueNumber, STAGE_COMPLETED, STAGE_TRIAGE, NOTE_PAUSED_TRIAGE_GATE, GATE_TRIAGE, STAGE_DISCOVERY, NOTE_RESTARTED_FROM_COMPLETED, formatTriageGateEndedNote, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, STAGE_INITIALIZED, STAGE_PLAN, STAGE_APPROVAL, STAGE_IMPLEMENT, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT, STAGE_AWAIT_CI, NOTE_AWAIT_CI_GATE_TITLE, NOTE_WAITING_FOR_CI_DIRECTIVE_TITLE } from '../../domain';
 import { resolveCompletedReentry, resolveTriageReentry } from '../lifecycle-reentry-policy';
 import { findPullRequestOrNull } from './review-context';
 import { detectTriageEvidence } from './review-context';
@@ -19,6 +19,7 @@ import { buildCommitDirective } from './gate-directives';
 import { buildTriageDirective } from './gate-directives';
 import { buildCompletedDirective } from './gate-directives';
 import type { StageDirectiveContext } from './types';
+import { evaluateAwaitCiGate, recheckCompletedCi, type AwaitCiOutcome } from '../await-ci';
 
 export class GetNextActionUseCase {
   readonly stateRepo: StateRepository;
@@ -183,6 +184,13 @@ export class GetNextActionUseCase {
     // It is the same class of write — evidence-driven, never an invented
     // advance — and it is also declared in `wouldWrite` under `--dry-run`.
     //
+    // Issue #575 adds the AWAIT_CI evidence-driven gate writes: `ciWatch`
+    // fetch/cache state and the AWAIT_CI -> COMPLETED/TRIAGE transition when a
+    // terminal outcome or accepted evidence is measured. A COMPLETED run with a
+    // re-checkable watch may likewise move to TRIAGE when new evidence lands.
+    // These are the only new permitted writes; `--dry-run` still declares
+    // every one in `wouldWrite` and persists nothing.
+    //
     // Issue #389 adds ONE more permitted context-field write:
     // `discoveryMutationBaseline`. It is captured at the FIRST real DISCOVERY
     // dispatch read (never while paused at a gate), at most once per round, so
@@ -190,6 +198,56 @@ export class GetNextActionUseCase {
     // It never advances a stage, `transition()` clears it when the round ends,
     // and `--dry-run` declares it in `wouldWrite` rather than persisting it.
     const restartOptIn = params.restart === true;
+
+    // Issue #575: a COMPLETED run whose CI watch timed out, remained pending,
+    // failed, or was declined may re-check checks and apply the entry decision.
+    let recheckHumanGate: AwaitCiOutcome | null = null;
+    if (sm.currentStage === STAGE_COMPLETED && sm.ciWatch) {
+      const recheckCtx: StageDirectiveContext = {
+        sm,
+        config,
+        cwd,
+        activeIssue,
+        baseBranch: sm.baseBranch || 'main',
+        taskBranch: sm.worktree?.branch ?? null,
+        worktreePath: sm.worktree?.worktreePath ?? null,
+        writesEnabled,
+        wouldWrite
+      };
+      const recheck = await recheckCompletedCi(this, recheckCtx, Date.now());
+      if (recheck) {
+        if (recheck.kind === 'triage' || recheck.kind === 'human_gate' || recheck.changed) {
+          await saveContext(
+            this,
+            sm,
+            writesEnabled,
+            `checkpoint: CI re-check (${recheck.kind})`,
+            wouldWrite
+          );
+        }
+        if (recheck.kind === 'human_gate') {
+          recheckHumanGate = recheck;
+        }
+      }
+    }
+    if (recheckHumanGate) {
+      return {
+        currentStage: STAGE_COMPLETED,
+        nextStage: STAGE_TRIAGE,
+        actionType: 'human_gate',
+        title: recheckHumanGate.title ?? NOTE_AWAIT_CI_GATE_TITLE,
+        description: recheckHumanGate.description ?? '',
+        humanSummary: recheckHumanGate.humanSummary ?? '',
+        baseBranch: sm.baseBranch || 'main',
+        taskBranch: sm.worktree?.branch ?? null,
+        worktreePath: sm.worktree?.worktreePath ?? null,
+        triageEvidence: sm.triageEvidence.map((evidence) => evidence.toJSON()),
+        pendingProposal:
+          sm.triageProposal && sm.triageProposal.approvedBy === null
+            ? sm.triageProposal.toJSON()
+            : null
+      };
+    }
 
     if (sm.currentStage === STAGE_COMPLETED) {
       // Probe the CHECKPOINT's own issue, not `activeIssue`.
@@ -202,7 +260,7 @@ export class GetNextActionUseCase {
       // issue was recorded (`issue: null`), which cannot be resolved from the
       // checkpoint itself.
       const feedbackIssue = sm.issue ?? activeIssue;
-      const feedback = feedbackIssue
+      const rawFeedback = feedbackIssue
         ? await detectTriageEvidence(
             this,
             feedbackIssue,
@@ -211,6 +269,25 @@ export class GetNextActionUseCase {
             sm.triageEvidence
           )
         : null;
+      const feedback =
+        rawFeedback && sm.triageEntry?.decision === 'declined'
+          ? (() => {
+              const remaining = rawFeedback.evidence.filter(
+                (evidence) => !sm.triageEntry!.covers(evidence.key)
+              );
+              if (remaining.length === 0) {
+                return null;
+              }
+              return {
+                ...rawFeedback,
+                evidence: remaining,
+                commentCount: remaining.filter(
+                  (evidence) => evidence.source === 'pr-comment'
+                ).length,
+                payload: remaining.map((evidence) => evidence.summary).join('\n')
+              };
+            })()
+          : rawFeedback;
       const decision = resolveCompletedReentry({
         currentStage: sm.currentStage,
         restartOptIn,
@@ -382,6 +459,84 @@ export class GetNextActionUseCase {
       case STAGE_TRIAGE: {
       directive = buildTriageDirective(this, ctx);
       break;
+      }
+
+      case STAGE_AWAIT_CI: {
+        const outcome = await evaluateAwaitCiGate(
+          this,
+          ctx,
+          Date.now()
+        );
+        if (outcome.kind === 'wait') {
+          await saveContext(
+            this,
+            sm,
+            writesEnabled,
+            'checkpoint: CI watch (waiting)',
+            wouldWrite
+          );
+          const retry = outcome.retryAfterSeconds ?? 1;
+          directive = {
+            currentStage: STAGE_AWAIT_CI,
+            nextStage: STAGE_AWAIT_CI,
+            actionType: 'wait',
+            retryAfterSeconds: retry,
+            title: NOTE_WAITING_FOR_CI_DIRECTIVE_TITLE,
+            description: `Waiting for CI checks to settle; retry in ${retry}s.`,
+            humanSummary: `Waiting for CI checks to settle; retry in ${retry}s.`,
+            baseBranch,
+            taskBranch,
+            worktreePath,
+            ...(outcome.warning ? { warning: outcome.warning } : {})
+          };
+        } else if (outcome.kind === 'completed') {
+          await saveContext(
+            this,
+            sm,
+            writesEnabled,
+            'checkpoint: stage COMPLETED (CI watch)',
+            wouldWrite
+          );
+          const completed = buildCompletedDirective(this, ctx);
+          directive = {
+            ...completed,
+            ...(outcome.warning ? { warning: outcome.warning } : {}),
+            ...(outcome.reason
+              ? { humanSummary: `${completed.humanSummary} ${outcome.reason}` }
+              : {})
+          };
+        } else if (outcome.kind === 'triage') {
+          await saveContext(
+            this,
+            sm,
+            writesEnabled,
+            'checkpoint: stage TRIAGE (CI evidence)',
+            wouldWrite
+          );
+          directive = buildTriageDirective(this, ctx);
+        } else if (outcome.kind === 'human_gate') {
+          await saveContext(
+            this,
+            sm,
+            writesEnabled,
+            'checkpoint: AWAIT_CI human gate',
+            wouldWrite
+          );
+          directive = {
+            currentStage: STAGE_AWAIT_CI,
+            nextStage: STAGE_TRIAGE,
+            actionType: 'human_gate',
+            title: outcome.title ?? NOTE_AWAIT_CI_GATE_TITLE,
+            description: outcome.description ?? '',
+            humanSummary: outcome.humanSummary ?? '',
+            baseBranch,
+            taskBranch,
+            worktreePath
+          };
+        } else {
+          directive = buildCompletedDirective(this, ctx);
+        }
+        break;
       }
 
       case STAGE_COMPLETED:

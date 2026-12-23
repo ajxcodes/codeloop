@@ -20,6 +20,8 @@ import {
   hydrateTriageEvidence
 } from '../value-objects/triage-evidence';
 import { TriageProposal, TriageProposalSerialized } from '../value-objects/triage-proposal';
+import { CiWatch, CiWatchSerialized } from '../value-objects/ci-watch';
+import { TriageEntry, TriageEntrySerialized } from '../value-objects/triage-entry';
 import {
   WorkspaceMutationBaseline,
   isWorkspaceMutationBaseline
@@ -110,6 +112,10 @@ export interface StateMachineSnapshot {
   readonly triageProposal?: TriageProposalSerialized | null;
   /** Last applied approved triage proposal provenance (issue #574). */
   readonly lastTriageApproval?: TriageProposalSerialized | null;
+  /** The post-PR CI watch recorded by AWAIT_CI (issue #575). */
+  readonly ciWatch?: CiWatchSerialized | null;
+  /** The recorded AWAIT_CI TRIAGE entry decision (issue #575). */
+  readonly triageEntry?: TriageEntrySerialized | null;
   /**
    * The sha256 of the NORMALIZED approved plan (issue #298). A checkpoint
    * without one predates the contract and is reported UNVERIFIED, never
@@ -199,6 +205,8 @@ export interface StateStatusSummary {
   readonly planPath?: string | null;
   readonly triagePayload?: string | null;
   readonly triageDisposition?: TriageDispositionSerialized | null;
+  readonly ciWatch?: CiWatchSerialized | null;
+  readonly triageEntry?: TriageEntrySerialized | null;
   readonly stepCount: number;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -230,6 +238,8 @@ export class StateMachine {
   private _triageEvidence: TriageEvidence[];
   private _triageProposal: TriageProposal | null;
   private _lastTriageApproval: TriageProposal | null;
+  private _ciWatch: CiWatch | null;
+  private _triageEntry: TriageEntry | null;
   private _createdAt: string;
   private _updatedAt: string;
   private _history: StateHistoryEntry[];
@@ -265,6 +275,8 @@ export class StateMachine {
     triageEvidence?: readonly (TriageEvidence | TriageEvidenceSerialized)[] | null;
     triageProposal?: TriageProposal | TriageProposalSerialized | null;
     lastTriageApproval?: TriageProposal | TriageProposalSerialized | null;
+    ciWatch?: CiWatch | CiWatchSerialized | null;
+    triageEntry?: TriageEntry | TriageEntrySerialized | null;
     createdAt?: string;
     updatedAt?: string;
     history?: readonly StateHistoryEntry[];
@@ -317,6 +329,18 @@ export class StateMachine {
       : null;
     this._lastTriageApproval =
       hydratedApproval && hydratedApproval.approvedBy !== null ? hydratedApproval : null;
+    const hydratedCiWatch = options.ciWatch
+      ? options.ciWatch instanceof CiWatch
+        ? options.ciWatch
+        : CiWatch.fromJSON(options.ciWatch)
+      : null;
+    this._ciWatch = hydratedCiWatch;
+    const hydratedEntry = options.triageEntry
+      ? options.triageEntry instanceof TriageEntry
+        ? options.triageEntry
+        : TriageEntry.fromJSON(options.triageEntry)
+      : null;
+    this._triageEntry = hydratedEntry;
     const now = new Date().toISOString();
     this._createdAt = options.createdAt || now;
     this._updatedAt = options.updatedAt || now;
@@ -519,6 +543,26 @@ export class StateMachine {
   /** The last applied approved proposal provenance, if any (issue #574). */
   public get lastTriageApproval(): TriageProposal | null {
     return this._lastTriageApproval;
+  }
+
+  /** The post-PR CI watch recorded by AWAIT_CI (issue #575). */
+  public get ciWatch(): CiWatch | null {
+    return this._ciWatch;
+  }
+
+  /** The recorded AWAIT_CI entry decision (issue #575). */
+  public get triageEntry(): TriageEntry | null {
+    return this._triageEntry;
+  }
+
+  public setCiWatch(watch: CiWatch | null | undefined): void {
+    this._ciWatch = watch instanceof CiWatch ? watch : null;
+    this._updatedAt = new Date().toISOString();
+  }
+
+  public setTriageEntry(entry: TriageEntry | null | undefined): void {
+    this._triageEntry = entry instanceof TriageEntry ? entry : null;
+    this._updatedAt = new Date().toISOString();
   }
 
   public get createdAt(): string {
@@ -1070,6 +1114,8 @@ export class StateMachine {
     this._triageEvidence = [];
     this._triageProposal = null;
     this._lastTriageApproval = null;
+    this._ciWatch = null;
+    this._triageEntry = null;
     this._pausedAtGate = null;
     this._pausedAtTimestamp = null;
     this._totalHumanWaitMs = 0;
@@ -1107,6 +1153,8 @@ export class StateMachine {
       planPath: this._planPath,
       triagePayload: this._triagePayload,
       triageDisposition: this._triageDisposition ? this._triageDisposition.toJSON() : null,
+      ciWatch: this._ciWatch ? this._ciWatch.toJSON() : null,
+      triageEntry: this._triageEntry ? this._triageEntry.toJSON() : null,
       stepCount: this._history.length,
       createdAt: this._createdAt,
       updatedAt: this._updatedAt,
@@ -1149,6 +1197,8 @@ export class StateMachine {
       ...(this._lastTriageApproval
         ? { lastTriageApproval: this._lastTriageApproval.toJSON() }
         : {}),
+      ...(this._ciWatch ? { ciWatch: this._ciWatch.toJSON() } : {}),
+      ...(this._triageEntry ? { triageEntry: this._triageEntry.toJSON() } : {}),
       createdAt: this._createdAt,
       updatedAt: this._updatedAt,
       history: Object.freeze([...this._history]),
@@ -1245,6 +1295,8 @@ export class StateMachine {
       triageEvidence: hydrateTriageEvidence(snapshot.triageEvidence),
       triageProposal: snapshot.triageProposal ?? null,
       lastTriageApproval: snapshot.lastTriageApproval ?? null,
+      ciWatch: snapshot.ciWatch ?? null,
+      triageEntry: snapshot.triageEntry ?? null,
       createdAt: snapshot.createdAt,
       updatedAt: snapshot.updatedAt,
       history: snapshot.history || [],

@@ -125,6 +125,7 @@ Operational Flags:
       --all          Include/prune all worktrees (used with worktree list/prune/clean)
       --prune-stale  Clear the checkpoint descriptor of a worktree whose directory no longer exists (used with worktree remove <id>)
       --json         Machine-readable JSON (supported by: init, next, branch-info, status, resume, halt, critique status, triage, review, gate-report, deviation)
+      --simple       Concise status output (Step / Flag; status command only)
       --base-branch <branch> Override base branch for worktree or milestone release
       --refresh      Force refresh of discovered Gemini models or milestone release PR
       --dry-run      Simulate execution without modifying state (mutating commands only; read-only commands refuse it — see the command table above)
@@ -211,6 +212,7 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     noSync: false,
     keepWorktree: false,
     json: false,
+    simple: false,
     baseBranch: null,
     phaseBranch: null,
     worktreeSubcommand: null,
@@ -333,6 +335,8 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
       options.pruneStale = arg.split('=')[1] !== 'false';
     } else if (arg === '--json') {
       options.json = true;
+    } else if (arg === '--simple') {
+      options.simple = true;
     } else if (arg === '--force' || arg === '-f') {
       options.force = true;
     } else if (arg === '--quarantine') {

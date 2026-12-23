@@ -691,7 +691,8 @@ describe('Persistent Plans Generator & Templating Engine (TypeScript)', () => {
         '4. Implementation',
         '5. Quality Gate',
         '6. AI Review',
-        '7. Commit Gate'
+        '7. Commit Gate',
+        '8. Await CI'
       ];
 
       for (const stage of notRunStages) {
@@ -719,7 +720,7 @@ describe('Persistent Plans Generator & Templating Engine (TypeScript)', () => {
         );
       }
 
-      // EVERY lifecycle row — 1 to 7, and every CELL of it (subagent, model,
+      // EVERY lifecycle row — 1 to 8, and every CELL of it (subagent, model,
       // status, duration) — must agree, not just the status cell of rows 2-6.
       // A divergence in row 1 or in a non-status column is a drift too.
       const fallbackRows = lifecycleRows(fallback);
@@ -731,18 +732,19 @@ describe('Persistent Plans Generator & Templating Engine (TypeScript)', () => {
         '4. Implementation',
         '5. Quality Gate',
         '6. AI Review',
-        '7. Commit Gate'
+        '7. Commit Gate',
+        '8. Await CI'
       ];
 
       assert.deepStrictEqual(
         [...fallbackRows.keys()],
         allStages,
-        `the fallback must carry exactly the seven lifecycle rows, got:\n${fallback}`
+        `the fallback must carry exactly the eight lifecycle rows, got:\n${fallback}`
       );
       assert.deepStrictEqual(
         [...onDiskRows.keys()],
         allStages,
-        `templates/summary-log.md must carry exactly the seven lifecycle rows, got:\n${onDisk}`
+        `templates/summary-log.md must carry exactly the eight lifecycle rows, got:\n${onDisk}`
       );
 
       for (const stage of allStages) {

@@ -31,6 +31,7 @@ export * from './manage-critique';
 export * from './draft-commit';
 export * from './detect-implementation-diff';
 export * from './execute-commit';
+export * from './await-ci';
 export * from './run-lifecycle';
 export * from './manage-worktree';
 export * from './run-preflight-check';

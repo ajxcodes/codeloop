@@ -46,6 +46,7 @@ import {
   FLAG_REPORT_FILE,
   FLAG_REPORT_STDIN,
   FLAG_REVIEW_OUTPUT,
+  FLAG_SIMPLE,
   FLAG_STAGED,
   FLAG_STAGED_SHORT,
   FLAG_TITLE,
@@ -61,7 +62,7 @@ import {
 } from '../domain';
 
 /**
- * Every long flag this build recognises (64 entries).
+ * Every long flag this build recognises (65 entries).
  *
  * The verdict flags come from their domain constants (issue #269) rather than
  * being re-typed here; `--critique-report` is the hermetic Tier 1 evidence
@@ -122,6 +123,7 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   FLAG_REVIEW_OUTPUT,
   '--rewrite-ref',
   '--signal-abort',
+  FLAG_SIMPLE,
   '--skip-discovery',
   '--source',
   FLAG_STAGED,
@@ -151,7 +153,7 @@ export const KNOWN_SHORT_FLAGS: readonly string[] = Object.freeze([
   '-d'
 ]);
 
-/** The union, frozen: 64 long + 8 short = 72. */
+/** The union, frozen: 65 long + 8 short = 73. */
 export const KNOWN_CLI_FLAGS: readonly string[] = Object.freeze([
   ...KNOWN_LONG_FLAGS,
   ...KNOWN_SHORT_FLAGS
@@ -262,6 +264,21 @@ export function validateTriageFlagScope(subject: {
  * silently ignores. `--refute` is the operator's audited override of a Tier 1
  * finding, so it may only ever reach the one command that resolves findings.
  */
+/** Refuses `--simple` on any command other than `status` (issue #575). */
+export function validateSimpleFlagScope(subject: {
+  readonly command: string | null;
+  readonly simple: boolean;
+}): readonly string[] {
+  if (!subject.simple) {
+    return [];
+  }
+  const key = subject.command === null ? '(default)' : subject.command;
+  if (key === 'status') {
+    return [];
+  }
+  return [`✗ '--simple' is only supported by status. Remove the flag from '${key}'.`];
+}
+
 export function validateRefutationScope(subject: {
   readonly command: string | null;
   readonly refuteRequested: boolean;

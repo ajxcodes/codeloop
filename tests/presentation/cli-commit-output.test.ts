@@ -300,7 +300,7 @@ describe('commit output accuracy (issue #284)', () => {
 
       assert.strictEqual(run.status, 0, `commit must succeed, got:\n${output}`);
       assert.ok(
-        output.includes(`✓ PR created: ${PR_URL}`),
+        output.includes(`✓ PR created; waiting for CI: ${PR_URL}`),
         `the created PR's URL must be reported, got:\n${output}`
       );
       assert.ok(
@@ -519,7 +519,7 @@ describe('commit output accuracy (issue #284)', () => {
     }
   });
 
-  test('the completed summary carries the measured commit-gate wait, no PENDING, and the real subject once', async () => {
+  test('the AWAIT_CI summary carries the measured commit-gate wait and the real subject once', async () => {
     const sandbox = makeCommitOutputSandbox('phase/6-smoke');
     try {
       // The PRODUCTION sequence: REVIEW --(APPROVED)--> COMMIT (paused).
@@ -546,7 +546,14 @@ describe('commit output accuracy (issue #284)', () => {
       assert.strictEqual(run.status, 0, `${run.stdout}\n${run.stderr}`);
 
       const summary = fs.readFileSync(sandbox.summaryPath, 'utf8');
-      assert.ok(!summary.includes('PENDING'), `no PENDING may survive a completed run, got:\n${summary}`);
+      assert.ok(
+        summary.includes('| 8. Await CI | CI Watch | - | IN PROGRESS | - |'),
+        `the Await CI row must be IN PROGRESS at AWAIT_CI, got:\n${summary}`
+      );
+      assert.ok(
+        !summary.includes('| 8. Await CI | CI Watch | - | PENDING | - |'),
+        `the Await CI row must not stay PENDING, got:\n${summary}`
+      );
 
       const row = summary.split('\n').find((line: string) => line.startsWith('| 7. Commit Gate |'));
       assert.ok(row, `the Commit Gate row must exist, got:\n${summary}`);
@@ -567,7 +574,7 @@ describe('commit output accuracy (issue #284)', () => {
       );
 
       const persisted = readCommitTaskCheckpoint(sandbox);
-      assert.strictEqual(persisted.currentStage, 'COMPLETED');
+      assert.strictEqual(persisted.currentStage, 'AWAIT_CI');
       assert.ok(
         persisted.totalHumanWaitMs > 0,
         `totalHumanWaitMs must include the confirmation wait, got ${persisted.totalHumanWaitMs}`

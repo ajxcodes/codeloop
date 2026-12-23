@@ -28,6 +28,7 @@ const {
   GATE_APPROVAL,
   GATE_COMMIT,
   GATE_TRIAGE,
+  GATE_AWAIT_CI,
   GATE_CIRCUIT_BREAKER,
   HUMAN_WAIT_GATES,
   STAGE_APPROVAL,
@@ -186,10 +187,10 @@ describe('StateMachine gate-pause consumption on transition', () => {
     assert.strictEqual(sm.pausedAtTimestamp, pausedAt);
   });
 
-  test('HUMAN_WAIT_GATES enumerates exactly the three human gates', () => {
+  test('HUMAN_WAIT_GATES enumerates exactly the four human gates', () => {
     assert.deepStrictEqual(
       [...HUMAN_WAIT_GATES].sort(),
-      [GATE_APPROVAL, GATE_COMMIT, GATE_TRIAGE].sort()
+      [GATE_APPROVAL, GATE_COMMIT, GATE_AWAIT_CI, GATE_TRIAGE].sort()
     );
     assert.ok(
       !HUMAN_WAIT_GATES.includes(GATE_CIRCUIT_BREAKER),

@@ -290,6 +290,37 @@ export const NOTE_PAUSED_COMMIT_GATE = 'Paused at conventional commit gate' as c
 
 export const NOTE_PAUSED_TRIAGE_GATE = 'Paused at PR review comments triage gate' as const;
 
+/** AWAIT_CI delivery/wait notes (issue #575). */
+export const NOTE_PR_CREATED_WAITING_FOR_CI = 'PR created; waiting for CI' as const;
+
+export const NOTE_PR_EXISTS_WAITING_FOR_CI = 'PR exists; waiting for CI' as const;
+
+export const NOTE_WAITING_FOR_CI = 'PR created; waiting for CI' as const;
+
+export const NOTE_CI_NO_EVIDENCE_COMPLETED = 'CI checks settled with no actionable evidence; completed' as const;
+
+export const NOTE_AWAIT_CI_GATE_TITLE = 'CI / Review Evidence — Enter TRIAGE?' as const;
+
+export const NOTE_WAITING_FOR_CI_DIRECTIVE_TITLE = 'Waiting for CI Checks' as const;
+
+export function formatCiTimeoutWarning(status: string, detail?: string | null): string {
+  const extra = detail && detail.trim().length > 0 ? ` (${detail.trim()})` : '';
+  return `CI watch timed out: checks did not settle (status=${status})${extra}`;
+}
+
+export function formatCiPrTerminalReason(state: string): string {
+  const normalized = String(state || '').toUpperCase();
+  return `Delivery pull request is ${normalized}.`;
+}
+
+export function formatCiEntryGateDescription(
+  evidenceSummary: string,
+  acceptCommand: string,
+  declineCommand: string
+): string {
+  return `${evidenceSummary} Run \`${acceptCommand}\` to accept or \`${declineCommand}\` to decline.`;
+}
+
 export const NOTE_YOLO_PARKED_AT_DISCOVERY =
   'Bug issue parked at DISCOVERY for RCA — YOLO cannot dispatch subagents inline. Run `codeloop next` to dispatch the discovery subagent, then re-run `codeloop yolo`. State is checkpointed; nothing is lost.' as const;
 

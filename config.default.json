@@ -26,5 +26,11 @@
   },
   "triage": {
     "requireApproval": "always"
+  },
+  "ci": {
+    "requiredOnly": false,
+    "intervalSeconds": 30,
+    "graceSeconds": 30,
+    "timeoutSeconds": 900
   }
 }

@@ -172,6 +172,7 @@ export const FALLBACK_TEMPLATES: Readonly<Record<string, string>> = Object.freez
 | 5. Quality Gate | \`gate\` | \`flash_lite\` | PENDING | - |
 | 6. AI Review | \`reviewer\` | \`flash\` | PENDING | - |
 | 7. Commit Gate | Human Gate | - | PENDING | - |
+| 8. Await CI | CI Watch | - | PENDING | - |
 
 ## Quality Gate Metrics
 - **Build Status:** not recorded
@@ -208,7 +209,8 @@ const SUMMARY_METRIC_ORDER: readonly string[] = [
   'Executed Commands',
   'Smoke Checks',
   LABEL_SMOKE_PROTOCOL,
-  'Not Run'
+  'Not Run',
+  'CI Status'
 ];
 
 /**
@@ -1008,6 +1010,10 @@ export class FilePlanGenerator implements PlanGeneratorPort {
           /- \*\*Tests:\*\* .*/i,
           `- **Tests:** ${updateData.testsStatus}`
         );
+      }
+
+      if (updateData.ciStatus !== undefined) {
+        content = setSummaryMetric(content, 'CI Status', updateData.ciStatus);
       }
 
       // Issue #338: every metric line is written through ONE tri-state helper.

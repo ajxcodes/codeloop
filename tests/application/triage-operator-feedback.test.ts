@@ -138,8 +138,7 @@ describe('ManageTriageUseCase.submitFeedback (issue #574)', () => {
       'IMPLEMENT',
       'QUALITY_GATE',
       'REVIEW',
-      'COMMIT',
-      'AWAIT_CI'
+      'COMMIT'
     ];
     for (const stage of stages) {
       const initial = snapshotAtStage(stage);

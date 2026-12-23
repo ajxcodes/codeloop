@@ -22,6 +22,7 @@ const {
   COMMAND_CAPABILITIES,
   capabilityKey,
   validateRefutationScope,
+  validateSimpleFlagScope,
   validateUnknownFlags
 } = require('../../dist/presentation/cli-flags');
 const { CLI_DOCUMENTED_COMMANDS } = require('../../dist/domain');
@@ -54,13 +55,13 @@ function extractedLongFlags(): Set<string> {
 }
 
 describe('flag vocabulary (#248 Wave 1)', () => {
-  test('T-V1: KNOWN_CLI_FLAGS is frozen, has 72 entries and no duplicates', () => {
+  test('T-V1: KNOWN_CLI_FLAGS is frozen, has 73 entries and no duplicates', () => {
     assert.ok(Object.isFrozen(KNOWN_CLI_FLAGS), 'the union must be frozen');
     assert.ok(Object.isFrozen(KNOWN_LONG_FLAGS), 'the long list must be frozen');
     assert.ok(Object.isFrozen(KNOWN_SHORT_FLAGS), 'the short list must be frozen');
-    assert.strictEqual(KNOWN_LONG_FLAGS.length, 64);
+    assert.strictEqual(KNOWN_LONG_FLAGS.length, 65);
     assert.strictEqual(KNOWN_SHORT_FLAGS.length, 8);
-    assert.strictEqual(KNOWN_CLI_FLAGS.length, 72);
+    assert.strictEqual(KNOWN_CLI_FLAGS.length, 73);
     assert.strictEqual(new Set(KNOWN_CLI_FLAGS).size, KNOWN_CLI_FLAGS.length, 'no duplicates');
   });
 
@@ -225,5 +226,14 @@ describe('flag vocabulary (#248 Wave 1)', () => {
     for (const flag of ['--feedback', '--action', '--notes']) {
       assert.ok(KNOWN_LONG_FLAGS.includes(flag), `${flag} registered`);
     }
+  });
+
+  test('the --simple flag is registered and scoped to status (issue #575)', () => {
+    assert.ok(KNOWN_LONG_FLAGS.includes('--simple'), '--simple must be in KNOWN_LONG_FLAGS');
+    assert.strictEqual(parseArguments(['status', '--simple']).options.simple, true);
+    assert.strictEqual(validateSimpleFlagScope({ command: 'status', simple: true }).length, 0);
+    assert.strictEqual(validateSimpleFlagScope({ command: 'next', simple: true }).length, 1);
+    assert.strictEqual(validateSimpleFlagScope({ command: null, simple: true }).length, 1);
+    assert.strictEqual(validateSimpleFlagScope({ command: 'next', simple: false }).length, 0);
   });
 });

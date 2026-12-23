@@ -7,6 +7,15 @@ import { PLAN_DEVIATION_EXAMPLE } from './plan-contract';
 
 export const DEFAULT_GATE_TIMEOUT_SECONDS = 300 as const;
 
+/** CI wait defaults (issue #575). */
+export const DEFAULT_CI_REQUIRED_ONLY = false as const;
+
+export const DEFAULT_CI_INTERVAL_SECONDS = 30 as const;
+
+export const DEFAULT_CI_GRACE_SECONDS = 30 as const;
+
+export const DEFAULT_CI_TIMEOUT_SECONDS = 900 as const;
+
 
 // Circuit Breaker Defaults & Action Types
 export const DEFAULT_CB_MAX_TURNS_PER_SUBAGENT = 15 as const;

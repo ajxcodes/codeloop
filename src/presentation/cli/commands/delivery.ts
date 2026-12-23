@@ -1,6 +1,6 @@
 import { resolveCommandContext } from '../scope';
 import { formatStageBadge } from '../formatting';
-import { ROLE_PLANNER, SUBAGENT_ROLES, EXIT_CODE_FAILURE, DEFAULT_PROMPTS_DIR, EXIT_CODE_SUCCESS, NOTE_RELEASE_NOTES_DEPENDENCY, MilestoneReleaseError, StateMachine } from '../../../domain';
+import { ROLE_PLANNER, SUBAGENT_ROLES, EXIT_CODE_FAILURE, DEFAULT_PROMPTS_DIR, EXIT_CODE_SUCCESS, NOTE_RELEASE_NOTES_DEPENDENCY, MilestoneReleaseError, StateMachine, STAGE_AWAIT_CI } from '../../../domain';
 import { ResolveSubagentUseCase, MilestoneReleaseUseCase, DraftCommitUseCase, ExecuteCommitUseCase } from '../../../application';
 import { paint } from '../../color-policy';
 import * as fs from 'fs';
@@ -240,6 +240,7 @@ export async function runCommitCommand(cliContext: CliCommandContext): Promise<n
       // line instead of letting COMPLETED imply the work shipped.
       const deliveryRecord = execResult.stateMachine.pullRequest;
       const noPrRecorded = !deliveryRecord || deliveryRecord.status === 'missing';
+      const waitingCi = execResult.currentStage === STAGE_AWAIT_CI;
       console.log(
         `✓ Pipeline advanced to ${formatStageBadge(execResult.currentStage)}.${noPrRecorded ? ' — no PR (see below)' : ''}`
       );
@@ -264,12 +265,12 @@ export async function runCommitCommand(cliContext: CliCommandContext): Promise<n
         const headBranch = execResult.stateMachine.worktree?.branch ?? '';
         console.log(
           execResult.prUrl
-            ? `\n✓ PR created: ${execResult.prUrl}`
-            : `\n✓ PR created for branch '${headBranch}' (URL unavailable).`
+            ? `\n✓ PR created${waitingCi ? '; waiting for CI' : ''}: ${execResult.prUrl}`
+            : `\n✓ PR created${waitingCi ? '; waiting for CI' : ''} for branch '${headBranch}' (URL unavailable).`
         );
       } else if (execResult.prExists) {
         const headBranch = execResult.stateMachine.worktree?.branch ?? '';
-        console.log(`\n✓ PR already exists for branch '${headBranch}'.`);
+        console.log(`\n✓ PR already exists${waitingCi ? '; waiting for CI' : ''} for branch '${headBranch}'.`);
       } else if (execResult.prCommand) {
         // Issue #315 (AC-25 / #332): one copy-pasteable command AND the
         // reason it exists. "Commit succeeded" is not "run delivered".

@@ -17,6 +17,7 @@
 | 5. Quality Gate | `gate` | `flash_lite` | PENDING | - |
 | 6. AI Review | `reviewer` | `flash` | PENDING | - |
 | 7. Commit Gate | Human Gate | - | PENDING | - |
+| 8. Await CI | CI Watch | - | PENDING | - |
 
 ## Quality Gate Metrics
 - **Build Status:** not recorded

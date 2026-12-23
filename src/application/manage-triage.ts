@@ -17,12 +17,14 @@ import {
   TriageProposal,
   TriageEvidence,
   TriageDisposition,
+  TriageEntry,
   TriageDispositionAction,
   TriageProposalSerialized,
   TriageDispositionSerialized,
   StageName,
   STAGES,
   STAGE_TRIAGE,
+  STAGE_AWAIT_CI,
   TRIAGE_DISPOSITION_ACTIONS,
   TRIAGE_FEEDBACK_STAGES,
   parseIssueToken,
@@ -454,6 +456,16 @@ export class ManageTriageUseCase {
       } else if (!existingPayload.includes(noteEvidence.summary)) {
         sm.setTriagePayload(`${existingPayload}\n${noteEvidence.summary}`);
       }
+    }
+    if (sm.currentStage === STAGE_AWAIT_CI) {
+      const keys = [...new Set(sm.triageEvidence.map((evidence) => evidence.key))];
+      sm.setTriageEntry(
+        new TriageEntry({
+          decision: 'accepted',
+          evidenceKeys: keys,
+          recordedAt: new Date().toISOString()
+        })
+      );
     }
     if (openingTriage) {
       sm.transition(STAGE_TRIAGE, {

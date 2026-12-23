@@ -57,6 +57,10 @@ interface FakeGitHubGatewayOptions {
   reviewThreads?: Record<string, unknown>[];
   /** Post-failure mode: every write THROWS (write-guard fixtures). */
   throwsOnWrite?: Error;
+  /** Per-PR check statuses for `fetchCheckStatus` (issue #575). */
+  checkStatuses?: Record<number, Array<Record<string, unknown>>>;
+  /** When set, `fetchCheckStatus` throws this error (issue #575). */
+  checkStatusError?: Error;
   /** `migrate-issue` destination issues found by marker (issue #557). */
   destinationIssues?: Array<{ number: number; body: string }>;
   /** Per-issue comments used as a fallback source (issue #557). */
@@ -99,7 +103,8 @@ class FakeGitHubGateway implements GitHubGateway {
     findIssueByBodyMarker: [],
     listLabels: [],
     listMilestones: [],
-    listIssueComments: []
+    listIssueComments: [],
+    fetchCheckStatus: []
   };
 
   public currentRepo: string | null;
@@ -118,6 +123,8 @@ class FakeGitHubGateway implements GitHubGateway {
   public reviewComments: Record<string, unknown>[];
   public reviewThreads: Record<string, unknown>[];
   public throwsOnWrite: Error | undefined;
+  public checkStatuses: Record<number, Array<Record<string, unknown>>>;
+  public checkStatusError: Error | undefined;
 
   /** Destination label vocabulary (issue #557). */
   public labels: string[] = [];
@@ -163,6 +170,8 @@ class FakeGitHubGateway implements GitHubGateway {
     this.reviewComments = options.reviewComments ?? [];
     this.reviewThreads = options.reviewThreads ?? [];
     this.throwsOnWrite = options.throwsOnWrite;
+    this.checkStatuses = options.checkStatuses ?? {};
+    this.checkStatusError = options.checkStatusError;
 
     this.labels = options.destinationLabels ?? options.labels ?? [];
     this.milestones = options.destinationMilestones ?? [];
@@ -279,6 +288,12 @@ class FakeGitHubGateway implements GitHubGateway {
     this.issueStates[this.repoIssueKey(options && options.repo, issueNumber)] = 'CLOSED';
     const configured = this.issuesByNumber[issueNumber];
     if (configured) configured.state = 'CLOSED';
+  }
+
+  public async fetchCheckStatus(prNumber: number, options?: any): Promise<any[]> {
+    this.calls.fetchCheckStatus.push([prNumber, options]);
+    if (this.checkStatusError) throw this.checkStatusError;
+    return [...(this.checkStatuses[prNumber] ?? [])];
   }
 
   public async fetchPullRequestComments(prNumber: number, _options?: never): Promise<any> {

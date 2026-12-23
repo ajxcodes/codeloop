@@ -109,6 +109,13 @@ export interface TriageConfig {
   readonly requireApproval?: 'always' | 'operator-notes-only' | 'never' | string;
 }
 
+export interface CiConfig {
+  readonly requiredOnly?: boolean;
+  readonly intervalSeconds?: number;
+  readonly graceSeconds?: number;
+  readonly timeoutSeconds?: number;
+}
+
 export interface CodeLoopConfig {
   readonly runner?: RunnerType;
   readonly opencode?: OpenCodeConfig;
@@ -120,6 +127,7 @@ export interface CodeLoopConfig {
   readonly git?: GitConfig;
   readonly verification?: VerificationConfig;
   readonly triage?: TriageConfig;
+  readonly ci?: CiConfig;
 }
 
 export interface ConfigLoadOptions {
