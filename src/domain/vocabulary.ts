@@ -175,6 +175,9 @@ export const STATE_MUTATING_COMMANDS = Object.freeze([
   // `gate-report`, it is NOT carved out: the implementer emits the block and
   // the orchestrator files it, so a subagent cannot certify its own finding.
   'deviation',
+  // `rebuild-state` writes the checkpoint cache from the event ledger
+  // (issue #595); `verify` stays read-only and is deliberately absent.
+  'rebuild-state',
   null
 ] as const);
 

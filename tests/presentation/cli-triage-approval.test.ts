@@ -320,6 +320,9 @@ describe('CLI triage approval and operator feedback (issue #574)', () => {
       const staged = readTaskCheckpoint(dir, ISSUE);
       staged.currentStage = 'IMPLEMENT';
       fs.writeFileSync(taskFile, JSON.stringify(staged, null, 2) + '\n', 'utf8');
+      // The ledger is authoritative once it exists; remove it so this legacy
+      // cache-only fixture edit is what the next command loads.
+      fs.rmSync(path.join(dir, '.agyloop', 'ledger'), { recursive: true, force: true });
       const beforeRefusal = fs.readFileSync(taskFile, 'utf8');
       const wrongStage = await runTriageCli(dir, [
         'triage',
@@ -421,6 +424,7 @@ describe('CLI triage approval and operator feedback (issue #574)', () => {
       snap.mode = 'yolo';
       delete snap.triageProposal;
       fs.writeFileSync(checkpointPath(dir, ISSUE), JSON.stringify(snap, null, 2), 'utf8');
+      fs.rmSync(path.join(dir, '.agyloop', 'ledger'), { recursive: true, force: true });
       const yoloDirectRun = await runTriageCli(
         dir,
         ['triage', 'completed', '--issue', String(ISSUE)],

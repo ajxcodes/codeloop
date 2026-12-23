@@ -61,7 +61,9 @@ Pipeline Management:
   config             Display active configuration and model routing table
   models             List available Gemini models and mapped Antigravity tiers
   prompt [role]      Inspect subagent definition, whitelist, and system prompt (planner|discovery|implementer|gate|reviewer|triage)
-  reset              Reset .agyloop/state.json checkpoint (supports --issue <id> and --all)
+  reset              Reset .agyloop/state.json checkpoint (supports --issue <id> and --all); appends a RESET event to the event ledger
+  verify             Verify the append-only hash-chained event ledger (all scopes, or --issue <id>); exits non-zero naming the first bad seq
+  rebuild-state      Rebuild the checkpoint cache from the event ledger (supports --issue <id> and --dry-run)
   resume             Clear a persisted gate pause (CIRCUIT_BREAKER, APPROVAL, COMMIT, TRIAGE) and checkpoint the wait time
   halt --reason quota [--retry-after <s>]  Record provider quota halt (429) and checkpoint at CIRCUIT_BREAKER (exits 2)
   abort              Emergency Stop: halts subagents, clears locks, quarantines worktrees, stops sandboxes

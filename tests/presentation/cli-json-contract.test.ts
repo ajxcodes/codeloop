@@ -186,6 +186,9 @@ const CASES: Record<string, { args: string[]; seed?: (dir: string) => void }> = 
   deviation: { args: ['deviation', '--json'], seed: (dir) => seedRoot(dir) },
   // Issue #557: the migration command has no JSON surface.
   'migrate-issue': { args: ['migrate-issue', '--json'] },
+  // Issue #595: neither ledger command has a JSON surface.
+  verify: { args: ['verify', '--json'] },
+  'rebuild-state': { args: ['rebuild-state', '--json'] },
   plan: { args: ['plan', '--json'] },
   implement: { args: ['implement', '--json'] },
   commit: { args: ['commit', '--json'] },

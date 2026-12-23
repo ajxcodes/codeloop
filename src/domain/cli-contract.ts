@@ -232,6 +232,11 @@ export const COMMAND_TRIAGE = 'triage' as const;
 
 export const COMMAND_SYNC = 'sync' as const;
 
+/** Event ledger integrity + cache rebuild commands (issue #595). */
+export const COMMAND_VERIFY = 'verify' as const;
+
+export const COMMAND_REBUILD_STATE = 'rebuild-state' as const;
+
 
 /**
  * The first-class cross-repo issue migration command (issue #557).
@@ -378,6 +383,8 @@ export const CLI_COMMANDS = Object.freeze({
   OPENCODE: COMMAND_OPENCODE,
   TRIAGE: COMMAND_TRIAGE,
   SYNC: COMMAND_SYNC,
+  VERIFY: COMMAND_VERIFY,
+  REBUILD_STATE: COMMAND_REBUILD_STATE,
   MIGRATE_ISSUE: COMMAND_MIGRATE_ISSUE,
   ABORT: COMMAND_ABORT,
   HALT: COMMAND_HALT,

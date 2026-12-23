@@ -667,6 +667,22 @@ export class RunQualityGateUseCase {
         }
       }
 
+      // Issue #595: append the audit-only GATE_REPORT event (best-effort — it
+      // must never mask a successful gate run or a refusal).
+      if (this.stateRepo.appendEvent) {
+        try {
+          const evidenceRecord = evidence.toJSON() as unknown as Record<string, unknown>;
+          this.stateRepo.appendEvent({
+            type: 'GATE_REPORT',
+            actor: 'cli:gate-report',
+            stage: sm.currentStage,
+            payload: { ...evidenceRecord, issue: activeIssue }
+          });
+        } catch {
+          // Audit logging is best effort.
+        }
+      }
+
       if (resolvedPlan && resolvedPlan.summaryPath) {
         this.planGenerator.updateSummaryLog(resolvedPlan.summaryPath, {
           stage: SUMMARY_STAGE_QUALITY_GATES,

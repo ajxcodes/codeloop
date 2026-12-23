@@ -90,6 +90,7 @@ export * from './value-objects/ac-evidence';
 export * from './value-objects/workspace-mutation';
 export * from './value-objects/plan-baseline-snapshot';
 export * from './value-objects/approved-plan-snapshot';
+export * from './value-objects/ledger-event';
 export * from './entities/state-machine';
 // Issue #557: declared LAST on purpose. `issue-migration` imports
 // `value-objects/plan-directory`, which imports `vocabulary`; requiring it
