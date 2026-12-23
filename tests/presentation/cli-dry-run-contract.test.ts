@@ -212,7 +212,7 @@ describe('triage --dry-run (#248 AC-248.5)', () => {
     let worktreeExists = true;
     const result = await runCliInSandboxCanonical(['triage', 'implement', '--issue', '901', '--dry-run'], { seed: (dir: string) => {
         initGitWorkspace(dir);
-        seedTaskAt(dir, 901, { currentStage: 'TRIAGE', mode: 'standard' });
+        seedTaskAt(dir, 901, { currentStage: 'TRIAGE', mode: 'yolo' });
         hashBefore = treeHash(path.join(dir, '.agyloop'));
       }, inspect: (dir: string) => {
         hashAfter = treeHash(path.join(dir, '.agyloop'));

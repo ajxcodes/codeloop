@@ -100,6 +100,13 @@ function makeTriageRefusalSandbox(): Sandbox {
   // Pre-created and empty: a GET-only run must leave it empty.
   fs.writeFileSync(path.join(dir, 'gh.log'), '', 'utf8');
 
+  fs.mkdirSync(path.join(dir, '.codeloop'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, '.codeloop', 'config.json'),
+    JSON.stringify({ triage: { requireApproval: 'never' } }),
+    'utf8'
+  );
+
   const tasksDir = path.join(dir, '.agyloop', 'tasks');
   fs.mkdirSync(tasksDir, { recursive: true });
   const now = new Date().toISOString();

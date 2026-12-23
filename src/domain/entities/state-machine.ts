@@ -7,7 +7,7 @@
  * Pure domain entity: 100% free of filesystem, child processes, or network I/O.
  */
 
-import { StageName, STAGE_INITIALIZED, STAGE_APPROVAL, STAGE_COMPLETED, STAGE_DISCOVERY, STAGE_PLAN, STAGE_IMPLEMENT, STAGE_REVIEW } from '../lifecycle-stages';
+import { StageName, STAGE_INITIALIZED, STAGE_APPROVAL, STAGE_COMPLETED, STAGE_DISCOVERY, STAGE_PLAN, STAGE_IMPLEMENT, STAGE_REVIEW, STAGE_TRIAGE } from '../lifecycle-stages';
 import { ExecutionMode, MODE_PLAN, MODE_STANDARD, EXECUTION_MODES } from '../execution-modes';
 import { STATE_SCHEMA_VERSION, HUMAN_WAIT_GATES } from '../vocabulary';
 import { Stage } from '../value-objects/stage';
@@ -19,6 +19,7 @@ import {
   TriageEvidenceSerialized,
   hydrateTriageEvidence
 } from '../value-objects/triage-evidence';
+import { TriageProposal, TriageProposalSerialized } from '../value-objects/triage-proposal';
 import {
   WorkspaceMutationBaseline,
   isWorkspaceMutationBaseline
@@ -105,6 +106,10 @@ export interface StateMachineSnapshot {
    * byte-identically; the frozen record shape is ledger-ready.
    */
   readonly triageEvidence?: readonly TriageEvidenceSerialized[] | null;
+  /** Pending (unapproved) triage proposal (issue #574); omitted when none. */
+  readonly triageProposal?: TriageProposalSerialized | null;
+  /** Last applied approved triage proposal provenance (issue #574). */
+  readonly lastTriageApproval?: TriageProposalSerialized | null;
   /**
    * The sha256 of the NORMALIZED approved plan (issue #298). A checkpoint
    * without one predates the contract and is reported UNVERIFIED, never
@@ -223,6 +228,8 @@ export class StateMachine {
   private _triagePayload: string | null;
   private _triageDisposition: TriageDisposition | null;
   private _triageEvidence: TriageEvidence[];
+  private _triageProposal: TriageProposal | null;
+  private _lastTriageApproval: TriageProposal | null;
   private _createdAt: string;
   private _updatedAt: string;
   private _history: StateHistoryEntry[];
@@ -256,6 +263,8 @@ export class StateMachine {
     triagePayload?: string | null;
     triageDisposition?: TriageDisposition | null;
     triageEvidence?: readonly (TriageEvidence | TriageEvidenceSerialized)[] | null;
+    triageProposal?: TriageProposal | TriageProposalSerialized | null;
+    lastTriageApproval?: TriageProposal | TriageProposalSerialized | null;
     createdAt?: string;
     updatedAt?: string;
     history?: readonly StateHistoryEntry[];
@@ -294,6 +303,20 @@ export class StateMachine {
         this._triageEvidence.push(parsed);
       }
     }
+    const hydratedProposal = options.triageProposal
+      ? (options.triageProposal instanceof TriageProposal
+          ? options.triageProposal
+          : TriageProposal.fromJSON(options.triageProposal))
+      : null;
+    this._triageProposal =
+      hydratedProposal && hydratedProposal.approvedBy === null ? hydratedProposal : null;
+    const hydratedApproval = options.lastTriageApproval
+      ? (options.lastTriageApproval instanceof TriageProposal
+          ? options.lastTriageApproval
+          : TriageProposal.fromJSON(options.lastTriageApproval))
+      : null;
+    this._lastTriageApproval =
+      hydratedApproval && hydratedApproval.approvedBy !== null ? hydratedApproval : null;
     const now = new Date().toISOString();
     this._createdAt = options.createdAt || now;
     this._updatedAt = options.updatedAt || now;
@@ -486,6 +509,16 @@ export class StateMachine {
   /** The source-tagged TRIAGE evidence records (issue #573). */
   public get triageEvidence(): readonly TriageEvidence[] {
     return Object.freeze([...this._triageEvidence]);
+  }
+
+  /** The pending unapproved triage proposal, if any (issue #574). */
+  public get triageProposal(): TriageProposal | null {
+    return this._triageProposal;
+  }
+
+  /** The last applied approved proposal provenance, if any (issue #574). */
+  public get lastTriageApproval(): TriageProposal | null {
+    return this._lastTriageApproval;
   }
 
   public get createdAt(): string {
@@ -872,6 +905,19 @@ export class StateMachine {
     this._updatedAt = new Date().toISOString();
   }
 
+  public setTriageProposal(proposal: TriageProposal | null): void {
+    const next = proposal && proposal.approvedBy === null ? proposal : null;
+    if (this._triageProposal !== next) {
+      this._triageProposal = next;
+      this._updatedAt = new Date().toISOString();
+    }
+  }
+
+  public setLastTriageApproval(proposal: TriageProposal | null): void {
+    this._lastTriageApproval = proposal && proposal.approvedBy !== null ? proposal : null;
+    this._updatedAt = new Date().toISOString();
+  }
+
   public setMode(mode: ExecutionMode): void {
     if (!Object.values(EXECUTION_MODES).includes(mode)) {
       throw new ValidationError('mode', mode, `Invalid execution mode: ${mode}`);
@@ -903,6 +949,11 @@ export class StateMachine {
     }
 
     const previousStage = this._stage.value;
+    // A pending proposal never survives leaving TRIAGE (or entering TRIAGE
+    // from another stage). `propose` never calls transition, so it stays.
+    if (target.value !== STAGE_TRIAGE || previousStage !== STAGE_TRIAGE) {
+      this._triageProposal = null;
+    }
 
     // Issue #525 (#456): a revision is ANY entry into PLAN after the first one,
     // not only the APPROVAL -> PLAN edge. `IMPLEMENT -> PLAN` is the documented
@@ -1017,6 +1068,8 @@ export class StateMachine {
     // pull request's feedback again, because the task is being REDONE.
     this._triageDisposition = null;
     this._triageEvidence = [];
+    this._triageProposal = null;
+    this._lastTriageApproval = null;
     this._pausedAtGate = null;
     this._pausedAtTimestamp = null;
     this._totalHumanWaitMs = 0;
@@ -1091,6 +1144,10 @@ export class StateMachine {
         ? {
             triageEvidence: Object.freeze(this._triageEvidence.map((e) => e.toJSON()))
           }
+        : {}),
+      ...(this._triageProposal ? { triageProposal: this._triageProposal.toJSON() } : {}),
+      ...(this._lastTriageApproval
+        ? { lastTriageApproval: this._lastTriageApproval.toJSON() }
         : {}),
       createdAt: this._createdAt,
       updatedAt: this._updatedAt,
@@ -1186,6 +1243,8 @@ export class StateMachine {
       triagePayload,
       triageDisposition,
       triageEvidence: hydrateTriageEvidence(snapshot.triageEvidence),
+      triageProposal: snapshot.triageProposal ?? null,
+      lastTriageApproval: snapshot.lastTriageApproval ?? null,
       createdAt: snapshot.createdAt,
       updatedAt: snapshot.updatedAt,
       history: snapshot.history || [],

@@ -7,7 +7,7 @@ import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePl
 import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS } from '../../domain';
 import * as fs from 'fs';
 import { formatPreservedTermination } from '../signal-termination';
-import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope } from '../cli-flags';
+import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope } from '../cli-flags';
 import * as path from 'path';
 import { createCommandContext } from './context';
 import { dispatch } from './dispatch';
@@ -71,6 +71,15 @@ function requestedMigrationFlags(options: CliOptions): string[] {
     flags.push('--plans-dir');
   }
   if (options.migrationCreatePlanDir) flags.push('--create-plan-dir');
+  return flags;
+}
+
+/** Triage-only flags present on this invocation (issue #574). */
+function requestedTriageFlags(options: CliOptions): string[] {
+  const flags: string[] = [];
+  if (options.feedbackRequested) flags.push('--feedback');
+  if (options.actionRequested) flags.push('--action');
+  if (options.notesRequested) flags.push('--notes');
   return flags;
 }
 
@@ -348,6 +357,18 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
     return EXIT_CODE_FAILURE;
   }
 
+  // Issue #574: triage-only flags never silently drop on other commands.
+  const triageFlagViolations = validateTriageFlagScope({
+    command: effectiveCommand,
+    flags: requestedTriageFlags(options)
+  });
+  if (triageFlagViolations.length > 0) {
+    for (const line of triageFlagViolations) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
   // Issue #349, CHOKEPOINT 2: `--refute` is scoped to `review`, a missing value
   // is a loud failure, and every token is parsed into a `FindingRefutation`
   // BEFORE any repository is constructed — so a malformed refutation can never
@@ -411,13 +432,15 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
     lifecycleWorkspaceDir
   });
 
-  // Issue #269: `triage` is carved out because ROUTING is the subagent's job,
-  // and `halt` because the runner must be able to report quota. `review` is NOT
-  // carved out (issue #297): the dispatched reviewer only EMITS a verdict block,
-  // and the orchestrator — a root session, with no `AGY_SUBAGENT` marker — is
-  // the one that files it. A read-only agent must not hold a command that
-  // advances the checkpoint.
-  if (process.env.AGY_SUBAGENT === '1' && effectiveCommand !== COMMAND_TRIAGE && effectiveCommand !== COMMAND_HALT && (STATE_MUTATING_COMMANDS as readonly (string | null)[]).includes(effectiveCommand)) {
+  // Issue #574: triage carve-out covers read-only list mode, `propose`, and
+  // policy-permitted direct `<action>` only. `approve` and `--feedback` are
+  // root/operator-only (a subagent can never self-approve or fabricate an
+  // operator note). `halt` stays permitted so a runner can report quota.
+  const triageSubagentAllowed =
+    effectiveCommand === COMMAND_TRIAGE &&
+    !options.feedbackRequested &&
+    options.triageAction !== 'approve';
+  if (process.env.AGY_SUBAGENT === '1' && !triageSubagentAllowed && effectiveCommand !== COMMAND_HALT && (STATE_MUTATING_COMMANDS as readonly (string | null)[]).includes(effectiveCommand)) {
     console.error('Error: Execution blocked. Subagents are not permitted to mutate global pipeline state.');
     console.error(`Command '${effectiveCommand === null ? '(default)' : effectiveCommand}' violates the Zero Direct Root Mutation invariant.`);
     return EXIT_CODE_FAILURE;

@@ -393,7 +393,11 @@ export class GetNextActionUseCase {
 
     return {
       ...directive,
-      triageEvidence: sm.triageEvidence.map((evidence) => evidence.toJSON())
+      triageEvidence: sm.triageEvidence.map((evidence) => evidence.toJSON()),
+      pendingProposal:
+        sm.triageProposal && sm.triageProposal.approvedBy === null
+          ? sm.triageProposal.toJSON()
+          : null
     };
   }
 }

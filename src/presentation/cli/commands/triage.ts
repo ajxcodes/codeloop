@@ -1,7 +1,9 @@
 import { resolveCommandContext } from '../scope';
 import { printTriageRefusal, formatStageBadge, printTriageDismissOutcome } from '../formatting';
 import { EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TRIAGE_DISPOSITION_ACTIONS, formatTriageActionList, STAGE_TRIAGE, MSG_TRIAGE_ROUTING_REQUIRES_GATE, formatTriageActionSideEffects, NOTE_TRIAGE_REFUSAL_NO_TRANSITION, NOTE_TRIAGE_STATE_UNCHANGED, LABEL_TRIAGE_DISPOSITION, NOTE_TRIAGE_DISPOSITION_REFUSED, NOTE_TRIAGE_DRY_RUN_DISMISS, formatTriageDispositionLine, NOTE_TRIAGE_DISPOSITION_NOT_RECORDED, NOTE_TRIAGE_GATE_EXIT_CONDITION } from '../../../domain';
-import { TriageAction, TriagePrCommentsUseCase } from '../../../application';
+import { TriageAction, TriagePrCommentsUseCase, ManageTriageUseCase } from '../../../application';
+import type { ManageTriageResult } from '../../../application';
+import { MSG_TRIAGE_FEEDBACK_EMPTY } from '../../../domain';
 import type { CliCommandContext } from '../context';
 
 export async function runCritiqueCommand(cliContext: CliCommandContext): Promise<number> {
@@ -91,17 +93,22 @@ export async function runCritiqueCommand(cliContext: CliCommandContext): Promise
 }
 
 export async function runTriageCommand(cliContext: CliCommandContext): Promise<number> {
-  const { options, stateRepo, issueValue, githubGateway, planGenerator, worktreeManager, makeInferBaseBranchUseCase } = cliContext;
+  const { options, stateRepo, issueValue, githubGateway, planGenerator, worktreeManager, makeInferBaseBranchUseCase, config, lifecycleWorkspaceDir } = cliContext;
 
   const rawAction = options.triageAction ? options.triageAction.toLowerCase() : null;
   // ONE source: the parser validates against the same frozen action list the
   // prompts, the help text and the hint render (issue #241, D4).
   const validActions: readonly TriageAction[] = TRIAGE_DISPOSITION_ACTIONS;
-  if (rawAction && !(validActions as readonly string[]).includes(rawAction)) {
+  const proposalSubcommands = ['propose', 'approve'];
+  if (
+    rawAction &&
+    !(validActions as readonly string[]).includes(rawAction) &&
+    !proposalSubcommands.includes(rawAction)
+  ) {
     console.error(`Error: Unrecognized triage action '${options.triageAction}'. Available: ${formatTriageActionList(', ')}.`);
     return EXIT_CODE_FAILURE;
   }
-  const action = (rawAction || undefined) as TriageAction | undefined;
+  const action = (rawAction && (validActions as readonly string[]).includes(rawAction) ? rawAction : undefined) as TriageAction | undefined;
 
   try {
     // The scope resolution lives INSIDE the try (issue #250, review N1): an
@@ -111,17 +118,93 @@ export async function runTriageCommand(cliContext: CliCommandContext): Promise<n
     // restored here.
     const ctx = await resolveCommandContext(stateRepo, issueValue);
 
-    // The replacement protection for the removed `AGY_SUBAGENT` marker
-    // (issue #241, §4.1): a routing action may only route a checkpoint that
-    // is actually AT the TRIAGE gate. This prevents routing the WRONG
-    // checkpoint; it is not a claim that a root actor is distinguishable
-    // from a subagent. List mode is unaffected.
+    const failEarly = (cause: string, text: string): number => {
+      if (options.json) {
+        console.log(
+          JSON.stringify(
+            {
+              success: false,
+              dryRun: options.dryRun === true,
+              stateUpdated: false,
+              currentStage: ctx.snapshot?.currentStage ?? null,
+              targetStage: ctx.snapshot?.currentStage ?? null,
+              deduplicated: false,
+              proposal: null,
+              pendingProposal: null,
+              approvedProposal: null,
+              disposition: null,
+              dispositionRecorded: false,
+              refused: { cause, reason: text },
+              message: text
+            },
+            null,
+            2
+          )
+        );
+        return EXIT_CODE_FAILURE;
+      }
+      console.error('✗ ' + text);
+      return EXIT_CODE_FAILURE;
+    };
+
+    if (
+      options.feedbackRequested &&
+      (rawAction !== null ||
+        options.actionRequested ||
+        options.notesRequested ||
+        options.message !== null)
+    ) {
+      return failEarly(
+        'invalid-input',
+        '--feedback cannot be combined with a triage action, propose/approve, --action, --notes or -m. Nothing was written.'
+      );
+    }
+    if (
+      options.feedbackRequested &&
+      (options.feedback === null || options.feedback.trim().length === 0)
+    ) {
+      return failEarly('invalid-input', MSG_TRIAGE_FEEDBACK_EMPTY);
+    }
+    if (rawAction === 'propose') {
+      if (
+        !options.actionRequested ||
+        options.action === null ||
+        !(TRIAGE_DISPOSITION_ACTIONS as readonly string[]).includes(
+          options.action.trim().toLowerCase()
+        )
+      ) {
+        return failEarly(
+          'invalid-input',
+          'Error: triage propose requires --action <action> where <action> is one of: ' +
+            formatTriageActionList(', ') +
+            '. Nothing was written.'
+        );
+      }
+    }
+    if (
+      rawAction === 'approve' &&
+      (options.actionRequested || options.notesRequested || options.message !== null)
+    ) {
+      return failEarly(
+        'invalid-input',
+        'triage approve applies the recorded proposal without --action, --notes or -m flags. Nothing was written.'
+      );
+    }
+    if (options.actionRequested && rawAction !== 'propose') {
+      return failEarly(
+        'invalid-input',
+        '--action is only valid with triage propose --action <action>. Nothing was written.'
+      );
+    }
+
+    // Stage protection (issue #241, §4.1): a direct routing action may only
+    // route a checkpoint that is actually AT the TRIAGE gate.
     if (action && ctx.snapshot?.currentStage !== STAGE_TRIAGE) {
       console.error(MSG_TRIAGE_ROUTING_REQUIRES_GATE);
       return EXIT_CODE_FAILURE;
     }
 
-    const triageUseCase = new TriagePrCommentsUseCase(
+    const manageTriage = new ManageTriageUseCase(
       ctx.repo,
       githubGateway,
       planGenerator,
@@ -129,18 +212,184 @@ export async function runTriageCommand(cliContext: CliCommandContext): Promise<n
       makeInferBaseBranchUseCase(ctx.repo)
     );
 
-    const result = await triageUseCase.execute({
-      issue: issueValue,
+    const renderManageOutcome = (result: ManageTriageResult): number => {
+      if (options.json) {
+        console.log(
+          JSON.stringify(
+            {
+              success: result.success,
+              dryRun: result.dryRun === true,
+              stateUpdated: result.stateUpdated === true,
+              currentStage: result.currentStage,
+              targetStage: result.targetStage,
+              deduplicated: result.deduplicated === true,
+              proposal: result.proposal ?? null,
+              pendingProposal: result.pendingProposal ?? null,
+              approvedProposal: result.approvedProposal ?? null,
+              ...(result.proposalPreview ? { proposalPreview: result.proposalPreview } : {}),
+              disposition: result.disposition ?? null,
+              dispositionRecorded: result.dispositionRecorded === true,
+              refused: result.refused ?? null,
+              message: result.message
+            },
+            null,
+            2
+          )
+        );
+        return result.success ? EXIT_CODE_SUCCESS : EXIT_CODE_FAILURE;
+      }
+
+      if (!result.success || result.refused) {
+        console.error(`${result.dryRun ? '[dry-run] ' : ''}✗ ${result.message}`);
+        return EXIT_CODE_FAILURE;
+      }
+
+      if (result.dryRun) {
+        console.log(
+          result.message.startsWith('[dry-run]')
+            ? result.message
+            : '[dry-run] ' + result.message
+        );
+        if (result.proposalPreview) {
+          console.log(
+            `[dry-run] Proposal action: ${result.proposalPreview.action} (evidence keys: ${result.proposalPreview.evidenceKeys.length})`
+          );
+        }
+        console.log('[dry-run] Nothing was written.');
+        return EXIT_CODE_SUCCESS;
+      }
+
+      if (rawAction === 'propose') {
+        const actionName = result.pendingProposal?.action ?? result.proposal?.action ?? '';
+        console.log(`✓ Triage Proposal : ${actionName} proposed (pending human approval)`);
+        console.log('  Pending at TRIAGE — approve with codeloop triage approve');
+      } else if (rawAction === 'approve') {
+        const actionName = result.approvedProposal?.action ?? '';
+        const approvedBy = result.approvedProposal?.approvedBy ?? 'human';
+        console.log(`✓ Approved Proposal : ${actionName} (approvedBy: ${approvedBy})`);
+        console.log(`✓ Next Stage : ${result.targetStage}`);
+        if (result.dispositionRecorded && result.disposition) {
+          console.log(`✓ ${formatTriageDispositionLine(result.disposition, 'triage-cli')}`);
+        }
+      } else if (result.deduplicated) {
+        console.log('✓ Feedback Unchanged : identical operator note already recorded (no-op, nothing written)');
+      } else {
+        const keys = result.pendingProposal?.evidenceKeys ?? [];
+        console.log(`✓ Operator Feedback : recorded (${keys.length} proposal key(s) pending; note evidence stored)`);
+        console.log(`✓ Next Stage : ${result.targetStage}`);
+      }
+      return EXIT_CODE_SUCCESS;
+    };
+
+    if (options.feedbackRequested) {
+      const result = await manageTriage.submitFeedback({
+        issue: issueValue ?? ctx.issue ?? undefined,
+        text: options.feedback,
+        workspaceDir: lifecycleWorkspaceDir,
+        dryRun: options.dryRun,
+        config
+      });
+      return renderManageOutcome(result);
+    }
+
+    if (rawAction === 'propose') {
+      const result = await manageTriage.propose({
+        issue: issueValue ?? ctx.issue ?? undefined,
+        action: options.action,
+        notes: options.notesRequested
+          ? (options.notes ?? undefined)
+          : (options.message ?? undefined),
+        workspaceDir: lifecycleWorkspaceDir,
+        dryRun: options.dryRun,
+        config
+      });
+      return renderManageOutcome(result);
+    }
+
+    if (rawAction === 'approve') {
+      const result = await manageTriage.approve({
+        issue: issueValue ?? ctx.issue ?? undefined,
+        workspaceDir: lifecycleWorkspaceDir,
+        dryRun: options.dryRun,
+        config
+      });
+      return renderManageOutcome(result);
+    }
+
+    if (!action) {
+      const triageUseCase = new TriagePrCommentsUseCase(
+        ctx.repo,
+        githubGateway,
+        planGenerator,
+        worktreeManager,
+        makeInferBaseBranchUseCase(ctx.repo)
+      );
+      const result = await triageUseCase.execute({
+        issue: issueValue,
+        action: undefined,
+        notes: options.message || undefined,
+        workspaceDir: lifecycleWorkspaceDir,
+        dryRun: options.dryRun
+      });
+
+      if (options.json) {
+        console.log(
+          JSON.stringify(
+            {
+              success: result.success,
+              dryRun: result.dryRun === true,
+              stateUpdated: result.stateUpdated === true,
+              targetStage: result.targetStage,
+              wouldTransitionTo: result.wouldTransitionTo ?? null,
+              wouldCreateWorktree: result.wouldCreateWorktree === true,
+              wouldDismiss: result.wouldDismiss === true,
+              wouldRecordDisposition: result.wouldRecordDisposition === true,
+              prNumber: result.prNumber ?? null,
+              comments: result.comments,
+              ...(result.dismissal ? { dismissal: result.dismissal } : {}),
+              refused: result.refused ?? null,
+              disposition: result.disposition ?? null,
+              dispositionRecorded: result.dispositionRecorded === true,
+              message: result.message
+            },
+            null,
+            2
+          )
+        );
+        return result.success ? EXIT_CODE_SUCCESS : EXIT_CODE_FAILURE;
+      }
+
+      console.log('\n=== CodeLoop: PR Review Comments Triage ===');
+      if (result.comments && result.comments.length > 0) {
+        console.log(`Found ${result.comments.length} PR review comment(s):\n`);
+        result.comments.forEach((c, idx) => {
+          const cat = c.category ? ` [${c.category.toUpperCase()}]` : '';
+          const loc = c.path ? ` (${c.path}${c.line ? `:${c.line}` : ''})` : '';
+          console.log(`  ${idx + 1}.${cat} @${c.author}${loc}:`);
+          const firstLine = (c.body || '').split('\n')[0].slice(0, 100);
+          console.log(`     "${firstLine}${firstLine.length >= 100 ? '...' : ''}"`);
+        });
+        console.log('');
+      } else {
+        console.log('No PR review comments found.\n');
+      }
+      console.log(`(Read-only list mode: no state changes. Provide an action: ${formatTriageActionList('|')}.)`);
+      console.log(`  ${formatTriageActionSideEffects()}.\n`);
+      return EXIT_CODE_SUCCESS;
+    }
+
+    const result = await manageTriage.directRoute({
+      issue: issueValue ?? ctx.issue ?? undefined,
       action,
-      notes: options.message || undefined,
-      workspaceDir: process.cwd(),
-      dryRun: options.dryRun
+      notes: options.notesRequested
+        ? (options.notes ?? options.message ?? undefined)
+        : (options.message || undefined),
+      workspaceDir: lifecycleWorkspaceDir,
+      dryRun: options.dryRun,
+      config
     });
 
     if (options.json) {
-      // A machine-readable projection, never the rehydrated StateMachine
-      // entity, and — critically — a SINGLE document on stdout: the human
-      // banner is printed below, after this branch returns (#275 Defect A).
       console.log(
         JSON.stringify(
           {
@@ -148,16 +397,19 @@ export async function runTriageCommand(cliContext: CliCommandContext): Promise<n
             dryRun: result.dryRun === true,
             stateUpdated: result.stateUpdated === true,
             targetStage: result.targetStage,
+            currentStage: result.currentStage,
             wouldTransitionTo: result.wouldTransitionTo ?? null,
             wouldCreateWorktree: result.wouldCreateWorktree === true,
             wouldDismiss: result.wouldDismiss === true,
             wouldRecordDisposition: result.wouldRecordDisposition === true,
             prNumber: result.prNumber ?? null,
-            comments: result.comments,
+            comments: result.comments ?? [],
             ...(result.dismissal ? { dismissal: result.dismissal } : {}),
             refused: result.refused ?? null,
             disposition: result.disposition ?? null,
             dispositionRecorded: result.dispositionRecorded === true,
+            pendingProposal: result.pendingProposal ?? null,
+            approvedProposal: result.approvedProposal ?? null,
             message: result.message
           },
           null,
@@ -168,7 +420,6 @@ export async function runTriageCommand(cliContext: CliCommandContext): Promise<n
     }
 
     console.log('\n=== CodeLoop: PR Review Comments Triage ===');
-
     if (result.comments && result.comments.length > 0) {
       console.log(`Found ${result.comments.length} PR review comment(s):\n`);
       result.comments.forEach((c, idx) => {
@@ -183,17 +434,12 @@ export async function runTriageCommand(cliContext: CliCommandContext): Promise<n
       console.log('No PR review comments found.\n');
     }
 
-    if (!action) {
-      console.log(`(Read-only list mode: no state changes. Provide an action: ${formatTriageActionList('|')}.)`);
-      console.log(`  ${formatTriageActionSideEffects()}.\n`);
-      return EXIT_CODE_SUCCESS;
-    }
-
-    if (result.refused) {
-      // A refusal writes NOTHING, so the report must never print the
-      // success lines (#336). This branch runs before the dry-run block so
-      // a predicted refusal renders identically to the real one.
-      printTriageRefusal(result.refused, result.dismissal, result.dryRun === true);
+    if (result.refused || !result.success) {
+      if (result.refused) {
+        printTriageRefusal(result.refused, result.dismissal, result.dryRun === true);
+      } else {
+        console.log(`${result.dryRun ? '[dry-run] ' : ''}✗ ${result.message}`);
+      }
       if (result.dryRun) {
         console.log('[dry-run] Would NOT transition — the checkpoint stays at its current stage.');
         console.log('[dry-run] Nothing was written.\n');
@@ -206,7 +452,6 @@ export async function runTriageCommand(cliContext: CliCommandContext): Promise<n
     }
 
     if (result.dryRun) {
-      // A simulation never says "State Updated" (#248 AC-248.5).
       console.log(`[dry-run] Triage Action : ${action.toUpperCase()}`);
       console.log(`[dry-run] Would transition to ${formatStageBadge(result.wouldTransitionTo ?? result.targetStage)}`);
       if (result.wouldCreateWorktree) {
@@ -220,19 +465,28 @@ export async function runTriageCommand(cliContext: CliCommandContext): Promise<n
     }
 
     if (action === 'dismiss') {
-      // The dismissal route reports what it really achieved — a partial
-      // dismissal must never be rendered as an unqualified success.
-      printTriageDismissOutcome(result.dismissal);
+      const dismissalPerformedCount = result.dismissal
+        ? result.dismissal.threadsReplied +
+          result.dismissal.threadsResolved +
+          result.dismissal.conversationsReplied
+        : 0;
+      if (
+        result.dispositionRecorded &&
+        (!result.dismissal || dismissalPerformedCount === 0)
+      ) {
+        console.log('✓ Triage Action : DISMISS (recorded evidence disposition)');
+      } else {
+        printTriageDismissOutcome(result.dismissal);
+      }
     } else {
       console.log(`✓ Triage Action : ${action.toUpperCase()}`);
+    }
+    if (result.approvedProposal) {
+      console.log(`✓ Approved By    : ${result.approvedProposal.approvedBy}`);
     }
     console.log(`✓ Next Stage    : ${formatStageBadge(result.targetStage)}`);
     console.log(`✓ State Updated : Pipeline transitioned to ${result.targetStage}\n`);
 
-    // Issue #269: the disposition line and the exit condition. The gate
-    // re-opens on every read while the PR is open, so the operator must be
-    // told what was recorded and what ends the loop. The line itself is
-    // rendered by the ONE shared renderer (issue #269, R5).
     if (result.dispositionRecorded && result.disposition) {
       console.log(`✓ ${formatTriageDispositionLine(result.disposition, 'triage-cli')}`);
     } else {

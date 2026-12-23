@@ -105,6 +105,10 @@ export interface VerificationConfig {
   readonly gates?: readonly VerificationCommandConfig[];
 }
 
+export interface TriageConfig {
+  readonly requireApproval?: 'always' | 'operator-notes-only' | 'never' | string;
+}
+
 export interface CodeLoopConfig {
   readonly runner?: RunnerType;
   readonly opencode?: OpenCodeConfig;
@@ -115,6 +119,7 @@ export interface CodeLoopConfig {
   readonly versioning?: VersioningConfig;
   readonly git?: GitConfig;
   readonly verification?: VerificationConfig;
+  readonly triage?: TriageConfig;
 }
 
 export interface ConfigLoadOptions {

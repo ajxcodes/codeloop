@@ -189,6 +189,18 @@ export interface CliOptions {
    * milestone. `runCli` refuses every entry here before any command body runs.
    */
   migrationValuelessFlags: string[];
+  /** Operator free-text note for `triage --feedback` (issue #574). */
+  feedback: string | null;
+  /** True when `--feedback` was PRESENT, whether or not a value followed. */
+  feedbackRequested: boolean;
+  /** `--action <action>` value for `triage propose`. */
+  action: string | null;
+  /** True when `--action` was PRESENT, whether or not a value followed. */
+  actionRequested: boolean;
+  /** `--notes <text>` value for `triage propose`. */
+  notes: string | null;
+  /** True when `--notes` was PRESENT, whether or not a value followed. */
+  notesRequested: boolean;
 }
 
 export interface ParsedCliArgs {

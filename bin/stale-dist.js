@@ -82,7 +82,9 @@ const VALUE_FLAGS = new Set([
   '--title', '--type', '--config', '--model', '--workspace', '--workspace-dir',
   // Issue #557: the `migrate-issue` value flags (mirrors parseArguments).
   '--issues', '-i', '--dest', '-d', '--source', '--milestone', '--add-label',
-  '--map-label', '--rewrite-ref', '--plans-dir'
+  '--map-label', '--rewrite-ref', '--plans-dir',
+  // Issue #574: triage proposal and operator feedback value flags.
+  '--feedback', '--action', '--notes'
 ]);
 
 /**
@@ -429,12 +431,32 @@ function isReleasePathInvocation(command, commitAfter) {
  * `triage --help` and `worktree list` runnable. `worktree prune` is a WRITE:
  * the CLI sends it down the same branch as `clean` (issue #556).
  */
-function isUnsafeWriteInvocation(command, subcommand) {
+const TRIAGE_PROPOSAL_SUBCOMMANDS = Object.freeze(['propose', 'approve']);
+
+/** True when --feedback (bare or with an equals value) appears before `--`. */
+function hasFeedbackFlag(argv) {
+  for (const arg of argv || []) {
+    if (arg === '--') {
+      return false;
+    }
+    if (arg === '--feedback' || arg.startsWith('--feedback=')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isUnsafeWriteInvocation(command, subcommand, hasFeedback = false) {
   if (!STALE_UNSAFE_WRITE_COMMANDS.includes(command)) {
     return false;
   }
   if (command === 'triage') {
-    return subcommand !== null && TRIAGE_WRITE_ACTIONS.includes(subcommand);
+    return (
+      Boolean(hasFeedback) ||
+      (subcommand !== null &&
+        (TRIAGE_WRITE_ACTIONS.includes(subcommand) ||
+          TRIAGE_PROPOSAL_SUBCOMMANDS.includes(subcommand)))
+    );
   }
   if (command === 'worktree') {
     return WORKTREE_WRITE_SUBCOMMANDS.includes(subcommand);
@@ -448,9 +470,12 @@ function isUnsafeWriteInvocation(command, subcommand) {
  * (`triage dismiss`, `worktree clean`); a flag-only invocation names the flag
  * that made it release-path.
  */
-function refusalSubject(command, commitAfter, subcommand) {
+function refusalSubject(command, commitAfter, subcommand, hasFeedback = false) {
   if (subcommand && isUnsafeWriteInvocation(command, subcommand)) {
     return `${command} ${subcommand}`;
+  }
+  if (command === 'triage' && hasFeedback) {
+    return 'triage --feedback';
   }
   return command || (commitAfter ? FLAG_COMMIT_AFTER : null);
 }
@@ -501,7 +526,8 @@ function evaluateStaleDist(argv, baseDir, options) {
   const subcommand = subcommandFromArgv(argv);
   const commitAfter = hasCommitAfter(argv);
   const releasePath = isReleasePathInvocation(command, commitAfter);
-  const unsafeWrite = isUnsafeWriteInvocation(command, subcommand);
+  const feedbackFlag = hasFeedbackFlag(argv);
+  const unsafeWrite = isUnsafeWriteInvocation(command, subcommand, feedbackFlag);
   const writePath = releasePath || unsafeWrite;
   const sourceCheckout = isSourceCheckout(baseDir);
   const helpOrVersion = wantsHelpOrVersion(argv);
@@ -516,7 +542,7 @@ function evaluateStaleDist(argv, baseDir, options) {
     Boolean(options && options.isMain) &&
     !helpOrVersion &&
     (staleness.buildRequired === true || (staleness.stale && writePath));
-  const subject = refusalSubject(command, commitAfter, subcommand) || 'codeloop';
+  const subject = refusalSubject(command, commitAfter, subcommand, feedbackFlag) || 'codeloop';
   let message = null;
   if (refuse) {
     message = staleness.buildRequired
@@ -526,6 +552,7 @@ function evaluateStaleDist(argv, baseDir, options) {
   return Object.assign({}, staleness, {
     command,
     subcommand,
+    feedbackFlag,
     commitAfter,
     releasePath,
     unsafeWrite,

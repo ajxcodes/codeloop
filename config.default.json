@@ -23,5 +23,8 @@
     "maxWallClockDurationSeconds": 900,
     "tokenBudgetThreshold": 150000,
     "actionOnTrip": "pause_for_human"
+  },
+  "triage": {
+    "requireApproval": "always"
   }
 }

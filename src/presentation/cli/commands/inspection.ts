@@ -4,7 +4,7 @@ import { readPersistedGatePause } from '../gate-pause';
 import { formatStageBadge } from '../formatting';
 import { RESUME_COMMAND } from '../parsing';
 import type { RecordedPullRequest } from '../../../domain';
-import { StateMachine, IssueNumber, EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TriageDisposition, hydrateTriageEvidence, STAGE_COMPLETED, formatTriageDispositionLine, GATE_CIRCUIT_BREAKER, LABEL_REVIEW_DISPATCHES, LABEL_DISCOVERY_DISPATCHES, LABEL_PLAN_DISPATCHES, LABEL_IMPLEMENT_DISPATCHES, LABEL_PLAN_EMPTY_PARKS, LABEL_TRIAGE_EVIDENCE } from '../../../domain';
+import { StateMachine, IssueNumber, EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TriageDisposition, TriageProposal, hydrateTriageEvidence, STAGE_COMPLETED, formatTriageDispositionLine, GATE_CIRCUIT_BREAKER, LABEL_REVIEW_DISPATCHES, LABEL_DISCOVERY_DISPATCHES, LABEL_PLAN_DISPATCHES, LABEL_IMPLEMENT_DISPATCHES, LABEL_PLAN_EMPTY_PARKS, LABEL_TRIAGE_EVIDENCE } from '../../../domain';
 import { GetPipelineStatusUseCase, assessApprovedPlanIntegrity, ListModelsUseCase } from '../../../application';
 import * as fs from 'fs';
 import type { CliCommandContext } from '../context';
@@ -190,6 +190,17 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
       );
     }
 
+    const pendingProposalVo = TriageProposal.fromJSON(result.resolvedSnapshot?.triageProposal);
+    const pendingProposal =
+      pendingProposalVo && pendingProposalVo.approvedBy === null
+        ? pendingProposalVo.toJSON()
+        : null;
+    const lastApprovalVo = TriageProposal.fromJSON(result.resolvedSnapshot?.lastTriageApproval);
+    const lastTriageApproval =
+      lastApprovalVo && lastApprovalVo.approvedBy !== null
+        ? lastApprovalVo.toJSON()
+        : null;
+
     if (options.json) {
       // RAW stage/mode strings — never `formatStageBadge`, which emits ANSI
       // and would corrupt a machine-readable document (#275, R10).
@@ -219,6 +230,8 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
             // Issue #573: the source-tagged evidence records (always an array;
             // legacy checkpoints report []).
             triageEvidence: triageEvidence.map((evidence) => evidence.toJSON()),
+            pendingProposal,
+            lastTriageApproval,
             reviewDispatchCount: result.status.reviewDispatchCount,
             discoveryDispatchCount: result.status.discoveryDispatchCount,
             planDispatchCount: result.status.planDispatchCount,
@@ -294,6 +307,12 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
       const summary = evidence.summary.replace(/\s+/g, ' ').trim();
       console.log(
         `${LABEL_TRIAGE_EVIDENCE} : ${evidence.source} ${evidence.key} — ${summary}`
+      );
+    }
+
+    if (pendingProposal) {
+      console.log(
+        `Pending Proposal: ${pendingProposal.action} (evidence keys: ${pendingProposal.evidenceKeys.length || 0} — review and approve with codeloop triage approve)`
       );
     }
 

@@ -11,7 +11,7 @@ import type { GetNextActionRunner } from './types';
  * still get an answer, so every failure collapses to `null` — "not measured",
  * never "closed". Callers decide what null means; this helper never guesses.
  */
-export async function findPullRequestOrNull(runner: GetNextActionRunner,
+export async function findPullRequestOrNull(runner: Pick<GetNextActionRunner, 'githubGateway'>,
   issue: number,
   cwd: string
 ): Promise<GitHubPullRequestData | null> {
@@ -132,7 +132,7 @@ function normalizePersistedEvidence(
  * disposition does NOT cover.
  */
 export async function detectTriageEvidence(
-  runner: GetNextActionRunner,
+  runner: Pick<GetNextActionRunner, 'githubGateway'>,
   issue: number,
   cwd: string,
   disposition: TriageDisposition | null,

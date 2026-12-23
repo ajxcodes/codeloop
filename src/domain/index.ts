@@ -26,6 +26,7 @@ export * from './value-objects/issue-number';
 export * from './value-objects/issue-token';
 export * from './value-objects/triage-disposition';
 export * from './value-objects/triage-evidence';
+export * from './value-objects/triage-proposal';
 export * from './value-objects/implementation-evidence';
 export * from './value-objects/plan-content';
 export * from './value-objects/plan-directory';

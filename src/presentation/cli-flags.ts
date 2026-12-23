@@ -15,6 +15,7 @@
 
 import {
   COMMAND_IMPLEMENT,
+  COMMAND_TRIAGE,
   COMMAND_MIGRATE_ISSUE,
   COMMAND_PLAN,
   COMMAND_REVIEW,
@@ -60,7 +61,7 @@ import {
 } from '../domain';
 
 /**
- * Every long flag this build recognises (61 entries).
+ * Every long flag this build recognises (64 entries).
  *
  * The verdict flags come from their domain constants (issue #269) rather than
  * being re-typed here; `--critique-report` is the hermetic Tier 1 evidence
@@ -73,6 +74,7 @@ import {
  */
 export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   '--add-label',
+  '--action',
   '--all',
   '--base-branch',
   FLAG_COMMIT_AFTER,
@@ -82,6 +84,7 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   FLAG_CRITIQUE_REPORT,
   '--dest',
   FLAG_DRY_RUN,
+  '--feedback',
   FLAG_FORCE,
   FLAG_HELP,
   FLAG_ISSUE,
@@ -100,6 +103,7 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   '--no-signal-abort',
   '--no-sync',
   FLAG_NO_WORKTREE,
+  '--notes',
   FLAG_PLAN_DIR,
   FLAG_PLAN_PATH,
   '--plans-dir',
@@ -147,7 +151,7 @@ export const KNOWN_SHORT_FLAGS: readonly string[] = Object.freeze([
   '-d'
 ]);
 
-/** The union, frozen: 61 long + 8 short = 69. */
+/** The union, frozen: 64 long + 8 short = 72. */
 export const KNOWN_CLI_FLAGS: readonly string[] = Object.freeze([
   ...KNOWN_LONG_FLAGS,
   ...KNOWN_SHORT_FLAGS
@@ -231,6 +235,23 @@ export function validateMigrationFlagScope(subject: {
   }
   return subject.migrationFlagsRequested.map(
     (flag) => `✗ '${flag}' is only supported by migrate-issue. Remove the flag from '${key}'.`
+  );
+}
+
+/**
+ * Refuses triage-only flags (`--feedback`, `--action`, `--notes`) on any
+ * command other than `triage` (issue #574), before any adapter is constructed.
+ */
+export function validateTriageFlagScope(subject: {
+  readonly command: string | null;
+  readonly flags: readonly string[];
+}): readonly string[] {
+  if (subject.flags.length === 0 || subject.command === COMMAND_TRIAGE) {
+    return [];
+  }
+  return subject.flags.map(
+    (flag) =>
+      `✗ '${flag}' is only supported by triage. Remove the flag from '${subject.command ?? '(default)'}'.`
   );
 }
 

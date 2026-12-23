@@ -1299,6 +1299,39 @@ export const TRIAGE_ROUTING_COMMAND_TEMPLATE = 'codeloop triage {action} --issue
 
 export const TRIAGE_ROUTING_COMMAND_NO_ISSUE_TEMPLATE = 'codeloop triage {action}' as const;
 
+/** The frozen ledger-ready triage proposal schema version (issue #574). */
+export const TRIAGE_PROPOSAL_SCHEMA_VERSION = 1 as const;
+
+/** Who approved a triage proposal. */
+export const TRIAGE_APPROVAL_SOURCES = Object.freeze(['human', 'yolo', 'config'] as const);
+
+export type TriageApprovalSource = (typeof TRIAGE_APPROVAL_SOURCES)[number];
+
+/** Configured `triage.requireApproval` policies. */
+export const TRIAGE_REQUIRE_APPROVAL_MODES = Object.freeze([
+  'always',
+  'operator-notes-only',
+  'never'
+] as const);
+
+export type TriageRequireApproval = (typeof TRIAGE_REQUIRE_APPROVAL_MODES)[number];
+
+export const TRIAGE_REQUIRE_APPROVAL_DEFAULT = 'always' as const;
+
+/** Stages at which operator `triage --feedback` is accepted (typed wide for #575). */
+export const TRIAGE_FEEDBACK_STAGES: readonly string[] = Object.freeze([
+  'COMPLETED',
+  'AWAIT_CI',
+  'TRIAGE'
+]);
+
+/** The propose command templates named by prompts and directives. */
+export const TRIAGE_PROPOSE_COMMAND_TEMPLATE =
+  'codeloop triage propose --action {action} --issue {issue}' as const;
+
+export const TRIAGE_PROPOSE_COMMAND_NO_ISSUE_TEMPLATE =
+  'codeloop triage propose --action {action}' as const;
+
 
 /**
  * What each triage action DOES, as an operator-facing side effect (#277/AC3).
@@ -1365,18 +1398,42 @@ export function formatTriageRoutingCommand(
 
 
 /**
- * The triage subagent's default system prompt (issue #241, D1/D4).
+ * Renders the propose command a triage subagent runs in approval-gated modes.
+ */
+export function formatTriageProposeCommand(
+  params: { readonly action?: string | null; readonly issue?: number | string | null } = {}
+): string {
+  const action = params.action && String(params.action).trim() ? String(params.action) : '<action>';
+  const hasIssue =
+    params.issue !== null && params.issue !== undefined && String(params.issue).trim().length > 0;
+
+  if (!hasIssue) {
+    return TRIAGE_PROPOSE_COMMAND_NO_ISSUE_TEMPLATE.replace('{action}', action);
+  }
+
+  return TRIAGE_PROPOSE_COMMAND_TEMPLATE
+    .replace('{action}', action)
+    .replace('{issue}', String(params.issue));
+}
+
+
+/**
+ * The triage subagent's default system prompt (issues #241, #574).
  *
- * Lives here rather than as a `DEFAULT_*` constant so it can interpolate the
- * action vocabulary and the routing command without a declaration-order cycle.
+ * Proposes by default (human/root approves); names the direct route only for
+ * non-gated policies (`yolo`, `triage.requireApproval: "never"`, or non-note
+ * evidence under `operator-notes-only`).
  */
 export function buildDefaultTriageSystemPrompt(): string {
   return [
     '# CodeLoop Triage Subagent System Prompt',
-    'You are the Triage Subagent. Your goal is to inspect PR comments and route the pipeline.',
-    `Route with \`${formatTriageRoutingCommand()}\`, where \`<action>\` is one of: ${formatTriageActionList()}.`,
+    'You are the Triage Subagent. Your goal is to inspect PR review comments and operator notes and propose a disposition for human approval.',
+    `Propose with \`${formatTriageProposeCommand()}\`, where \`<action>\` is one of: ${formatTriageActionList()}.`,
     `${formatTriageActionSideEffects()}.`,
-    'A routing action requires the checkpoint to be at the TRIAGE gate (`codeloop next` is the entry path).'
+    'Proposing requires the checkpoint to be at the TRIAGE gate and does not transition or dispose of feedback.',
+    'You are the model judging actionability: an operator note (`note:` evidence) that is not actionable disposes as `dismiss` with its reason recorded via `--notes "<reason>"` (or `-m "<reason>"`); `dismiss` always requires non-empty notes.',
+    'A human or root operator approves your proposal with `codeloop triage approve` — you never run approve yourself.',
+    `Only under \`yolo\` mode, \`triage.requireApproval: "never"\`, or non-note evidence under \`operator-notes-only\` is direct \`${formatTriageRoutingCommand()}\` valid: it atomically proposes, approves and applies, recording approvedBy (\`yolo\`/\`config\`) plus an ASSUMED note.`
   ].join('\n');
 }
 

@@ -311,7 +311,7 @@ describe('--json surface contract (#275)', () => {
   });
 
   test('T-J9: `triage --json --dry-run` reports a prediction, never a written disposition', async () => {
-    const result = await runCliInSandboxCanonical(['triage', 'implement', '--issue', '901', '--dry-run', '--json'], { seed: (dir: string) => seedTaskAt(dir, 901, { currentStage: 'TRIAGE' }), stripAnsi: true });
+    const result = await runCliInSandboxCanonical(['triage', 'implement', '--issue', '901', '--dry-run', '--json'], { seed: (dir: string) => seedTaskAt(dir, 901, { currentStage: 'TRIAGE', mode: 'yolo' }), stripAnsi: true });
     assert.strictEqual(result.code, 0, result.stderr);
     const payload = JSON.parse(result.stdout);
 

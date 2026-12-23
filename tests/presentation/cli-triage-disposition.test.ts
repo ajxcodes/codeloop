@@ -89,6 +89,12 @@ function makeTriageDispositionSandbox(comments: unknown[] | null): Sandbox {
     initialCommit: 'chore: probe init'
   });
   const dir = sandbox.dir;
+  fs.mkdirSync(path.join(dir, '.codeloop'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, '.codeloop', 'config.json'),
+    JSON.stringify({ triage: { requireApproval: 'never' } }),
+    'utf8'
+  );
   const binDir = path.join(dir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
 

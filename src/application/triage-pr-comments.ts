@@ -16,9 +16,9 @@ import {
   StateMachine,
   STAGE_TRIAGE,
   STAGE_IMPLEMENT,
-  STAGE_PLAN,
-  STAGE_DISCOVERY,
   STAGE_COMPLETED,
+  triageTargetStageForAction,
+  TriageProposal,
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   GATE_TRIAGE,
   NOTE_TRIAGE_ROUTED,
@@ -160,11 +160,18 @@ export type TriageRefusalCause =
   | 'missing-notes'
   | 'no-pull-request'
   | 'no-gateway'
-  | 'nothing-handled';
+  | 'nothing-handled'
+  | 'approval-required'
+  | 'wrong-stage'
+  | 'proposal-missing'
+  | 'proposal-stale'
+  | 'no-open-pr'
+  | 'no-checkpoint'
+  | 'invalid-input';
 
 export interface TriageRefusal {
   readonly cause: TriageRefusalCause;
-  /** Operator-facing, always ends with NOTE_DISMISS_REFUSED_SUFFIX. */
+  /** Operator-facing; NOTE_DISMISS_REFUSED_SUFFIX applies to dismissal refusals only. */
   readonly reason: string;
 }
 
@@ -288,6 +295,14 @@ export interface TriagePrCommentsParams {
    * save (issue #248 AC-248.5).
    */
   readonly dryRun?: boolean;
+  /** Source-qualified evidence keys to cover in `triageDisposition` (issue #574). */
+  readonly dispositionEvidenceKeys?: readonly string[];
+  /** Non-PR keys (`note:`/`ci:`) among `dispositionEvidenceKeys` (issue #574). */
+  readonly nonPrEvidenceKeys?: readonly string[];
+  /** Payload override carrying note summaries + proposal notes (issue #574). */
+  readonly triagePayloadOverride?: string | null;
+  /** An ALREADY APPROVED proposal; presence activates proposal-apply mode. */
+  readonly approvedProposal?: TriageProposal;
 }
 
 export interface TriagePrCommentsResult {
@@ -595,23 +610,48 @@ export class TriagePrCommentsUseCase {
     // precondition the real run enforces, so a simulation cannot promise a
     // dismissal the real run refuses.
     const clearedNotes = (params.notes ?? '').trim();
+    const nonPrEvidenceKeys = params.nonPrEvidenceKeys ?? [];
+    const hasNonPrEvidence = nonPrEvidenceKeys.length > 0;
     let dismissal: TriageDismissReport | undefined;
     let refused: TriageRefusal | null = null;
 
     if (selectedAction === 'dismiss') {
-      const precondition = dismissalPreconditionReason({
-        notes: params.notes,
-        prNumber,
-        hasGateway: this.githubGateway !== undefined,
-        comments
-      });
+      if (!hasNonPrEvidence) {
+        const precondition = dismissalPreconditionReason({
+          notes: params.notes,
+          prNumber,
+          hasGateway: this.githubGateway !== undefined,
+          comments
+        });
 
-      if (precondition) {
+        if (precondition) {
+          refused = {
+            cause: precondition.cause,
+            reason: `${precondition.note}${NOTE_DISMISS_REFUSED_SUFFIX}`
+          };
+        } else if (!dryRun) {
+          dismissal = await this.performDismissal({
+            prNumber,
+            notes: clearedNotes,
+            comments,
+            cwd,
+            repo: params.trackerRepo
+          });
+          if (!dismissal.attempted || dismissalPerformed(dismissal) === 0) {
+            // AC-2: a dismissal that handled zero items is not a dismissal. The
+            // report keeps its counts and failures so the operator sees WHY.
+            refused = {
+              cause: 'nothing-handled',
+              reason: `${NOTE_DISMISS_REFUSED_NOTHING}${NOTE_DISMISS_REFUSED_SUFFIX}`
+            };
+          }
+        }
+      } else if (!clearedNotes) {
         refused = {
-          cause: precondition.cause,
-          reason: `${precondition.note}${NOTE_DISMISS_REFUSED_SUFFIX}`
+          cause: 'missing-notes',
+          reason: `${NOTE_DISMISS_NO_NOTES}${NOTE_DISMISS_REFUSED_SUFFIX}`
         };
-      } else if (!dryRun) {
+      } else if (!dryRun && prNumber && this.githubGateway && actionable.length > 0) {
         dismissal = await this.performDismissal({
           prNumber,
           notes: clearedNotes,
@@ -619,9 +659,10 @@ export class TriagePrCommentsUseCase {
           cwd,
           repo: params.trackerRepo
         });
-        if (!dismissal.attempted || dismissalPerformed(dismissal) === 0) {
-          // AC-2: a dismissal that handled zero items is not a dismissal. The
-          // report keeps its counts and failures so the operator sees WHY.
+        if (
+          !dismissal.attempted ||
+          (dismissalPerformed(dismissal) === 0 && dismissal.handledFeedbackKeys.length === 0)
+        ) {
           refused = {
             cause: 'nothing-handled',
             reason: `${NOTE_DISMISS_REFUSED_NOTHING}${NOTE_DISMISS_REFUSED_SUFFIX}`
@@ -651,27 +692,12 @@ export class TriagePrCommentsUseCase {
       };
     }
 
-    let targetStage: StageName;
-
-    switch (selectedAction) {
-      case 'plan':
-        targetStage = STAGE_PLAN;
-        break;
-      case 'discovery':
-        targetStage = STAGE_DISCOVERY;
-        break;
-      case 'completed':
-      case 'dismiss':
-        targetStage = STAGE_COMPLETED;
-        break;
-      case 'implement':
-      default:
-        targetStage = STAGE_IMPLEMENT;
-        break;
-    }
+    const targetStage: StageName = triageTargetStageForAction(selectedAction);
 
     if (targetStage === STAGE_COMPLETED) {
       sm.setTriagePayload(null);
+    } else if (params.triagePayloadOverride !== undefined) {
+      sm.setTriagePayload(params.triagePayloadOverride);
     } else if (actionable.length > 0) {
       const formattedComments = actionable
         .map((c) => `- [${c.author || 'Unknown'}]: ${c.body}`)
@@ -710,23 +736,30 @@ export class TriagePrCommentsUseCase {
     let disposition: TriageDisposition | null = null;
     let dispositionRecorded = false;
     const hasDispositionAnchor = prNumber !== null || activeIssue !== null;
-    const wouldRecordDisposition = hasDispositionAnchor && actionable.length > 0;
 
     // A dismissal records ONLY the feedback it actually disposed of (#336,
-    // AC-2). The other actions triaged every actionable item, so they keep the
-    // full key set.
-    const dismissedKeys =
-      selectedAction === 'dismiss'
+    // AC-2), plus any non-PR evidence keys it covered (issue #574). The other
+    // actions triaged every actionable item (plus covered proposal keys).
+    const prKeys =
+      selectedAction === 'dismiss' && !dryRun
         ? (dismissal?.handledFeedbackKeys ?? [])
         : feedbackKeysOf(actionable);
+    const extraKeys =
+      selectedAction === 'dismiss'
+        ? (params.dispositionEvidenceKeys ?? []).filter(
+            (key) => nonPrEvidenceKeys.includes(key) || prKeys.includes(key)
+          )
+        : (params.dispositionEvidenceKeys ?? []);
+    const coveredKeys = [...new Set([...extraKeys, ...prKeys])];
+    const wouldRecordDisposition = hasDispositionAnchor && coveredKeys.length > 0;
 
-    if (!dryRun && hasDispositionAnchor && dismissedKeys.length > 0) {
+    if (!dryRun && hasDispositionAnchor && coveredKeys.length > 0) {
       disposition = TriageDisposition.merge(sm.triageDisposition, {
         prNumber,
         issue: activeIssue ?? null,
         action: selectedAction,
         recordedAt: new Date().toISOString(),
-        feedbackKeys: dismissedKeys
+        feedbackKeys: coveredKeys
       });
       dispositionRecorded = true;
     }
@@ -744,7 +777,7 @@ export class TriagePrCommentsUseCase {
                workspaceDir: cwd,
                // The default is `persist: true` — a hidden checkpoint write.
                // A dry run must not take it (#248, R14).
-               persist: !dryRun
+               persist: !dryRun && !params.approvedProposal
              });
              if (inference.baseBranch) {
                baseBranch = inference.baseBranch;
@@ -778,11 +811,28 @@ export class TriagePrCommentsUseCase {
         }
       }
 
+      const ap = params.approvedProposal;
       sm.transition(targetStage, {
-        note: params.notes || NOTE_TRIAGE_ROUTED,
+        note: ap
+          ? ap.approvedBy === 'human'
+            ? (params.notes || NOTE_TRIAGE_ROUTED)
+            : ('ASSUMED: auto-approved triage ' +
+              selectedAction +
+              ' (' +
+              String(ap.approvedBy) +
+              ')' +
+              (params.notes ? ' — ' + params.notes : ''))
+          : (params.notes || NOTE_TRIAGE_ROUTED),
         prNumber,
         triageAction: selectedAction,
         commentCount: actionable.length,
+        ...(ap && ap.approvedBy !== null
+          ? {
+              approvedBy: ap.approvedBy,
+              approvedAt: ap.approvedAt,
+              triageApproval: ap.toJSON()
+            }
+          : {}),
         // Data only: the history records THAT a disposition was taken, and the
         // note says which one. The authoritative copy is the snapshot field.
         ...(dispositionRecorded && disposition
@@ -796,6 +846,11 @@ export class TriagePrCommentsUseCase {
 
     if (disposition) {
       sm.setTriageDisposition(disposition);
+    }
+
+    if (params.approvedProposal) {
+      sm.setLastTriageApproval(params.approvedProposal);
+      sm.setTriageProposal(null);
     }
 
     // A dry run stops before the write: the transition above is in MEMORY only,

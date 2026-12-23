@@ -56,11 +56,13 @@ A verdict block that cannot be parsed is a hard failure: the review is recorded 
 
 ## Triaging PR Review Comments
 
-When `codeloop next --json` reports the pipeline is at the **TRIAGE** gate, dispatch the triage subagent (its prompt names the same command):
+When `codeloop next --json` reports the pipeline is at the **TRIAGE** gate, dispatch the triage subagent (its prompt names the propose command). In standard mode (`triage.requireApproval: "always"`, the default), the triage subagent **proposes** and a human approves:
 
 ```
-codeloop triage <action> --issue <id>
+codeloop triage propose --action <action> --notes "<reason>" --issue <id>
 ```
+
+Then `codeloop next --json` returns `actionType: "human_gate"` (`actionable: false`, no `invocationPayload`) and `status --json` exposes `pendingProposal`. After presenting the proposal to the human operator, root runs `codeloop triage approve` (applies once as `approvedBy: "human"` and clears it; a second approve refuses; new PR comments or new `--feedback` notes make it stale — re-run `propose`). Root never runs arbitrary direct routing `<action>` or `propose` in gated mode: root may run bare `codeloop triage` (read-only list), relay operator notes with `codeloop triage --feedback "<text>"`, and run `codeloop triage approve` on human confirmation. `AGY_SUBAGENT=1` may run list and `propose`, never `approve` or `--feedback`.
 
 Valid actions (all five, each with its side effect):
 
@@ -68,9 +70,11 @@ Valid actions (all five, each with its side effect):
 - `plan` — routes to `PLAN` for structural plan revision.
 - `discovery` — routes to `DISCOVERY` for investigative root-cause analysis.
 - `completed` — records a disposition and posts nothing to the PR (the non-destructive exit).
-- `dismiss` — records a disposition and replies to/resolves the PR threads using `-m "<notes>"` (writes to GitHub; without `-m` nothing is posted and the dismissal is refused). A dismissal that handles zero items records nothing and stays at `TRIAGE`; the non-destructive exit is `completed`. A thread is skipped only when the tool's own dismissal marker is present — a merely resolved thread is replied to, never skipped.
+- `dismiss` — records a disposition and replies to/resolves the PR threads using `-m "<notes>"` (writes to GitHub; without `-m` nothing is posted and PR dismissal is refused; operator-note-only dismiss requires a non-empty `--notes` reason and posts nothing to GitHub). A PR-only dismissal that handles zero items records nothing and stays at `TRIAGE`; the non-destructive exit is `completed`. A thread is skipped only when the tool's own dismissal marker is present — a merely resolved thread is replied to, never skipped.
 
-A routing action requires the checkpoint to be at the **TRIAGE** gate: run `codeloop next --json` first. List mode (`codeloop triage` with no action) is read-only and never mutates state.
+Non-actionable operator notes (`note:` evidence) are judged by the triage model and disposed via `dismiss` with a `--notes` reason (or `completed`), recording the covered note keys so the gate never re-opens for them. `triage --feedback` is accepted only at `COMPLETED`, `AWAIT_CI` or `TRIAGE` with an OPEN PR, opens `TRIAGE` from `COMPLETED`, dedups identical normalized text (`note:<sha256>`), refuses with a plan-deviation pointer at other stages, and never creates a task or checkpoint. Policy `triage.requireApproval` in `.codeloop/config.json` is `always` (default) | `operator-notes-only` | `never`; `yolo` mode behaves as `never`. Under non-gated policy (`yolo`, `never`, or non-note evidence under `operator-notes-only`), direct `codeloop triage <action> --issue <id>` is valid and atomically proposes, approves and applies, recording `approvedBy` (`yolo`/`config`) plus an `ASSUMED` note.
+
+A direct routing or propose action requires the checkpoint to be at the **TRIAGE** gate: run `codeloop next --json` first. List mode (`codeloop triage` with no action) is read-only and never mutates state.
 
 **The gate also ends when the pull request is merged or closed**: `codeloop next` then records `COMPLETED` and reports idle — no `codeloop resume` and no disposition are needed. Only an OPEN PR's feedback is actionable; the check is the same one that routes *into* the gate. Fail closed: if GitHub cannot be read, the gate stays.
 
