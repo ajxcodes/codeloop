@@ -36,6 +36,7 @@
  * command answers, so the two can never drift.
  */
 
+import { createHash } from 'node:crypto';
 import {
   DISMISS_CONVERSATION_REPLY_FOOTER,
   DISMISS_CONVERSATION_REPLY_REFERENCE_PREFIX,
@@ -165,6 +166,34 @@ export function feedbackKeyOf(comment: PrFeedbackLike): string {
     return `id:${comment.id}`;
   }
   return `body:${prFeedbackKey(comment.body || '')}`;
+}
+
+/**
+ * Normalises an operator note's text for its content hash (issue #573):
+ * whitespace-collapsed, trimmed and lowercased, matching `prFeedbackKey`'s
+ * notion of the same text.
+ */
+export function normaliseOperatorNoteText(text: string): string {
+  return (text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * The source-qualified key of a failed CI check evidence item (issue #573):
+ * `ci:<check-run-id>:<head-sha>`.
+ */
+export function ciCheckEvidenceKey(checkRunId: number | string, headSha: string): string {
+  return `ci:${String(checkRunId)}:${String(headSha).trim()}`;
+}
+
+/**
+ * The source-qualified key of an operator-note evidence item (issue #573):
+ * `note:<sha256(normalized text)>`.
+ */
+export function operatorNoteEvidenceKey(text: string): string {
+  const hash = createHash('sha256')
+    .update(normaliseOperatorNoteText(text), 'utf8')
+    .digest('hex');
+  return `note:${hash}`;
 }
 
 /**

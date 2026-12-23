@@ -6,7 +6,7 @@ import type { ImplementationProbe } from '../detect-implementation-diff';
 import { StateMachine, parseIssueToken, ValidationError, IssueNumber, STAGE_COMPLETED, STAGE_TRIAGE, NOTE_PAUSED_TRIAGE_GATE, GATE_TRIAGE, STAGE_DISCOVERY, NOTE_RESTARTED_FROM_COMPLETED, formatTriageGateEndedNote, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, STAGE_INITIALIZED, STAGE_PLAN, STAGE_APPROVAL, STAGE_IMPLEMENT, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT } from '../../domain';
 import { resolveCompletedReentry, resolveTriageReentry } from '../lifecycle-reentry-policy';
 import { findPullRequestOrNull } from './review-context';
-import { detectOpenReviewFeedback } from './review-context';
+import { detectTriageEvidence } from './review-context';
 import { saveContext } from './discovery-context';
 import { buildInitializedDirective } from './stage-directives';
 import { buildDiscoveryDirective } from './stage-directives';
@@ -203,7 +203,13 @@ export class GetNextActionUseCase {
       // checkpoint itself.
       const feedbackIssue = sm.issue ?? activeIssue;
       const feedback = feedbackIssue
-        ? await detectOpenReviewFeedback(this, feedbackIssue, cwd, sm.triageDisposition)
+        ? await detectTriageEvidence(
+            this,
+            feedbackIssue,
+            cwd,
+            sm.triageDisposition,
+            sm.triageEvidence
+          )
         : null;
       const decision = resolveCompletedReentry({
         currentStage: sm.currentStage,
@@ -215,6 +221,7 @@ export class GetNextActionUseCase {
         // Byte-identical to RunLifecycleUseCase's TRIAGE route, now sharing one
         // rule definition (`shouldRouteToTriage`) with it.
         if (sm.canTransition(STAGE_TRIAGE)) {
+          sm.setTriageEvidence(feedback.detected);
           sm.setTriagePayload(feedback.payload);
           sm.transition(STAGE_TRIAGE, {
             note: NOTE_PAUSED_TRIAGE_GATE,
@@ -330,47 +337,63 @@ export class GetNextActionUseCase {
       wouldWrite
     };
 
+    let directive: DirectiveResult;
     switch (sm.currentStage) {
       case STAGE_INITIALIZED: {
-      return buildInitializedDirective(ctx);
+      directive = buildInitializedDirective(ctx);
+      break;
       }
 
       case STAGE_DISCOVERY: {
-      return await buildDiscoveryDirective(this, ctx);
+      directive = await buildDiscoveryDirective(this, ctx);
+      break;
       }
 
       case STAGE_PLAN: {
-      return await buildPlanDirective(this, ctx);
+      directive = await buildPlanDirective(this, ctx);
+      break;
       }
 
       case STAGE_APPROVAL: {
-      return await buildApprovalDirective(this, ctx);
+      directive = await buildApprovalDirective(this, ctx);
+      break;
       }
 
       case STAGE_IMPLEMENT: {
-      return await buildImplementDirective(this, ctx);
+      directive = await buildImplementDirective(this, ctx);
+      break;
       }
 
       case STAGE_QUALITY_GATE: {
-      return await buildQualityGateDirective(this, ctx);
+      directive = await buildQualityGateDirective(this, ctx);
+      break;
       }
 
       case STAGE_REVIEW: {
-      return await buildReviewDirective(this, ctx);
+      directive = await buildReviewDirective(this, ctx);
+      break;
       }
 
       case STAGE_COMMIT: {
-      return buildCommitDirective(this, ctx);
+      directive = buildCommitDirective(this, ctx);
+      break;
       }
 
       case STAGE_TRIAGE: {
-      return buildTriageDirective(this, ctx);
+      directive = buildTriageDirective(this, ctx);
+      break;
       }
 
       case STAGE_COMPLETED:
       default: {
-      return buildCompletedDirective(this, ctx);
+      directive = buildCompletedDirective(this, ctx);
+      break;
       }
     }
+
+    return {
+      ...directive,
+      triageEvidence: sm.triageEvidence.map((evidence) => evidence.toJSON())
+    };
   }
 }

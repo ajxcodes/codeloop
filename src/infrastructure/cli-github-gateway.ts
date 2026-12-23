@@ -568,7 +568,7 @@ export class CliGitHubGateway implements GitHubGateway {
 
     try {
       const jsonFields =
-        'number,title,body,state,baseRefName,headRefName,url,mergedAt,labels,mergeStateStatus,mergeable';
+        'number,title,body,state,baseRefName,headRefName,headRefOid,url,mergedAt,labels,mergeStateStatus,mergeable';
 
       const args: string[] = ['pr', 'list'];
       if (repo) args.push('--repo', repo);
@@ -595,6 +595,7 @@ export class CliGitHubGateway implements GitHubGateway {
         state?: string;
         baseRefName?: string;
         headRefName?: string;
+        headRefOid?: string;
         url?: string;
         mergedAt?: string | null;
         labels?: Array<{ name?: string } | string>;
@@ -664,6 +665,7 @@ export class CliGitHubGateway implements GitHubGateway {
         state: isMerged ? 'MERGED' : (pr.state || 'OPEN').toUpperCase(),
         baseRefName: pr.baseRefName || '',
         headRefName: pr.headRefName || '',
+        ...(pr.headRefOid ? { headRefOid: pr.headRefOid } : {}),
         url: pr.url || '',
         merged: isMerged,
         labels: prLabels,

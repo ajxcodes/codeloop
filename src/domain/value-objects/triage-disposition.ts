@@ -35,8 +35,10 @@ import { LABEL_TRIAGE_DISPOSITION } from '../output-labels';
 import { ValidationError } from '../errors';
 
 export interface TriageDispositionProps {
-  /** The pull request the disposition applies to. */
-  readonly prNumber: number;
+  /** The pull request the disposition applies to, when there is one. */
+  readonly prNumber?: number | null;
+  /** The task issue the disposition applies to (issue #573). */
+  readonly issue?: number | null;
   /** The triage action that was taken. */
   readonly action: TriageDispositionAction;
   /** ISO-8601 instant the disposition was recorded. */
@@ -46,7 +48,8 @@ export interface TriageDispositionProps {
 }
 
 export interface TriageDispositionSerialized {
-  readonly prNumber: number;
+  readonly prNumber?: number;
+  readonly issue?: number;
   readonly action: TriageDispositionAction;
   readonly recordedAt: string;
   readonly feedbackKeys: readonly string[];
@@ -60,7 +63,8 @@ export interface TriageDispositionSerialized {
  * representations.
  */
 export interface TriageDispositionFacts {
-  readonly prNumber: number;
+  readonly prNumber?: number | null;
+  readonly issue?: number | null;
   readonly action: TriageDispositionAction;
   readonly recordedAt: string;
   readonly feedbackKeys: readonly string[];
@@ -84,10 +88,18 @@ export function formatTriageDispositionLine(
   surface: TriageDispositionSurface
 ): string {
   const template = TRIAGE_DISPOSITION_LINE_TEMPLATES[surface];
+  const subject =
+    disposition.prNumber !== undefined && disposition.prNumber !== null
+      ? `PR #${disposition.prNumber}`
+      : `task #${
+          disposition.issue !== undefined && disposition.issue !== null
+            ? disposition.issue
+            : 'unknown'
+        }`;
   const values: Record<string, string> = {
     action: disposition.action,
     actionUpper: disposition.action.toUpperCase(),
-    prNumber: String(disposition.prNumber),
+    subject,
     count: String(disposition.feedbackKeys.length),
     recordedAt: disposition.recordedAt,
     label: LABEL_TRIAGE_DISPOSITION
@@ -131,7 +143,8 @@ function isTriageDispositionAction(value: unknown): value is TriageDispositionAc
 }
 
 export class TriageDisposition {
-  public readonly prNumber: number;
+  public readonly prNumber: number | null;
+  public readonly issue: number | null;
   public readonly action: TriageDispositionAction;
   public readonly recordedAt: string;
   public readonly feedbackKeys: readonly string[];
@@ -141,15 +154,36 @@ export class TriageDisposition {
       throw new ValidationError('props', props, 'TriageDisposition props must be an object.');
     }
 
+    const prNumber =
+      props.prNumber === undefined || props.prNumber === null ? null : props.prNumber;
     if (
-      typeof props.prNumber !== 'number' ||
-      !Number.isInteger(props.prNumber) ||
-      props.prNumber <= 0
+      prNumber !== null &&
+      (typeof prNumber !== 'number' || !Number.isInteger(prNumber) || prNumber <= 0)
     ) {
       throw new ValidationError(
         'prNumber',
         props.prNumber,
         'Triage disposition PR number must be a positive integer.'
+      );
+    }
+
+    const issue = props.issue === undefined || props.issue === null ? null : props.issue;
+    if (
+      issue !== null &&
+      (typeof issue !== 'number' || !Number.isInteger(issue) || issue <= 0)
+    ) {
+      throw new ValidationError(
+        'issue',
+        props.issue,
+        'Triage disposition issue must be a positive integer.'
+      );
+    }
+
+    if (prNumber === null && issue === null) {
+      throw new ValidationError(
+        'issue',
+        props.issue,
+        'Triage disposition requires a pull request or an issue anchor.'
       );
     }
 
@@ -188,7 +222,8 @@ export class TriageDisposition {
       }
     }
 
-    this.prNumber = props.prNumber;
+    this.prNumber = prNumber;
+    this.issue = issue;
     this.action = props.action;
     this.recordedAt = props.recordedAt.trim();
     this.feedbackKeys = normalizeFeedbackKeys(rawKeys);
@@ -221,7 +256,8 @@ export class TriageDisposition {
 
   public toJSON(): TriageDispositionSerialized {
     return {
-      prNumber: this.prNumber,
+      ...(this.prNumber !== null ? { prNumber: this.prNumber } : {}),
+      ...(this.issue !== null ? { issue: this.issue } : {}),
       action: this.action,
       recordedAt: this.recordedAt,
       feedbackKeys: this.feedbackKeys
@@ -247,7 +283,8 @@ export class TriageDisposition {
         return null;
       }
       return new TriageDisposition({
-        prNumber: candidate.prNumber as number,
+        prNumber: candidate.prNumber as number | undefined,
+        issue: candidate.issue as number | undefined,
         action: candidate.action as TriageDispositionAction,
         recordedAt: candidate.recordedAt as string,
         feedbackKeys: candidate.feedbackKeys
@@ -261,26 +298,34 @@ export class TriageDisposition {
    * Merges a NEW disposition into the recorded one.
    *
    * - No existing disposition → the new one.
-   * - A DIFFERENT PR → REPLACE: a different pull request is a different
-   *   subject, and the old subject's keys must not mask the new one's.
-   * - The SAME PR → the UNION of the key sets (insertion-ordered, capped), with
-   *   the new action and timestamp winning: the latest triage wins.
+   * - A DIFFERENT subject → REPLACE: a different pull request (or, when
+   *   neither carries one, a different issue) is a different subject, and the
+   *   old subject's keys must not mask the new one's.
+   * - The SAME subject → the UNION of the key sets (insertion-ordered, capped),
+   *   with the new action and timestamp winning: the latest triage wins.
    */
   public static merge(
     existing: TriageDisposition | null,
-    next: {
-      readonly prNumber: number;
-      readonly action: TriageDispositionAction;
-      readonly recordedAt: string;
-      readonly feedbackKeys: readonly string[];
-    }
+    next: TriageDispositionProps
   ): TriageDisposition {
-    if (!existing || existing.prNumber !== next.prNumber) {
+    if (!existing) {
+      return new TriageDisposition(next);
+    }
+
+    const nextPrNumber = next.prNumber === undefined ? null : next.prNumber;
+    const nextIssue = next.issue === undefined ? null : next.issue;
+    const hasAnyPr = existing.prNumber !== null || nextPrNumber !== null;
+    const sameSubject = hasAnyPr
+      ? existing.prNumber === nextPrNumber
+      : existing.issue === nextIssue;
+
+    if (!sameSubject) {
       return new TriageDisposition(next);
     }
 
     return new TriageDisposition({
-      prNumber: next.prNumber,
+      prNumber: nextPrNumber !== null ? nextPrNumber : existing.prNumber,
+      issue: nextIssue !== null ? nextIssue : existing.issue,
       action: next.action,
       recordedAt: next.recordedAt,
       feedbackKeys: [...existing.feedbackKeys, ...next.feedbackKeys]

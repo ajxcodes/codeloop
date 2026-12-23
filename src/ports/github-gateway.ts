@@ -104,6 +104,8 @@ export interface GitHubPullRequestData {
   readonly state: string; // 'OPEN' | 'MERGED' | 'CLOSED'
   readonly baseRefName: string;
   readonly headRefName: string;
+  /** The current head commit SHA, when the gateway measured it (issue #573). */
+  readonly headRefOid?: string;
   readonly url: string;
   readonly merged: boolean;
   readonly labels: readonly string[];

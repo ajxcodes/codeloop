@@ -15,6 +15,11 @@ import { IssueNumber } from '../value-objects/issue-number';
 import { WorktreeDescriptor } from '../value-objects/worktree-descriptor';
 import { TriageDisposition, TriageDispositionSerialized } from '../value-objects/triage-disposition';
 import {
+  TriageEvidence,
+  TriageEvidenceSerialized,
+  hydrateTriageEvidence
+} from '../value-objects/triage-evidence';
+import {
   WorkspaceMutationBaseline,
   isWorkspaceMutationBaseline
 } from '../value-objects/workspace-mutation';
@@ -94,6 +99,12 @@ export interface StateMachineSnapshot {
    * TRIAGE detector must see the pull request's feedback afresh.
    */
   readonly triageDisposition?: TriageDispositionSerialized | null;
+  /**
+   * The source-tagged TRIAGE evidence records (issue #573). Optional and
+   * written ONLY when non-empty, so a legacy checkpoint serializes
+   * byte-identically; the frozen record shape is ledger-ready.
+   */
+  readonly triageEvidence?: readonly TriageEvidenceSerialized[] | null;
   /**
    * The sha256 of the NORMALIZED approved plan (issue #298). A checkpoint
    * without one predates the contract and is reported UNVERIFIED, never
@@ -211,6 +222,7 @@ export class StateMachine {
   private _approvedPlanPath: string | null;
   private _triagePayload: string | null;
   private _triageDisposition: TriageDisposition | null;
+  private _triageEvidence: TriageEvidence[];
   private _createdAt: string;
   private _updatedAt: string;
   private _history: StateHistoryEntry[];
@@ -243,6 +255,7 @@ export class StateMachine {
     approvedPlanPath?: string | null;
     triagePayload?: string | null;
     triageDisposition?: TriageDisposition | null;
+    triageEvidence?: readonly (TriageEvidence | TriageEvidenceSerialized)[] | null;
     createdAt?: string;
     updatedAt?: string;
     history?: readonly StateHistoryEntry[];
@@ -274,6 +287,13 @@ export class StateMachine {
     this._approvedPlanPath = options.approvedPlanPath || null;
     this._triagePayload = options.triagePayload || null;
     this._triageDisposition = options.triageDisposition || null;
+    this._triageEvidence = [];
+    for (const item of options.triageEvidence ?? []) {
+      const parsed = item instanceof TriageEvidence ? item : TriageEvidence.fromJSON(item);
+      if (parsed) {
+        this._triageEvidence.push(parsed);
+      }
+    }
     const now = new Date().toISOString();
     this._createdAt = options.createdAt || now;
     this._updatedAt = options.updatedAt || now;
@@ -461,6 +481,11 @@ export class StateMachine {
    */
   public get triageDisposition(): TriageDisposition | null {
     return this._triageDisposition;
+  }
+
+  /** The source-tagged TRIAGE evidence records (issue #573). */
+  public get triageEvidence(): readonly TriageEvidence[] {
+    return Object.freeze([...this._triageEvidence]);
   }
 
   public get createdAt(): string {
@@ -827,6 +852,26 @@ export class StateMachine {
     this._updatedAt = new Date().toISOString();
   }
 
+  /**
+   * Replaces the recorded TRIAGE evidence (issue #573).
+   *
+   * Malformed serialized records are dropped, never thrown: the checkpoint
+   * field is tolerated the same way `fromSnapshot` tolerates it.
+   */
+  public setTriageEvidence(
+    evidence: readonly (TriageEvidence | TriageEvidenceSerialized)[] | null | undefined
+  ): void {
+    const normalized: TriageEvidence[] = [];
+    for (const item of evidence ?? []) {
+      const parsed = item instanceof TriageEvidence ? item : TriageEvidence.fromJSON(item);
+      if (parsed) {
+        normalized.push(parsed);
+      }
+    }
+    this._triageEvidence = normalized;
+    this._updatedAt = new Date().toISOString();
+  }
+
   public setMode(mode: ExecutionMode): void {
     if (!Object.values(EXECUTION_MODES).includes(mode)) {
       throw new ValidationError('mode', mode, `Invalid execution mode: ${mode}`);
@@ -971,6 +1016,7 @@ export class StateMachine {
     // A re-opened task starts with NO disposition: the tool must see the
     // pull request's feedback again, because the task is being REDONE.
     this._triageDisposition = null;
+    this._triageEvidence = [];
     this._pausedAtGate = null;
     this._pausedAtTimestamp = null;
     this._totalHumanWaitMs = 0;
@@ -1039,6 +1085,13 @@ export class StateMachine {
       approvedPlanPath: this._approvedPlanPath,
       triagePayload: this._triagePayload,
       triageDisposition: this._triageDisposition ? this._triageDisposition.toJSON() : null,
+      // Issue #573: written ONLY when non-empty, so legacy snapshots stay
+      // byte-identical.
+      ...(this._triageEvidence.length > 0
+        ? {
+            triageEvidence: Object.freeze(this._triageEvidence.map((e) => e.toJSON()))
+          }
+        : {}),
       createdAt: this._createdAt,
       updatedAt: this._updatedAt,
       history: Object.freeze([...this._history]),
@@ -1132,6 +1185,7 @@ export class StateMachine {
       approvedPlanPath,
       triagePayload,
       triageDisposition,
+      triageEvidence: hydrateTriageEvidence(snapshot.triageEvidence),
       createdAt: snapshot.createdAt,
       updatedAt: snapshot.updatedAt,
       history: snapshot.history || [],
