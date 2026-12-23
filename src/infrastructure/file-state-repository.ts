@@ -29,9 +29,139 @@ import {
   ENV_NODE_TEST_CONTEXT,
   ENV_ALLOW_WORKTREE_ISSUE_MISMATCH,
   ENV_AGYLOOP_SMOKE,
-  ENV_FLAG_ENABLED
+  ENV_FLAG_ENABLED,
+  AppendLedgerEventInput,
+  LedgerEvent,
+  LedgerEventType,
+  LedgerVerificationResult,
+  canonicalLedgerJson,
+  isStateMachineSnapshot
 } from '../domain';
 import { StateRepository } from '../ports';
+import { FileEventLedger, writeFileAtomicSync } from './file-event-ledger';
+
+const REVIEW_METADATA_KEYS = [
+  'reviewVerdict',
+  'reviewTokens',
+  'reviewSource',
+  'critiqueVerified',
+  'critiqueError',
+  'reviewRound',
+  'reviewedBaseCommit',
+  'reviewerVerdict',
+  'reviewRefutations',
+  'reviewAcEvidence',
+  'reviewCritiqueProvenance'
+] as const;
+
+const CONTEXT_EXCLUDED_KEYS = new Set([
+  'currentStage',
+  'updatedAt',
+  'pausedAtGate',
+  'pausedAtTimestamp',
+  'history',
+  'planDeviations',
+  'triageDisposition'
+]);
+
+function pickReviewMetadata(snapshot: StateMachineSnapshot | null): Record<string, unknown> {
+  if (!snapshot || !Array.isArray(snapshot.history) || snapshot.history.length === 0) {
+    return {};
+  }
+  const last = snapshot.history[snapshot.history.length - 1] as unknown as Record<string, unknown>;
+  const metadata = (last?.metadata ?? {}) as Record<string, unknown>;
+  const picked: Record<string, unknown> = {};
+  for (const key of REVIEW_METADATA_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(metadata, key)) {
+      picked[key] = metadata[key];
+    }
+  }
+  return picked;
+}
+
+function contextComparable(snapshot: StateMachineSnapshot): Record<string, unknown> {
+  const record = snapshot as unknown as Record<string, unknown>;
+  const comparable: Record<string, unknown> = {};
+  for (const key of Object.keys(record)) {
+    if (CONTEXT_EXCLUDED_KEYS.has(key)) continue;
+    comparable[key] = record[key];
+  }
+  return comparable;
+}
+
+/** Derive the ordered semantic event types for one checkpoint save. */
+function deriveStateEventTypes(
+  previous: StateMachineSnapshot,
+  next: StateMachineSnapshot
+): LedgerEventType[] {
+  const types: LedgerEventType[] = [];
+  const prevHistory = Array.isArray(previous.history) ? previous.history : [];
+  const nextHistory = Array.isArray(next.history) ? next.history : [];
+  const prevLast = prevHistory.length > 0 ? prevHistory[prevHistory.length - 1] : null;
+  const nextLast = nextHistory.length > 0 ? nextHistory[nextHistory.length - 1] : null;
+  if (
+    previous.currentStage !== next.currentStage ||
+    canonicalLedgerJson(prevLast) !== canonicalLedgerJson(nextLast)
+  ) {
+    types.push('TRANSITION');
+  }
+
+  const prevPaused = previous.pausedAtGate ?? null;
+  const nextPaused = next.pausedAtGate ?? null;
+  const prevPausedTs = previous.pausedAtTimestamp ?? null;
+  const nextPausedTs = next.pausedAtTimestamp ?? null;
+  if (nextPaused || nextPausedTs) {
+    if (prevPaused !== nextPaused || prevPausedTs !== nextPausedTs) {
+      types.push('PAUSE');
+    }
+  } else if (prevPaused || prevPausedTs) {
+    types.push('RESUME');
+  }
+
+  const prevDeviations = previous.planDeviations ?? [];
+  const nextDeviations = next.planDeviations ?? [];
+  let deviationChanged = nextDeviations.length > prevDeviations.length;
+  if (!deviationChanged) {
+    for (const record of nextDeviations) {
+      const prior = prevDeviations.find((entry) => entry.id === record.id);
+      if (prior && Boolean(prior.acknowledged) !== Boolean(record.acknowledged)) {
+        deviationChanged = true;
+        break;
+      }
+    }
+  }
+  if (deviationChanged) {
+    types.push('DEVIATION');
+  }
+
+  if (
+    canonicalLedgerJson(previous.triageDisposition ?? null) !==
+    canonicalLedgerJson(next.triageDisposition ?? null)
+  ) {
+    types.push('TRIAGE_DISPOSITION');
+  }
+
+  const prevReview = pickReviewMetadata(previous);
+  const nextReview = pickReviewMetadata(next);
+  if (
+    Object.keys(nextReview).length > 0 &&
+    canonicalLedgerJson(prevReview) !== canonicalLedgerJson(nextReview)
+  ) {
+    types.push('REVIEW_VERDICT');
+  }
+
+  if (
+    canonicalLedgerJson(contextComparable(previous)) !==
+    canonicalLedgerJson(contextComparable(next))
+  ) {
+    types.push('CONTEXT');
+  }
+
+  if (types.length === 0) {
+    types.push('STATE');
+  }
+  return types;
+}
 
 export class FileStateRepository implements StateRepository {
   private static readonly workspaceRootCache = new Map<string, string>();
@@ -173,7 +303,30 @@ export class FileStateRepository implements StateRepository {
     return this.stateFilePath;
   }
 
+  public getLedgerFilePath(): string {
+    return FileEventLedger.resolveLedgerPaths(this.stateFilePath).ledgerPath;
+  }
+
+  private ledgerTargetsFor(stateFilePath: string = this.stateFilePath): string[] {
+    const paths = FileEventLedger.resolveLedgerPaths(stateFilePath);
+    return [paths.ledgerPath, paths.headPath, paths.lockPath];
+  }
+
   public load(): StateMachineSnapshot | null {
+    const ledger = new FileEventLedger({ stateFilePath: this.stateFilePath });
+    if (ledger.exists()) {
+      const verification = ledger.verify();
+      if (!verification.ok) {
+        throw new StateStorageError(
+          this.stateFilePath,
+          'read',
+          verification.error?.message ??
+            `Ledger chain invalid at seq ${verification.seq ?? 1}`
+        );
+      }
+      return ledger.deriveSnapshot();
+    }
+
     if (!fs.existsSync(this.stateFilePath)) {
       return null;
     }
@@ -222,7 +375,11 @@ export class FileStateRepository implements StateRepository {
     const normalise = (target: string): string => this.realpathOfNearestExisting(target);
 
     const cwd = normalise(process.cwd());
-    const targets = [this.stateFilePath, ...additionalTargets].map(normalise);
+    const targets = [
+      this.stateFilePath,
+      ...this.ledgerTargetsFor(),
+      ...additionalTargets
+    ].map(normalise);
 
     const inSandbox = (target: string): boolean =>
       this.isSmokeSandboxPath(target, sandboxRoot) || this.isSmokeSandboxPath(target, legacySandboxRoot);
@@ -549,14 +706,65 @@ export class FileStateRepository implements StateRepository {
     this.validateSmokeTestIsolation('write');
     this.validateWorktreeIssueMatch(snapshot);
 
-    const dir = path.dirname(this.stateFilePath);
+    const ledger = new FileEventLedger({ stateFilePath: this.stateFilePath });
+    const ledgerExists = ledger.exists();
+    let previous: StateMachineSnapshot | null = null;
+
+    if (ledgerExists) {
+      const verification = ledger.verify();
+      if (!verification.ok) {
+        throw new StateStorageError(
+          this.stateFilePath,
+          'write',
+          verification.error?.message ??
+            `Ledger chain invalid at seq ${verification.seq ?? 1}`
+        );
+      }
+      previous = ledger.deriveSnapshot();
+    } else if (fs.existsSync(this.stateFilePath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(this.stateFilePath, 'utf8'));
+        if (isStateMachineSnapshot(parsed)) {
+          previous = parsed;
+        }
+      } catch {
+        previous = null;
+      }
+    }
+
     try {
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
+      if (!ledgerExists && previous !== null) {
+        ledger.ensureSeeded(previous);
+      }
+      if (previous === null) {
+        ledger.append({
+          type: 'INIT',
+          actor: 'cli:state',
+          stage: snapshot.currentStage || 'UNKNOWN',
+          payload: { snapshot }
+        });
+      } else {
+        const eventTypes = deriveStateEventTypes(previous, snapshot);
+        for (const type of eventTypes) {
+          ledger.append({
+            type,
+            actor: 'cli:state',
+            stage: snapshot.currentStage || 'UNKNOWN',
+            payload: {
+              snapshot,
+              ...(type === 'TRANSITION'
+                ? { from: previous.currentStage ?? null, to: snapshot.currentStage ?? null }
+                : {})
+            }
+          });
+        }
       }
       const serialized = JSON.stringify(snapshot, null, 2) + '\n';
-      fs.writeFileSync(this.stateFilePath, serialized, 'utf8');
+      writeFileAtomicSync(this.stateFilePath, serialized);
     } catch (err) {
+      if (err instanceof StateStorageError) {
+        throw err;
+      }
       throw new StateStorageError(
         this.stateFilePath,
         'write',
@@ -566,13 +774,154 @@ export class FileStateRepository implements StateRepository {
     }
   }
 
+  public appendEvent(input: AppendLedgerEventInput): LedgerEvent {
+    this.validateSmokeTestIsolation('write');
+    const ledger = new FileEventLedger({ stateFilePath: this.stateFilePath });
+    if (!ledger.exists()) {
+      if (fs.existsSync(this.stateFilePath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(this.stateFilePath, 'utf8'));
+          if (isStateMachineSnapshot(parsed)) {
+            ledger.ensureSeeded(parsed);
+          }
+        } catch {
+          // A corrupt legacy checkpoint is not evidence for an INIT seed.
+        }
+      }
+    }
+    return ledger.append(input);
+  }
+
+  public verifyLedger(): LedgerVerificationResult {
+    return new FileEventLedger({ stateFilePath: this.stateFilePath }).verify();
+  }
+
+  public listLedgerFiles(): string[] {
+    const ledgerRoot = path.join(this.workspaceRoot, DEFAULT_STATE_DIR, 'ledger');
+    const found: string[] = [];
+    const scan = (dir: string): void => {
+      if (!fs.existsSync(dir)) return;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          scan(full);
+        } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+          found.push(full);
+        }
+      }
+    };
+    scan(ledgerRoot);
+    return found.sort();
+  }
+
+  public rebuildStateFromLedger(): StateMachineSnapshot | null {
+    const ledger = new FileEventLedger({ stateFilePath: this.stateFilePath });
+    if (!ledger.exists()) {
+      return null;
+    }
+    const verification = ledger.verify();
+    if (!verification.ok) {
+      throw new StateStorageError(
+        this.stateFilePath,
+        'read',
+        verification.error?.message ?? `Ledger chain invalid at seq ${verification.seq ?? 1}`
+      );
+    }
+    const snapshot = ledger.deriveSnapshot();
+    if (snapshot === null) {
+      try {
+        if (fs.existsSync(this.stateFilePath)) {
+          fs.unlinkSync(this.stateFilePath);
+        }
+      } catch {
+        // The cache is rebuildable; a failure to clear it is not fatal here.
+      }
+      return null;
+    }
+    this.validateSmokeTestIsolation('write');
+    this.validateWorktreeIssueMatch(snapshot);
+    writeFileAtomicSync(this.stateFilePath, JSON.stringify(snapshot, null, 2) + '\n');
+    return snapshot;
+  }
+
+  /**
+   * Append a RESET event to the addressed ledger when a ledger or checkpoint
+   * exists, seeding a legacy checkpoint as INIT first. Returns true when an
+   * event was appended.
+   */
+  private appendResetEventForStatePath(
+    stateFilePath: string,
+    scope: 'root' | 'task' | 'all',
+    issue: number | null
+  ): boolean {
+    const ledgerPaths = FileEventLedger.resolveLedgerPaths(stateFilePath);
+    const ledger = new FileEventLedger({ ledgerPath: ledgerPaths.ledgerPath });
+    const hasLedger = ledger.exists();
+    const hasCheckpoint = fs.existsSync(stateFilePath);
+    if (!hasLedger && !hasCheckpoint) {
+      return false;
+    }
+
+    let stage = 'UNKNOWN';
+    let derivedIssue = issue;
+    if (hasLedger) {
+      const verification = ledger.verify();
+      if (!verification.ok) {
+        throw new StateStorageError(
+          stateFilePath,
+          'delete',
+          verification.error?.message ??
+            `Ledger chain invalid at seq ${verification.seq ?? 1}`
+        );
+      }
+      const derived = ledger.deriveSnapshot();
+      if (derived) {
+        stage = derived.currentStage || 'UNKNOWN';
+        if (derivedIssue === null && typeof derived.issue === 'number') {
+          derivedIssue = derived.issue;
+        }
+      }
+    } else if (hasCheckpoint) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(stateFilePath, 'utf8'));
+        if (isStateMachineSnapshot(parsed)) {
+          ledger.ensureSeeded(parsed);
+          stage = parsed.currentStage || 'UNKNOWN';
+          if (derivedIssue === null && typeof parsed.issue === 'number') {
+            derivedIssue = parsed.issue;
+          }
+        }
+      } catch {
+        // A corrupt legacy checkpoint is still reset; history cannot be seeded.
+      }
+    }
+
+    ledger.append({
+      type: 'RESET',
+      actor: 'cli:reset',
+      stage,
+      payload: { scope, issue: derivedIssue, snapshot: null }
+    });
+    return true;
+  }
+
   public reset(): void {
     this.validateSmokeTestIsolation('delete');
     try {
+      this.appendResetEventForStatePath(this.stateFilePath, 'root', null);
       if (fs.existsSync(this.stateFilePath)) {
         fs.unlinkSync(this.stateFilePath);
       }
     } catch (err) {
+      if (err instanceof StateStorageError) {
+        throw err;
+      }
       throw new StateStorageError(
         this.stateFilePath,
         'delete',
@@ -592,20 +941,33 @@ export class FileStateRepository implements StateRepository {
    * claim a reset it did not perform.
    */
   public resetTask(issue: number): boolean {
-    this.validateSmokeTestIsolation('delete', this.workspaceResetTargets());
     const taskFile = path.join(
       this.workspaceRoot,
       DEFAULT_STATE_DIR,
       DEFAULT_TASKS_STATE_DIR,
       `${issue}.json`
     );
+    this.validateSmokeTestIsolation('delete', [
+      ...this.workspaceResetTargets(),
+      ...this.ledgerTargetsFor(taskFile)
+    ]);
+    const ledgerPaths = FileEventLedger.resolveLedgerPaths(taskFile);
+    const ledger = new FileEventLedger({ ledgerPath: ledgerPaths.ledgerPath });
+    const hasCheckpoint = fs.existsSync(taskFile);
+    const hasLedger = ledger.exists();
+    if (!hasCheckpoint && !hasLedger) {
+      return false;
+    }
     try {
-      if (!fs.existsSync(taskFile)) {
-        return false;
+      this.appendResetEventForStatePath(taskFile, 'task', issue);
+      if (hasCheckpoint) {
+        fs.unlinkSync(taskFile);
       }
-      fs.unlinkSync(taskFile);
       return true;
     } catch (err) {
+      if (err instanceof StateStorageError) {
+        throw err;
+      }
       throw new StateStorageError(
         taskFile,
         'delete',
@@ -615,10 +977,57 @@ export class FileStateRepository implements StateRepository {
     }
   }
 
+  private issueFromTaskStatePath(statePath: string): number | null {
+    if (path.basename(path.dirname(statePath)) !== DEFAULT_TASKS_STATE_DIR) {
+      return null;
+    }
+    const base = path.basename(statePath);
+    const match = base.match(/^(\d+)\.json$/);
+    return match ? Number(match[1]) : null;
+  }
+
   public resetAll(): void {
-    this.validateSmokeTestIsolation('delete', this.workspaceResetTargets());
-    // 1. Remove root state file
     const rootStateFile = path.join(this.workspaceRoot, DEFAULT_STATE_DIR, DEFAULT_STATE_FILE);
+    const tasksDir = path.join(this.workspaceRoot, DEFAULT_STATE_DIR, DEFAULT_TASKS_STATE_DIR);
+    const statePaths = new Set<string>([rootStateFile, this.stateFilePath]);
+
+    if (fs.existsSync(tasksDir)) {
+      try {
+        for (const file of fs.readdirSync(tasksDir)) {
+          if (file.endsWith('.json')) {
+            statePaths.add(path.join(tasksDir, file));
+          }
+        }
+      } catch {
+        // Ignore directory read error
+      }
+    }
+    for (const ledgerFile of this.listLedgerFiles()) {
+      statePaths.add(FileEventLedger.resolveStatePathFromLedger(ledgerFile));
+    }
+
+    const ledgerTargets = Array.from(statePaths).flatMap((statePath) =>
+      this.ledgerTargetsFor(statePath)
+    );
+    this.validateSmokeTestIsolation('delete', [
+      ...this.workspaceResetTargets(),
+      ...ledgerTargets
+    ]);
+
+    // Append RESET to every addressed ledger before removing cache files.
+    for (const statePath of statePaths) {
+      try {
+        this.appendResetEventForStatePath(
+          statePath,
+          'all',
+          this.issueFromTaskStatePath(statePath)
+        );
+      } catch {
+        // Never let one ledger stop the purge of the remaining cache files.
+      }
+    }
+
+    // 1. Remove root state file
     try {
       if (fs.existsSync(rootStateFile)) {
         fs.unlinkSync(rootStateFile);
@@ -628,7 +1037,6 @@ export class FileStateRepository implements StateRepository {
     }
 
     // 2. Remove all task state files in tasks dir
-    const tasksDir = path.join(this.workspaceRoot, DEFAULT_STATE_DIR, DEFAULT_TASKS_STATE_DIR);
     try {
       if (fs.existsSync(tasksDir)) {
         const files = fs.readdirSync(tasksDir);
@@ -657,20 +1065,40 @@ export class FileStateRepository implements StateRepository {
   }
 
   /**
-   * Scans and returns all known task snapshots from .agyloop/tasks/*.json
-   * and the singleton snapshot from .agyloop/state.json if present.
+   * Scans and returns all known task snapshots and the singleton snapshot.
+   * Ledgers are authoritative: when one exists for a state path, its derived
+   * snapshot wins over the cache (and a ledger-only state is included even
+   * when the cache file was deleted).
    */
   public listAllStates(): StateMachineSnapshot[] {
-    const results: StateMachineSnapshot[] = [];
+    const byStatePath = new Map<string, StateMachineSnapshot | null>();
     const rootStateFile = path.join(this.workspaceRoot, DEFAULT_STATE_DIR, DEFAULT_STATE_FILE);
     const tasksDir = path.join(this.workspaceRoot, DEFAULT_STATE_DIR, DEFAULT_TASKS_STATE_DIR);
 
-    if (fs.existsSync(rootStateFile)) {
+    for (const ledgerFile of this.listLedgerFiles()) {
+      const statePath = FileEventLedger.resolveStatePathFromLedger(ledgerFile);
+      try {
+        const ledger = new FileEventLedger({ ledgerPath: ledgerFile });
+        const verification = ledger.verify();
+        if (!verification.ok) {
+          continue;
+        }
+        const derived = ledger.deriveSnapshot();
+        byStatePath.set(
+          statePath,
+          derived && derived.currentStage ? derived : null
+        );
+      } catch {
+        // Gracefully ignore corrupt or unreadable ledgers.
+      }
+    }
+
+    if (fs.existsSync(rootStateFile) && !byStatePath.has(rootStateFile)) {
       try {
         const content = fs.readFileSync(rootStateFile, 'utf8');
         const snapshot = JSON.parse(content) as StateMachineSnapshot;
         if (snapshot && snapshot.currentStage) {
-          results.push(snapshot);
+          byStatePath.set(rootStateFile, snapshot);
         }
       } catch {
         // Gracefully ignore corrupt or invalid state files
@@ -685,11 +1113,14 @@ export class FileStateRepository implements StateRepository {
             continue;
           }
           const taskFilePath = path.join(tasksDir, file);
+          if (byStatePath.has(taskFilePath)) {
+            continue;
+          }
           try {
             const content = fs.readFileSync(taskFilePath, 'utf8');
             const snapshot = JSON.parse(content) as StateMachineSnapshot;
             if (snapshot && snapshot.currentStage) {
-              results.push(snapshot);
+              byStatePath.set(taskFilePath, snapshot);
             }
           } catch {
             // Gracefully ignore corrupt or invalid task state files
@@ -700,6 +1131,12 @@ export class FileStateRepository implements StateRepository {
       }
     }
 
+    const results: StateMachineSnapshot[] = [];
+    for (const snapshot of byStatePath.values()) {
+      if (snapshot && snapshot.currentStage) {
+        results.push(snapshot);
+      }
+    }
     return results;
   }
 }

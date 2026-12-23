@@ -358,6 +358,10 @@ export const COMMAND_CAPABILITIES: Readonly<Record<string, CommandCapability>> =
   release: { dryRun: 'supported', json: 'refused' },
   yolo: { dryRun: 'supported', json: 'refused' },
   sync: { dryRun: 'supported', json: 'refused' },
+  // Issue #595: `verify` is read-only; `rebuild-state` writes the cache and has
+  // a real read-only simulation path (`--dry-run`). Neither has a JSON surface.
+  verify: { dryRun: 'refused', json: 'refused' },
+  'rebuild-state': { dryRun: 'supported', json: 'refused' },
   // `migrate-issue` (issue #557) writes GitHub (create/comment/close), so it
   // has a real read-only simulation path (`--dry-run`) and no JSON surface.
   'migrate-issue': { dryRun: 'supported', json: 'refused' }

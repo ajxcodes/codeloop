@@ -58,7 +58,7 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
     fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
   }
   fs.mkdirSync(path.join(dir, 'stub'), { recursive: true });
-  for (const name of ['codeloop.js', 'agyloop.js', 'stale-dist.js']) {
+  for (const name of ['codeloop.js', 'agyloop.js', 'stale-dist.js', 'ledger-append.js']) {
     fs.copyFileSync(path.join(ROOT, 'bin', name), path.join(dir, 'bin', name));
   }
   const hasDist = options.dist !== false;
@@ -815,6 +815,32 @@ test('refuses triage propose, approve and --feedback on stale checkouts before d
     assert.strictEqual(listRes.status, 0, listRes.stderr);
     const helpRes = spawnLauncher(fixture, 'codeloop.js', ['triage', '--help']);
     assert.strictEqual(helpRes.status, 0, helpRes.stderr);
+  } finally {
+    fs.rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test('TR-9: stale-build refusal logs a REFUSED event naming the refused command', () => {
+  const fixture = makeFixture();
+  try {
+    const res = spawnLauncher(fixture, 'codeloop.js', ['sync']);
+    assert.strictEqual(res.status, 1, res.stderr);
+    assert.ok(res.stderr.includes('npm run build'), res.stderr);
+    const ledgerPath = path.join(fixture.dir, '.agyloop', 'ledger', 'state.jsonl');
+    assert.ok(fs.existsSync(ledgerPath), `REFUSED event ledger must exist at ${ledgerPath}`);
+    const events = fs
+      .readFileSync(ledgerPath, 'utf8')
+      .trimEnd()
+      .split('\n')
+      .map((line: string) => JSON.parse(line));
+    const refused = events.find((event: any) => event.type === 'REFUSED');
+    assert.ok(refused, 'ledger must contain a REFUSED event');
+    assert.strictEqual(refused.payload.subject, 'sync');
+    assert.strictEqual(refused.schema_version, 1);
+    const { verifyLedger } = require('../bin/ledger-append.js');
+    const verification = verifyLedger(ledgerPath);
+    assert.strictEqual(verification.ok, true, JSON.stringify(verification));
+    assert.strictEqual(fs.existsSync(fixture.gitLog), false, 'no git command may run');
   } finally {
     fs.rmSync(fixture.dir, { recursive: true, force: true });
   }

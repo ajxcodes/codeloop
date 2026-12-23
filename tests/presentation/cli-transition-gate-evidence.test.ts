@@ -362,6 +362,9 @@ describe('a refused gate exit preserves filed evidence (issue #408)', () => {
         `${JSON.stringify(repaired, null, 2)}\n`,
         'utf8'
       );
+      // The ledger is authoritative once it exists; remove the gate-report
+      // audit ledger so the repaired cache is what the retry loads.
+      fs.rmSync(path.join(sandbox.dir, '.agyloop', 'ledger'), { recursive: true, force: true });
 
       const advanced = await runCliInSandboxCanonical([
         'transition',

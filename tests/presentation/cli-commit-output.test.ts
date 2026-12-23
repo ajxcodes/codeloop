@@ -694,6 +694,9 @@ describe('commit exclusions and root-scoped execution (#301)', () => {
       const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
       state.worktree = null;
       fs.writeFileSync(statePath, JSON.stringify(state, null, 2), 'utf8');
+      // The ledger is authoritative once it exists; remove it so the edited
+      // cache is what the next command loads.
+      fs.rmSync(path.join(sandbox.dir, '.agyloop', 'ledger'), { recursive: true, force: true });
       const before = gitOut(sandbox.dir, ['rev-parse', 'HEAD']).trim();
 
       const run = runCommit(sandbox);

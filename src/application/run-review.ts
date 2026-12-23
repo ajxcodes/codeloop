@@ -1249,6 +1249,16 @@ export class RunReviewUseCase {
 
     // 9. Update CodeLoop Summary.md & State Checkpoint
     if (!params.dryRun) {
+      if (this.stateRepo.appendEvent) {
+        for (const applied of refutationResolution.applied) {
+          this.stateRepo.appendEvent({
+            type: 'REFUTATION',
+            actor: 'cli:review',
+            stage: sm.currentStage,
+            payload: { ...applied }
+          });
+        }
+      }
       await this.stateRepo.save(sm.toSnapshot());
 
       // Issue #455 (invariant 3): the certification CONSUMES the round's report

@@ -217,6 +217,22 @@ export async function runGateReportCommand(cliContext: CliCommandContext): Promi
     });
     const evidencePath = gateReportRepo.save(issueForEvidence, report);
 
+    // Issue #595: append the audit-only GATE_REPORT event (best-effort; never
+    // masks a successful filing or a refusal).
+    if (stateRepo.appendEvent) {
+      try {
+        const reportRecord = report.toJSON() as unknown as Record<string, unknown>;
+        stateRepo.appendEvent({
+          type: 'GATE_REPORT',
+          actor: 'cli:gate-report',
+          stage: ctx.snapshot?.currentStage ?? stage ?? 'UNKNOWN',
+          payload: { ...reportRecord, issue: issueForEvidence, evidencePath }
+        });
+      } catch {
+        // Audit logging is best effort.
+      }
+    }
+
     if (options.json) {
       console.log(
         JSON.stringify(

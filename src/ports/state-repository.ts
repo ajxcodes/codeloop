@@ -4,7 +4,12 @@
  * Inversion of control interface for persisting and restoring StateMachine checkpoints.
  */
 
-import { StateMachineSnapshot } from '../domain';
+import {
+  StateMachineSnapshot,
+  AppendLedgerEventInput,
+  LedgerEvent,
+  LedgerVerificationResult
+} from '../domain';
 
 export interface StateRepository {
   /**
@@ -58,4 +63,11 @@ export interface StateRepository {
    * holds.
    */
   forIssue?(issue: number | string): StateRepository;
+
+  /** Event-ledger surface (issue #595). Optional so test doubles keep working. */
+  getLedgerFilePath?(): string;
+  listLedgerFiles?(): string[];
+  appendEvent?(input: AppendLedgerEventInput): LedgerEvent;
+  verifyLedger?(): LedgerVerificationResult;
+  rebuildStateFromLedger?(): StateMachineSnapshot | null;
 }
