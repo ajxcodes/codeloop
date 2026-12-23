@@ -5,7 +5,7 @@
  * Strictly prefixes all invocations with `env GITHUB_TOKEN=''` to use the authenticated local keyring.
  */
 
-import { execSync, execFileSync } from 'child_process';
+import { execSync, execFileSync, spawnSync } from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
 import {
@@ -23,6 +23,8 @@ import {
   FindPullRequestOptions,
   CreatePullRequestOptions,
   CreateLabelOptions,
+  GitHubCheckStatus,
+  GitHubCheckStatusOptions,
   formatIssueForPrompt
 } from '../ports';
 import {
@@ -55,6 +57,16 @@ import {
 
 /**
  * The severity classification of a single PR comment.
+ */
+/** The bounded timeout for a `gh pr checks` read (issue #575). */
+export const GH_CHECK_TIMEOUT_MS = 15000 as const;
+
+/**
+ * Reads a PR's check buckets via `gh pr checks --json ...` (issue #575).
+ *
+ * `gh` exits non-zero when checks fail, so a parseable JSON array is accepted
+ * regardless of exit code; an unparseable payload, spawn error or timeout
+ * raises `GitHubContextError` naming `fetchCheckStatus` (never hangs).
  */
 export interface PrCommentClassification {
   readonly category: PRCommentCategory;
@@ -1186,6 +1198,70 @@ export class CliGitHubGateway implements GitHubGateway {
       body: (entry && entry.body) || '',
       createdAt: entry && entry.created_at
     }));
+  }
+
+  /**
+   * Reads the check statuses for a pull request (issue #575).
+   */
+  public fetchCheckStatus(
+    prNumber: number,
+    options: GitHubCheckStatusOptions = {}
+  ): GitHubCheckStatus[] {
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      return [];
+    }
+    const args: string[] = [
+      'pr',
+      'checks',
+      String(prNumber),
+      '--json',
+      'bucket,name,state,link,completedAt'
+    ];
+    if (options.requiredOnly === true) {
+      args.push('--required');
+    }
+    const result = spawnSync('gh', args, {
+      cwd: options.cwd,
+      encoding: 'utf8',
+      timeout: GH_CHECK_TIMEOUT_MS,
+      env: { ...process.env, GITHUB_TOKEN: '' }
+    });
+    if (result.error) {
+      throw new GitHubContextError(
+        `fetchCheckStatus #${prNumber}`,
+        { prNumber, cwd: options.cwd },
+        result.error
+      );
+    }
+    const stdout = (result.stdout || '').trim();
+    if (stdout.length > 0) {
+      try {
+        const parsed = JSON.parse(stdout);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter((entry) => entry && typeof entry === 'object')
+            .map((entry) => ({
+              name: typeof entry.name === 'string' ? entry.name : '',
+              state: typeof entry.state === 'string' ? entry.state : '',
+              bucket: typeof entry.bucket === 'string' ? entry.bucket.toLowerCase() : '',
+              ...(typeof entry.link === 'string' ? { link: entry.link } : {}),
+              ...(typeof entry.completedAt === 'string'
+                ? { completedAt: entry.completedAt }
+                : {})
+            }));
+        }
+      } catch {
+        // Fall through to the named error below.
+      }
+    }
+    const detail =
+      (result.stderr || '').trim() ||
+      (result.status !== null ? `gh pr checks exited ${result.status}` : 'gh pr checks failed');
+    throw new GitHubContextError(
+      `fetchCheckStatus #${prNumber}`,
+      { prNumber, cwd: options.cwd },
+      new Error(detail)
+    );
   }
 
   public static formatIssueForPrompt(issueData: GitHubIssueData | null): string {

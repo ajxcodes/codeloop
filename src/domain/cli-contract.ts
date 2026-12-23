@@ -456,6 +456,9 @@ export const FLAG_KEEP_WORKTREE = '--keep-worktree' as const;
 
 export const FLAG_JSON = '--json' as const;
 
+/** The concise `status --simple` surface (issue #575). */
+export const FLAG_SIMPLE = '--simple' as const;
+
 export const FLAG_FORCE = '--force' as const;
 
 export const FLAG_FORCE_SHORT = '-f' as const;
@@ -493,6 +496,7 @@ export const CLI_FLAGS = Object.freeze({
   NO_WORKTREE: FLAG_NO_WORKTREE,
   KEEP_WORKTREE: FLAG_KEEP_WORKTREE,
   JSON: FLAG_JSON,
+  SIMPLE: FLAG_SIMPLE,
   FORCE: FLAG_FORCE,
   FORCE_SHORT: FLAG_FORCE_SHORT,
   QUARANTINE: FLAG_QUARANTINE,

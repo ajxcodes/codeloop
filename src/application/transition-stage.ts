@@ -6,6 +6,7 @@
 
 import {
   StateMachine,
+  TriageEntry,
   StageName,
   ExecutionMode,
   MODE_STANDARD,
@@ -18,7 +19,9 @@ import {
   STAGE_QUALITY_GATE,
   STAGE_REVIEW,
   STAGE_COMMIT,
+  STAGE_AWAIT_CI,
   STAGE_COMPLETED,
+  STAGE_TRIAGE,
   SUMMARY_STAGE_DISCOVERY,
   SUMMARY_STAGE_PLAN_REVIEW,
   SUMMARY_STAGE_PLAN_APPROVAL,
@@ -26,6 +29,7 @@ import {
   SUMMARY_STAGE_QUALITY_GATES,
   SUMMARY_STAGE_AI_REVIEW,
   SUMMARY_STAGE_COMMIT_PR,
+  SUMMARY_STAGE_AWAIT_CI,
   SUMMARY_STATUS_PENDING,
   SUMMARY_STATUS_IN_PROGRESS,
   SUMMARY_STATUS_COMPLETED,
@@ -365,6 +369,31 @@ export class TransitionStageUseCase {
     // the on-disk checkpoint is byte-identical on the failure path either way.
     sm.transition(params.targetStage, transitionMetadata);
 
+    // Issue #575: record the AWAIT_CI entry decision on the exit transition.
+    if (
+      targetStageStr === STAGE_TRIAGE &&
+      (prevStage === STAGE_AWAIT_CI || (prevStage === STAGE_COMPLETED && sm.ciWatch !== null))
+    ) {
+      const keys = [...new Set(sm.triageEvidence.map((evidence) => evidence.key))];
+      sm.setTriageEntry(
+        new TriageEntry({
+          decision: 'accepted',
+          evidenceKeys: keys,
+          recordedAt: new Date().toISOString()
+        })
+      );
+    }
+    if (targetStageStr === STAGE_COMPLETED && prevStage === STAGE_AWAIT_CI) {
+      const keys = [...new Set(sm.triageEvidence.map((evidence) => evidence.key))];
+      sm.setTriageEntry(
+        new TriageEntry({
+          decision: 'declined',
+          evidenceKeys: keys,
+          recordedAt: new Date().toISOString()
+        })
+      );
+    }
+
     // Issue #348 (guard order fixed by #369): the target contract runs AFTER
     // `sm.transition`, so an ILLEGAL hop still raises `InvalidTransitionError`
     // — the class an operator uses to tell "wrong stage" from "wrong plan".
@@ -646,6 +675,7 @@ export class TransitionStageUseCase {
             [STAGE_QUALITY_GATE]: SUMMARY_STAGE_QUALITY_GATES,
             [STAGE_REVIEW]: SUMMARY_STAGE_AI_REVIEW,
             [STAGE_COMMIT]: SUMMARY_STAGE_COMMIT_PR,
+            [STAGE_AWAIT_CI]: SUMMARY_STAGE_AWAIT_CI,
             [STAGE_COMPLETED]: SUMMARY_STAGE_COMMIT_PR
           };
 
@@ -809,6 +839,29 @@ export class TransitionStageUseCase {
               status: statusMap[targetStageStr] || SUMMARY_STATUS_IN_PROGRESS,
               round: targetRound,
               notes: (params.metadata?.note as string) || undefined
+            });
+          }
+
+          // Issue #575: exit the AWAIT_CI row with the CI outcome, finalizing
+          // when the transition lands at COMPLETED. A COMPLETED -> TRIAGE
+          // re-entry with a watch also refreshes the row.
+          if (
+            (prevStage === STAGE_AWAIT_CI &&
+              (targetStageStr === STAGE_COMPLETED || targetStageStr === STAGE_TRIAGE)) ||
+            (prevStage === STAGE_COMPLETED &&
+              targetStageStr === STAGE_TRIAGE &&
+              sm.ciWatch !== null)
+          ) {
+            const watch = sm.ciWatch;
+            const ciStatus =
+              watch && (watch.status === 'failed' || watch.status === 'timed_out')
+                ? SUMMARY_STATUS_FAILED
+                : SUMMARY_STATUS_COMPLETED;
+            this.planGenerator.updateSummaryLog(resolvedPlan.summaryPath, {
+              stage: SUMMARY_STAGE_AWAIT_CI,
+              status: ciStatus,
+              ciStatus: watch ? watch.status : null,
+              ...(targetStageStr === STAGE_COMPLETED ? { finalize: true } : {})
             });
           }
 

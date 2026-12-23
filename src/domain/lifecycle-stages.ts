@@ -31,6 +31,8 @@ export const STAGE_REVIEW = 'REVIEW' as const;
 
 export const STAGE_COMMIT = 'COMMIT' as const;
 
+export const STAGE_AWAIT_CI = 'AWAIT_CI' as const;
+
 export const STAGE_COMPLETED = 'COMPLETED' as const;
 
 export const STAGE_TRIAGE = 'TRIAGE' as const;
@@ -45,6 +47,7 @@ export const STAGES = Object.freeze({
   QUALITY_GATE: STAGE_QUALITY_GATE,
   REVIEW: STAGE_REVIEW,
   COMMIT: STAGE_COMMIT,
+  AWAIT_CI: STAGE_AWAIT_CI,
   COMPLETED: STAGE_COMPLETED,
   TRIAGE: STAGE_TRIAGE
 });
@@ -56,8 +59,8 @@ export type StageName = typeof STAGES[keyof typeof STAGES];
 /**
  * Which lifecycle sources may reach which lifecycle targets.
  *
- * `COMPLETED` is intentionally reachable ONLY from `COMMIT` and `TRIAGE` — the two
- * verified pipeline ends, both of which have passed `QUALITY_GATE` and `REVIEW`.
+ * `COMPLETED` is intentionally reachable ONLY from `COMMIT`, `AWAIT_CI` and `TRIAGE` — the
+ * verified pipeline ends, all of which have passed `QUALITY_GATE` and `REVIEW`.
  * The honest restore path from `COMPLETED` back to itself is
  * `COMPLETED -> REVIEW -> COMMIT -> COMPLETED` (3 legal hops, per COMPLETED's own
  * target list below), so an operator who genuinely completed a task can always
@@ -87,7 +90,8 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<StageName, readonly StageName[
   // re-approve the broken bytes.
   [STAGE_QUALITY_GATE]: Object.freeze([STAGE_REVIEW, STAGE_IMPLEMENT, STAGE_PLAN, STAGE_TRIAGE]), // IMPLEMENT allowed if gates fail
   [STAGE_REVIEW]: Object.freeze([STAGE_COMMIT, STAGE_IMPLEMENT, STAGE_TRIAGE]), // IMPLEMENT allowed if review changes required
-  [STAGE_COMMIT]: Object.freeze([STAGE_COMPLETED, STAGE_QUALITY_GATE, STAGE_IMPLEMENT, STAGE_PLAN, STAGE_TRIAGE]),
+  [STAGE_COMMIT]: Object.freeze([STAGE_AWAIT_CI, STAGE_COMPLETED, STAGE_QUALITY_GATE, STAGE_IMPLEMENT, STAGE_PLAN, STAGE_TRIAGE]),
+  [STAGE_AWAIT_CI]: Object.freeze([STAGE_COMPLETED, STAGE_TRIAGE]),
   [STAGE_COMPLETED]: Object.freeze([
     STAGE_INITIALIZED,
     STAGE_DISCOVERY,
@@ -124,6 +128,7 @@ export const LIFECYCLE_STAGE_ORDER: readonly StageName[] = Object.freeze([
   STAGE_QUALITY_GATE,
   STAGE_REVIEW,
   STAGE_COMMIT,
+  STAGE_AWAIT_CI,
   STAGE_COMPLETED,
   STAGE_TRIAGE
 ]);

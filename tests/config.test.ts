@@ -210,4 +210,23 @@ describe('Configuration & Model Routing Engine (TypeScript)', () => {
     assert.ok(models.some((m: { tier: string }) => m.tier === 'flash'));
     assert.ok(models.some((m: { tier: string }) => m.tier === 'flash_lite'));
   });
+
+  test('loadConfig supplies ci defaults and rejects invalid ci values', () => {
+    const loaded = loadConfig({ workspaceDir: tempDir });
+    assert.strictEqual(loaded.ci.requiredOnly, false);
+    assert.strictEqual(loaded.ci.intervalSeconds, 30);
+    assert.strictEqual(loaded.ci.graceSeconds, 30);
+    assert.strictEqual(loaded.ci.timeoutSeconds, 900);
+
+    const invalidPath = path.join(tempDir, 'invalid-ci.json');
+    fs.writeFileSync(
+      invalidPath,
+      JSON.stringify({ ci: { intervalSeconds: 0 } }),
+      'utf8'
+    );
+    assert.throws(
+      () => loadConfig({ workspaceDir: tempDir, customPath: invalidPath }),
+      /ci\./
+    );
+  });
 });

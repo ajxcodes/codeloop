@@ -75,6 +75,7 @@ export const STAGE_COLOR_CODES: Readonly<Record<string, string>> = Object.freeze
   QUALITY_GATE: '36',     // Cyan
   REVIEW: '34',           // Blue
   COMMIT: '32',           // Green
+  AWAIT_CI: '36',         // Cyan
   COMPLETED: '32;1',      // Bold Green
   TRIAGE: '33;1'          // Bold Yellow
 });

@@ -88,7 +88,11 @@ export interface NextActionResult {
    *   command yourself (no payload, no dispatch);
    * - `completed` / `preflight`: idle and pre-flight reports, nothing to run.
    */
-  readonly actionType: 'subagent' | 'human_gate' | 'completed' | 'preflight' | 'advance';
+  readonly actionType: 'subagent' | 'human_gate' | 'completed' | 'preflight' | 'advance' | 'wait';
+  /** Seconds until the next CI check poll (issue #575, `actionType: 'wait'`). */
+  readonly retryAfterSeconds?: number;
+  /** A visible warning (e.g. CI watch timeout, issue #575). */
+  readonly warning?: string;
   readonly role?: string;
   readonly title: string;
   readonly description: string;

@@ -24,6 +24,8 @@ export interface CliOptions {
   noSync: boolean;
   keepWorktree: boolean;
   json: boolean;
+  /** Concise `status --simple` surface (issue #575). */
+  simple: boolean;
   baseBranch: string | null;
   phaseBranch: string | null;
   worktreeSubcommand: string | null;

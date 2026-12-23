@@ -118,6 +118,19 @@ export interface GitHubGatewayOptions {
   readonly cwd?: string;
 }
 
+/** A single check status reported by `gh pr checks` (issue #575). */
+export interface GitHubCheckStatus {
+  readonly name: string;
+  readonly state: string;
+  readonly bucket: string;
+  readonly link?: string | null;
+  readonly completedAt?: string | null;
+}
+
+export interface GitHubCheckStatusOptions extends GitHubGatewayOptions {
+  readonly requiredOnly?: boolean;
+}
+
 export interface FindPullRequestOptions extends GitHubGatewayOptions {
   readonly issueNumber?: number | string;
   readonly headBranch?: string;
@@ -332,6 +345,17 @@ export interface GitHubGateway {
   listMilestones?(
     options?: GitHubGatewayOptions
   ): Promise<readonly string[]> | readonly string[];
+
+  /**
+   * Fetches the PR's check statuses (`gh pr checks`, issue #575).
+   *
+   * Optional, matching this port's capability convention. Callers treat an
+   * absent method as a transient failure rather than assuming no checks.
+   */
+  fetchCheckStatus?(
+    prNumber: number,
+    options?: GitHubCheckStatusOptions
+  ): Promise<readonly GitHubCheckStatus[]> | readonly GitHubCheckStatus[];
 
   /** Lists an issue's comments with author and original date (issue #557). */
   listIssueComments?(

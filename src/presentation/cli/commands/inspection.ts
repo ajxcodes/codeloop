@@ -4,7 +4,7 @@ import { readPersistedGatePause } from '../gate-pause';
 import { formatStageBadge } from '../formatting';
 import { RESUME_COMMAND } from '../parsing';
 import type { RecordedPullRequest } from '../../../domain';
-import { StateMachine, IssueNumber, EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TriageDisposition, TriageProposal, hydrateTriageEvidence, STAGE_COMPLETED, formatTriageDispositionLine, GATE_CIRCUIT_BREAKER, LABEL_REVIEW_DISPATCHES, LABEL_DISCOVERY_DISPATCHES, LABEL_PLAN_DISPATCHES, LABEL_IMPLEMENT_DISPATCHES, LABEL_PLAN_EMPTY_PARKS, LABEL_TRIAGE_EVIDENCE } from '../../../domain';
+import { StateMachine, IssueNumber, EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TriageDisposition, TriageProposal, TriageEntry, CiWatch, hydrateTriageEvidence, STAGE_COMPLETED, STAGE_AWAIT_CI, formatTriageDispositionLine, formatCiTimeoutWarning, GATE_CIRCUIT_BREAKER, LABEL_REVIEW_DISPATCHES, LABEL_DISCOVERY_DISPATCHES, LABEL_PLAN_DISPATCHES, LABEL_IMPLEMENT_DISPATCHES, LABEL_PLAN_EMPTY_PARKS, LABEL_TRIAGE_EVIDENCE } from '../../../domain';
 import { GetPipelineStatusUseCase, assessApprovedPlanIntegrity, ListModelsUseCase } from '../../../application';
 import * as fs from 'fs';
 import type { CliCommandContext } from '../context';
@@ -138,6 +138,28 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
     const triageEvidence = hydrateTriageEvidence(
       result.resolvedSnapshot?.triageEvidence
     );
+    const ciWatch = CiWatch.fromJSON(result.resolvedSnapshot?.ciWatch);
+    const triageEntry = TriageEntry.fromJSON(result.resolvedSnapshot?.triageEntry);
+    const SIMPLE_STEPS: Record<string, string> = {
+      INITIALIZED: 'Initialized',
+      DISCOVERY: 'Discovery',
+      PLAN: 'Plan',
+      APPROVAL: 'Approval',
+      IMPLEMENT: 'Implement',
+      QUALITY_GATE: 'Quality Gate',
+      REVIEW: 'Review',
+      COMMIT: 'Commit',
+      AWAIT_CI: 'Check',
+      COMPLETED: 'Completed',
+      TRIAGE: 'Triage'
+    };
+    const simpleStep = SIMPLE_STEPS[result.status.currentStage] ?? result.status.currentStage;
+    const simpleFlag =
+      result.status.currentStage === STAGE_AWAIT_CI
+        ? ciWatch?.status === 'failed'
+          ? 'CI failed'
+          : 'waiting on CI'
+        : null;
     // Issue #315 (AC-9 / G7): `stateFilePath` is the RESOLUTION TARGET, which
     // may not exist yet on a fresh install. Printing it as `Checkpoint :` was
     // a report naming a file that did not exist, so the text path says so and
@@ -230,6 +252,9 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
             // Issue #573: the source-tagged evidence records (always an array;
             // legacy checkpoints report []).
             triageEvidence: triageEvidence.map((evidence) => evidence.toJSON()),
+            ciWatch: ciWatch ? ciWatch.toJSON() : null,
+            triageEntry: triageEntry ? triageEntry.toJSON() : null,
+            ...(options.simple ? { simple: { step: simpleStep, flag: simpleFlag } } : {}),
             pendingProposal,
             lastTriageApproval,
             reviewDispatchCount: result.status.reviewDispatchCount,
@@ -273,6 +298,16 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
       return EXIT_CODE_SUCCESS;
     }
 
+    if (options.simple) {
+      console.log('\n=== CodeLoop: Status ===');
+      console.log(`Step : ${simpleStep}`);
+      if (simpleFlag !== null) {
+        console.log(`Flag : ${simpleFlag}`);
+      }
+      console.log('');
+      return EXIT_CODE_SUCCESS;
+    }
+
     console.log('\n=== CodeLoop: Pipeline Status ===');
     console.log(`Current Stage : ${formatStageBadge(result.status.currentStage)}`);
     console.log(`Execution Mode: ${result.status.mode}`);
@@ -307,6 +342,27 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
       const summary = evidence.summary.replace(/\s+/g, ' ').trim();
       console.log(
         `${LABEL_TRIAGE_EVIDENCE} : ${evidence.source} ${evidence.key} — ${summary}`
+      );
+    }
+
+    if (ciWatch) {
+      console.log(
+        `CI Watch      : status=${ciWatch.status}, headSha=${ciWatch.headSha ?? 'none'}, checks=${ciWatch.checks.length}, timedOut=${ciWatch.timedOut}`
+      );
+      if (ciWatch.timedOut || ciWatch.lastError) {
+        console.log(
+          `CI Warning    : ${
+            ciWatch.timedOut
+              ? formatCiTimeoutWarning(ciWatch.status, ciWatch.lastError)
+              : ciWatch.lastError
+          }`
+        );
+      }
+    }
+
+    if (triageEntry) {
+      console.log(
+        `Triage Entry  : ${triageEntry.decision} (keys: ${triageEntry.evidenceKeys.length}, recordedAt: ${triageEntry.recordedAt})`
       );
     }
 

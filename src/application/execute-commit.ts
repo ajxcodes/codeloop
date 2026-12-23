@@ -17,6 +17,7 @@ import {
   StateMachine,
   StageName,
   STAGE_COMMIT,
+  STAGE_AWAIT_CI,
   STAGE_COMPLETED,
   STAGE_IMPLEMENT,
   STAGE_PLAN,
@@ -25,7 +26,12 @@ import {
   NOTE_COMMIT_AUTO_APPROVED,
   PROMPT_CONFIRM_COMMIT,
   SUMMARY_STAGE_COMMIT_PR,
+  SUMMARY_STAGE_AWAIT_CI,
   SUMMARY_STATUS_COMPLETED,
+  SUMMARY_STATUS_IN_PROGRESS,
+  NOTE_PR_CREATED_WAITING_FOR_CI,
+  NOTE_PR_EXISTS_WAITING_FOR_CI,
+  CiWatch,
   CommitMessage,
   CommitExecutionError,
   InvalidTransitionError,
@@ -130,6 +136,8 @@ export interface ExecuteCommitResult {
   readonly commitCwd: string;
   /** Whether `commitCwd` is an isolated worktree or the workspace root. */
   readonly worktreeMode: 'isolated' | 'root';
+  /** True when the run moved to AWAIT_CI waiting on the delivery PR's checks. */
+  readonly awaitingCi?: boolean;
 }
 
 export class ExecuteCommitUseCase {
@@ -549,18 +557,41 @@ export class ExecuteCommitUseCase {
       status: prCreated ? 'created' : prExists ? 'existing' : 'missing'
     });
 
-    // Advance StateMachine
-    const transitionNote = isYolo ? NOTE_COMMIT_AUTO_APPROVED : NOTE_COMMIT_CONFIRMED;
+    // Issue #575: a delivery PR that was created or already exists waits on
+    // CI in AWAIT_CI; a commit with no PR keeps the COMPLETED + missing path.
+    const awaitingCi = prCreated || prExists;
+    const targetStage = awaitingCi ? STAGE_AWAIT_CI : STAGE_COMPLETED;
+    const transitionNote = prCreated
+      ? NOTE_PR_CREATED_WAITING_FOR_CI
+      : prExists
+        ? NOTE_PR_EXISTS_WAITING_FOR_CI
+        : isYolo
+          ? NOTE_COMMIT_AUTO_APPROVED
+          : NOTE_COMMIT_CONFIRMED;
     const waitBefore = sm.totalHumanWaitMs;
     // Issue #315 (AC-13 / #318.1): the COMMIT gate's confirmation wait is
-    // consumed HERE, before the terminal transition. `transition()` would also
+    // consumed HERE, before the exit transition. `transition()` would also
     // resume a human-gate pause (COMPLETED is terminal), but doing it explicitly
     // makes the value read below independent of that internal ordering — and
     // makes an abandoned-but-recorded pause impossible to skip.
     if (sm.pausedAtGate === GATE_COMMIT) {
       sm.resumeFromGate();
     }
-    sm.transition(STAGE_COMPLETED, {
+    if (awaitingCi) {
+      sm.setCiWatch(
+        new CiWatch({
+          headSha: null,
+          status: 'pending',
+          checks: [],
+          startedAt: new Date().toISOString(),
+          completedAt: null,
+          timedOut: false,
+          fetchedAt: null,
+          lastError: null
+        })
+      );
+    }
+    sm.transition(targetStage, {
       note: transitionNote,
       commitHash,
       commitMessage: commitMessage.toSingleLine()
@@ -665,7 +696,7 @@ export class ExecuteCommitUseCase {
       });
       const summaryPath = planLoc?.summaryPath;
       if (summaryPath) {
-        summaryUpdated = this.planGenerator.updateSummaryLog(summaryPath, {
+        const commitSummaryUpdated = this.planGenerator.updateSummaryLog(summaryPath, {
           stage: SUMMARY_STAGE_COMMIT_PR,
           status: SUMMARY_STATUS_COMPLETED,
           duration: formatStageDuration(commitGateWaitMs),
@@ -676,10 +707,18 @@ export class ExecuteCommitUseCase {
           commitHash,
           commitMessage: commitMessage.toSingleLine(),
           commitTimestamp: new Date().toISOString(),
-          // Issue #284 (AC2): reaching COMPLETED is the last chance to make an
-          // unrecorded row honest. Nothing may survive as PENDING/IN PROGRESS.
-          finalize: true
+          // Issue #575: an AWAIT_CI exit is not terminal yet — the Await CI row
+          // is written IN PROGRESS below; the final COMPLETED path finalizes.
+          ...(awaitingCi ? { finalize: false } : { finalize: true })
         });
+        summaryUpdated = commitSummaryUpdated;
+        if (awaitingCi) {
+          const ciSummaryUpdated = this.planGenerator.updateSummaryLog(summaryPath, {
+            stage: SUMMARY_STAGE_AWAIT_CI,
+            status: SUMMARY_STATUS_IN_PROGRESS
+          });
+          summaryUpdated = commitSummaryUpdated || ciSummaryUpdated;
+        }
       }
     }
 
@@ -704,7 +743,8 @@ export class ExecuteCommitUseCase {
       pushError,
       fallbackUsed,
       commitCwd: cwd,
-      worktreeMode
+      worktreeMode,
+      awaitingCi
     };
   }
 

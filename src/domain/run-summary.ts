@@ -25,6 +25,8 @@ export const SUMMARY_STAGE_AI_REVIEW = 'AI Review' as const;
 
 export const SUMMARY_STAGE_COMMIT_PR = 'Commit / PR' as const;
 
+export const SUMMARY_STAGE_AWAIT_CI = 'Await CI' as const;
+
 
 export const SUMMARY_STATUS_PENDING = 'PENDING' as const;
 

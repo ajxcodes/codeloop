@@ -38,7 +38,11 @@ import {
   DEFAULT_OPENCODE_MODEL,
   isRunnerType,
   TRIAGE_REQUIRE_APPROVAL_DEFAULT,
-  TRIAGE_REQUIRE_APPROVAL_MODES
+  TRIAGE_REQUIRE_APPROVAL_MODES,
+  DEFAULT_CI_REQUIRED_ONLY,
+  DEFAULT_CI_INTERVAL_SECONDS,
+  DEFAULT_CI_GRACE_SECONDS,
+  DEFAULT_CI_TIMEOUT_SECONDS
 } from '../domain';
 
 export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
@@ -66,7 +70,13 @@ export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
     tokenBudgetThreshold: DEFAULT_CB_TOKEN_BUDGET_THRESHOLD,
     actionOnTrip: CB_ACTION_PAUSE_FOR_HUMAN
   }),
-  triage: Object.freeze({ requireApproval: TRIAGE_REQUIRE_APPROVAL_DEFAULT })
+  triage: Object.freeze({ requireApproval: TRIAGE_REQUIRE_APPROVAL_DEFAULT }),
+  ci: Object.freeze({
+    requiredOnly: DEFAULT_CI_REQUIRED_ONLY,
+    intervalSeconds: DEFAULT_CI_INTERVAL_SECONDS,
+    graceSeconds: DEFAULT_CI_GRACE_SECONDS,
+    timeoutSeconds: DEFAULT_CI_TIMEOUT_SECONDS
+  })
 });
 
 export function deepMerge<T extends Record<string, unknown>>(target: T, source: unknown): T {
@@ -219,11 +229,13 @@ export class FileConfigRepository implements ConfigRepository {
         ...DEFAULT_CONFIG.circuitBreakers,
         ...(resolved.circuitBreakers || {})
       },
-      triage: { ...DEFAULT_CONFIG.triage, ...(resolved.triage || {}) }
+      triage: { ...DEFAULT_CONFIG.triage, ...(resolved.triage || {}) },
+      ci: { ...DEFAULT_CONFIG.ci, ...(resolved.ci || {}) }
     };
 
     this.validateCircuitBreakers(resolved.circuitBreakers);
     this.validateTriageConfig(resolved.triage);
+    this.validateCiConfig(resolved.ci);
 
     return resolved;
   }
@@ -324,6 +336,22 @@ export class FileConfigRepository implements ConfigRepository {
         triage.requireApproval,
         `Must be one of: ${TRIAGE_REQUIRE_APPROVAL_MODES.join(', ')}`
       );
+    }
+  }
+
+  private validateCiConfig(ci?: CodeLoopConfig['ci']): void {
+    if (!ci) return;
+    if (ci.requiredOnly !== undefined && typeof ci.requiredOnly !== 'boolean') {
+      throw new ValidationError('ci.requiredOnly', ci.requiredOnly, 'Must be a boolean');
+    }
+    for (const field of ['intervalSeconds', 'graceSeconds', 'timeoutSeconds'] as const) {
+      const value = ci[field];
+      if (
+        value !== undefined &&
+        (typeof value !== 'number' || !Number.isFinite(value) || value <= 0)
+      ) {
+        throw new ValidationError(`ci.${field}`, value, 'Must be a positive number');
+      }
     }
   }
 

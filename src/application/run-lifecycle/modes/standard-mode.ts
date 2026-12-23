@@ -1,6 +1,6 @@
 import { RunLifecycleParams, RunLifecycleResult } from '../types';
 import type { PreFlightCheckResult } from '../../../domain';
-import { StateMachine, STAGE_INITIALIZED, STAGE_DISCOVERY, STAGE_APPROVAL, MODE_STANDARD, GATE_APPROVAL, NOTE_PAUSED_APPROVAL_GATE, STAGE_COMPLETED, NOTE_ALREADY_COMPLETED, STAGE_IMPLEMENT, NOTE_GATES_VACUOUS_STANDARD, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT, StageName, NOTE_LIFECYCLE_COMPLETED, NOTE_PAUSED_COMMIT_GATE, GATE_COMMIT } from '../../../domain';
+import { StateMachine, STAGE_INITIALIZED, STAGE_DISCOVERY, STAGE_APPROVAL, MODE_STANDARD, GATE_APPROVAL, NOTE_PAUSED_APPROVAL_GATE, STAGE_COMPLETED, NOTE_ALREADY_COMPLETED, STAGE_IMPLEMENT, NOTE_GATES_VACUOUS_STANDARD, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT, STAGE_AWAIT_CI, StageName, NOTE_LIFECYCLE_COMPLETED, NOTE_PAUSED_COMMIT_GATE, GATE_COMMIT, NOTE_PR_CREATED_WAITING_FOR_CI, NOTE_PR_EXISTS_WAITING_FOR_CI } from '../../../domain';
 import { StartImplementationResult } from '../../start-implementation';
 import { QualityGateRunResult } from '../../run-quality-gate';
 import { RunReviewResult } from '../../run-review';
@@ -217,7 +217,13 @@ export async function runStandardMode(runner: LifecycleModeRunner,
         draftCommitResult: draftResult,
         executeCommitResult: execResult,
         worktree: execResult.success ? null : worktree,
-        message: NOTE_LIFECYCLE_COMPLETED
+        message: execResult.success
+          ? execResult.currentStage === STAGE_AWAIT_CI
+            ? execResult.prCreated
+              ? NOTE_PR_CREATED_WAITING_FOR_CI
+              : NOTE_PR_EXISTS_WAITING_FOR_CI
+            : NOTE_LIFECYCLE_COMPLETED
+          : 'Commit not executed.'
       };
     }
 
@@ -249,7 +255,13 @@ export async function runStandardMode(runner: LifecycleModeRunner,
         draftCommitResult: draftResult,
         executeCommitResult: execResult,
         worktree: execResult.success ? null : worktree,
-        message: execResult.success ? NOTE_LIFECYCLE_COMPLETED : NOTE_PAUSED_COMMIT_GATE
+        message: execResult.success
+          ? execResult.currentStage === STAGE_AWAIT_CI
+            ? execResult.prCreated
+              ? NOTE_PR_CREATED_WAITING_FOR_CI
+              : NOTE_PR_EXISTS_WAITING_FOR_CI
+            : NOTE_LIFECYCLE_COMPLETED
+          : NOTE_PAUSED_COMMIT_GATE
       };
     }
 

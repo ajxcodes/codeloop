@@ -201,7 +201,7 @@ describe('T9.2: one colour policy decides every render (AC-3.1/3.3)', () => {
     assert.strictEqual(shouldColorize(tty, { TERM: 'dumb' }), false);
 
     // The palette covers every stage badge the CLI can render.
-    for (const stage of ['INITIALIZED', 'DISCOVERY', 'PLAN', 'APPROVAL', 'IMPLEMENT', 'QUALITY_GATE', 'REVIEW', 'COMMIT', 'COMPLETED', 'TRIAGE']) {
+    for (const stage of ['INITIALIZED', 'DISCOVERY', 'PLAN', 'APPROVAL', 'IMPLEMENT', 'QUALITY_GATE', 'REVIEW', 'COMMIT', 'AWAIT_CI', 'COMPLETED', 'TRIAGE']) {
       assert.ok(STAGE_COLOR_CODES[stage], `missing colour code for ${stage}`);
     }
   });

@@ -121,6 +121,8 @@ export interface SummaryUpdateData {
   };
   readonly buildStatus?: string;
   readonly testsStatus?: string;
+  /** The CI watch outcome (issue #575). Tri-state: undefined leaves untouched. */
+  readonly ciStatus?: string | null;
   readonly reviewNote?: string;
   /**
    * ONE review note PER ROUND (issue #284, AC6; re-scoped by issue #376, AC17).

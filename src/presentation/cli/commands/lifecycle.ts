@@ -217,6 +217,12 @@ export async function runNextCommand(cliContext: CliCommandContext): Promise<num
   }
   console.log(`Description   : ${truthful.description}`);
   console.log(`Summary       : ${truthful.humanSummary}`);
+  if (truthful.actionType === 'wait' && typeof truthful.retryAfterSeconds === 'number') {
+    console.log(`Retry After   : ${truthful.retryAfterSeconds}s`);
+  }
+  if (truthful.warning) {
+    console.log(`Warning       : ${truthful.warning}`);
+  }
   // Issue #389: a measured write outside the stage's scope must be visible
   // in the human-readable directive, not only in `--json`.
   if (truthful.stageFindings && truthful.stageFindings.length > 0) {
