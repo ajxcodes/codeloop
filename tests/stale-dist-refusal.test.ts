@@ -793,3 +793,63 @@ describe('Stale build refusal', () => {
     }
   });
 });
+
+test('refuses triage propose, approve and --feedback on stale checkouts before dist loads', () => {
+  const fixture = makeFixture();
+  try {
+    const rows: string[][] = [
+      ['triage', 'propose', '--action', 'plan', '--issue', '574'],
+      ['triage', 'approve', '--issue', '574'],
+      ['triage', '--feedback', 'retry storm note', '--issue', '574'],
+      ['triage', '--feedback=retry storm', '--issue', '574'],
+      ['triage', '--feedback', 'propose']
+    ];
+    for (const argv of rows) {
+      const res = spawnLauncher(fixture, 'codeloop.js', argv);
+      assert.strictEqual(res.status, 1);
+      assert.ok(res.stderr.includes('Refusing to run'));
+      assert.strictEqual(fs.existsSync(fixture.sentinel), false, `dist must not load for ${argv.join(' ')}`);
+    }
+
+    const listRes = spawnLauncher(fixture, 'codeloop.js', ['triage']);
+    assert.strictEqual(listRes.status, 0, listRes.stderr);
+    const helpRes = spawnLauncher(fixture, 'codeloop.js', ['triage', '--help']);
+    assert.strictEqual(helpRes.status, 0, helpRes.stderr);
+  } finally {
+    fs.rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test('classifies triage proposal and feedback writes without changing TRIAGE_WRITE_ACTIONS', () => {
+  assert.deepStrictEqual([...TRIAGE_WRITE_ACTIONS], [...TRIAGE_DISPOSITION_ACTIONS]);
+  assert.strictEqual(isUnsafeWriteInvocation('triage', 'propose'), true);
+  assert.strictEqual(isUnsafeWriteInvocation('triage', 'approve'), true);
+  assert.strictEqual(isUnsafeWriteInvocation('triage', null, true), true);
+  assert.strictEqual(isUnsafeWriteInvocation('triage', null), false);
+  assert.deepStrictEqual([...STALE_UNSAFE_WRITE_COMMANDS], ['abort', 'triage', 'worktree']);
+
+  const fixture = makeFixture();
+  try {
+    const feedbackEval = evaluateStaleDist(
+      ['triage', '--feedback', 'propose'],
+      fixture.dir,
+      { isMain: true }
+    );
+    assert.strictEqual(feedbackEval.refuse, true);
+    assert.strictEqual(feedbackEval.refusalSubject, 'triage --feedback');
+
+    const proposeEval = evaluateStaleDist(
+      ['triage', 'propose', '--action', 'plan'],
+      fixture.dir,
+      { isMain: true }
+    );
+    assert.strictEqual(proposeEval.refuse, true);
+    assert.strictEqual(proposeEval.refusalSubject, 'triage propose');
+
+    const approveEval = evaluateStaleDist(['triage', 'approve'], fixture.dir, { isMain: true });
+    assert.strictEqual(approveEval.refuse, true);
+    assert.strictEqual(approveEval.refusalSubject, 'triage approve');
+  } finally {
+    fs.rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});

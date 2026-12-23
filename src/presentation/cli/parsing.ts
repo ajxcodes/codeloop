@@ -73,6 +73,9 @@ Pipeline Management:
   critique [cmd]     Manage Critique CLI installation (status | install | update)
   opencode [cmd]     Manage OpenCode integration assets (install: skill + /codeloop command)
   triage [action]    Triage PR review comments and route pipeline (${formatTriageActionList('|')}); ${formatTriageActionSideEffects()}
+  triage propose     Propose a triage disposition at TRIAGE without transitioning: requires --action <action> and optional --notes "<text>" (-m fallback; required for dismiss); a human then approves
+  triage approve     Apply the recorded triage proposal once as human approval and clear it; refuses when stale, missing or not at TRIAGE (subagents are blocked; run after operator confirmation)
+  triage --feedback <text> Record an operator free-text note (note:<sha256> dedup; opens TRIAGE from COMPLETED) at COMPLETED, AWAIT_CI or TRIAGE with an OPEN PR; refused pointing to plan deviation at other stages (root/operator only)
   review            Record an AI Reviewer Subagent's verdict (--verdict-file <path> | --review-output <text> | --verdict-stdin | --critique-report <path|-> | ${FLAG_REFUTE} <path>:<line>[#<severity>]=<reason>); with no verdict it runs the critique-based review
   gate-report       File a dispatched Quality Gate Subagent's GATE_REPORT_JSON evidence block (--report-file <path|-> | --report-stdin); 'transition REVIEW' ingests it
   deviation         File a dispatched implementer's PLAN_DEVIATION block (--deviation-file <path|-> | --deviation-stdin), acknowledge one (--ack <id> --reason <text>), or list them; 'transition REVIEW' refuses while one is unacknowledged
@@ -87,6 +90,9 @@ Operational Flags:
       --step         Pause compound execution after quality gates (before AI review)
   -y, --yes          Skip interactive confirmation prompt (auto-approve commit)
   -m, --message <msg> Explicit conventional commit message override; for 'triage dismiss' the dismissal notes — required, since a dismissal without them is refused and writes nothing
+      --feedback <text> Operator free-text triage note (codeloop triage --feedback; COMPLETED, AWAIT_CI or TRIAGE with OPEN PR; note: key dedup)
+      --action <action> Triage disposition action to propose (codeloop triage propose --action <action>)
+      --notes <text> Reason/notes for a proposed triage disposition (codeloop triage propose; -m fallback)
       --message-file <path> Read commit message from file
       --verdict-file <path> Read an AI Reviewer Subagent's verdict block from a file (codeloop review)
       --review-output <text> Pass an AI Reviewer Subagent's verdict block inline (codeloop review)
@@ -260,7 +266,13 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     migrationKeepSource: false,
     migrationPlansDir: null,
     migrationCreatePlanDir: false,
-    migrationValuelessFlags: []
+    migrationValuelessFlags: [],
+    feedback: null,
+    feedbackRequested: false,
+    action: null,
+    actionRequested: false,
+    notes: null,
+    notesRequested: false
   };
 
   const positional: string[] = [];
@@ -270,6 +282,8 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
   // stack); the return value is the channel.
   const unknownFlags: string[] = [];
 
+  // Triage proposal and operator feedback value flags (issue #574). Valueless
+  // occurrences set Requested with null so runTriageCommand refuses loudly.
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
 
@@ -375,6 +389,36 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
       }
     } else if (arg.startsWith('--message-file=')) {
       options.messageFile = arg.split('=')[1] || null;
+    } else if (arg === '--feedback') {
+      options.feedbackRequested = true;
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.feedback = args[++i];
+      } else {
+        options.feedback = null;
+      }
+    } else if (arg.startsWith('--feedback=')) {
+      options.feedbackRequested = true;
+      options.feedback = arg.slice('--feedback='.length) || null;
+    } else if (arg === '--action') {
+      options.actionRequested = true;
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.action = args[++i];
+      } else {
+        options.action = null;
+      }
+    } else if (arg.startsWith('--action=')) {
+      options.actionRequested = true;
+      options.action = arg.slice('--action='.length) || null;
+    } else if (arg === '--notes') {
+      options.notesRequested = true;
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.notes = args[++i];
+      } else {
+        options.notes = null;
+      }
+    } else if (arg.startsWith('--notes=')) {
+      options.notesRequested = true;
+      options.notes = arg.slice('--notes='.length) || null;
     } else if (arg === FLAG_PLAN_PATH) {
       // Issue #267: implemented, never silently discarded. A missing value is
       // recorded as requested-but-null so runCli can fail loudly (mirrors the

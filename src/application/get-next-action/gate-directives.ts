@@ -1,5 +1,5 @@
 import { DirectiveResult, SubagentInvocationPayload } from './types';
-import { ROLE_GATE, PLAN_INTEGRITY_MISMATCH, PLAN_INTEGRITY_MISSING, isUnacknowledged, formatPlanDeviationUnacknowledgedMessage, STAGE_QUALITY_GATE, STAGE_REVIEW, formatGateEvidenceFiledNote, STATUS_FAILED, formatGateFailedRetryNote, ROLE_TITLE_GATE, GATE_COMMAND_PRECEDENCE, formatGateReportChannelNote, formatReviewVerdictChannelCommand, MAX_REVIEW_DISPATCH_LOOPS, STAGE_COMMIT, ROLE_REVIEWER, ROLE_TITLE_REVIEWER, formatReviewVerdictChannelNote, NOTE_REVIEW_GATE_EXIT_CONDITION, STAGE_COMPLETED, ROLE_TRIAGE, ROLE_TITLE_TRIAGE, STAGE_TRIAGE, STAGE_IMPLEMENT, NOTE_TRIAGE_GATE_EXIT_CONDITION, formatTriageActionList, formatTriageActionSideEffects, formatTriageDispositionLine, formatTriageGateEndedNote, STAGE_INITIALIZED, NOTE_IDLE_SUMMARY } from '../../domain';
+import { triageTargetStageForAction, ROLE_GATE, PLAN_INTEGRITY_MISMATCH, PLAN_INTEGRITY_MISSING, isUnacknowledged, formatPlanDeviationUnacknowledgedMessage, STAGE_QUALITY_GATE, STAGE_REVIEW, formatGateEvidenceFiledNote, STATUS_FAILED, formatGateFailedRetryNote, ROLE_TITLE_GATE, GATE_COMMAND_PRECEDENCE, formatGateReportChannelNote, formatReviewVerdictChannelCommand, MAX_REVIEW_DISPATCH_LOOPS, STAGE_COMMIT, ROLE_REVIEWER, ROLE_TITLE_REVIEWER, formatReviewVerdictChannelNote, NOTE_REVIEW_GATE_EXIT_CONDITION, STAGE_COMPLETED, ROLE_TRIAGE, ROLE_TITLE_TRIAGE, STAGE_TRIAGE, STAGE_IMPLEMENT, NOTE_TRIAGE_GATE_EXIT_CONDITION, formatTriageActionList, formatTriageActionSideEffects, formatTriageDispositionLine, formatTriageGateEndedNote, STAGE_INITIALIZED, NOTE_IDLE_SUMMARY } from '../../domain';
 import { resolveGateVerification } from '../resolve-gate-verification';
 import { critiqueReportPathFor } from '../critique-report-path';
 import type { GetNextActionRunner } from './types';
@@ -335,6 +335,33 @@ export function buildCommitDirective(runner: GetNextActionRunner, ctx: StageDire
 export function buildTriageDirective(runner: GetNextActionRunner, ctx: StageDirectiveContext): DirectiveResult {
   const { config, cwd, activeIssue, worktreePath, sm, baseBranch, taskBranch } = ctx;
 
+  const pending = sm.triageProposal;
+  if (pending && pending.approvedBy === null) {
+    const issueSuffix =
+      activeIssue !== null && activeIssue !== undefined ? ` --issue ${activeIssue}` : '';
+    const approveCommand = `codeloop triage approve${issueSuffix}`;
+    const keysText =
+      pending.evidenceKeys.length > 0 ? pending.evidenceKeys.join(', ') : '(none)';
+    const summaries = sm.triageEvidence
+      .filter((evidence) => pending.evidenceKeys.includes(evidence.key))
+      .map((evidence) => evidence.summary);
+    const evidenceText = `Evidence keys covered by this proposal: ${keysText}${
+      summaries.length > 0 ? ` — ${summaries.join(' | ')}` : ''
+    }.`;
+    const notesText = pending.notes ? ` Notes: ${pending.notes}` : '';
+    return {
+      currentStage: STAGE_TRIAGE,
+      nextStage: triageTargetStageForAction(pending.action),
+      actionType: 'human_gate',
+      title: `Approve Triage Proposal: ${pending.action.toUpperCase()}`,
+      description: `Triage proposal for action '${pending.action}' is waiting on human approval.${notesText} ${evidenceText} Review it and approve with ${approveCommand}; if stale because new evidence arrived, re-propose with codeloop triage propose first.`,
+      baseBranch,
+      taskBranch,
+      worktreePath,
+      humanSummary: `Waiting on you to approve triage action ${pending.action}.${notesText ? ` ${pending.notes}` : ''} ${evidenceText} Run ${approveCommand} to apply it once, or re-propose with codeloop triage propose if stale.`
+    };
+  }
+
   const subagent = runner.resolveSubagentUseCase.execute({
     role: ROLE_TRIAGE,
     customConfig: config,
@@ -345,7 +372,12 @@ export function buildTriageDirective(runner: GetNextActionRunner, ctx: StageDire
     issueNumber: activeIssue,
     workspaceDir: worktreePath || cwd,
     config,
-    triagePayload: sm.triagePayload
+    triagePayload: sm.triagePayload,
+    mode: sm.mode,
+    requireApproval: config.triage?.requireApproval,
+    hasOperatorNoteEvidence: sm.triageEvidence.some(
+      (evidence) => evidence.source === 'operator-note'
+    )
   });
 
   const invocationPayload: SubagentInvocationPayload = {

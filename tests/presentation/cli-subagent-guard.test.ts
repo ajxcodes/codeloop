@@ -255,6 +255,13 @@ describe('CLI Subagent Guard', () => {
         })
       );
 
+      fs.mkdirSync(path.join(tempDir, '.codeloop'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tempDir, '.codeloop', 'config.json'),
+        JSON.stringify({ triage: { requireApproval: 'never' } }),
+        'utf8'
+      );
+
       const exitCode = await runCli(['triage', 'completed']);
 
       assert.strictEqual(exitCode, 0, `a routing action must not need a marker, got:\n${errorOutput}`);

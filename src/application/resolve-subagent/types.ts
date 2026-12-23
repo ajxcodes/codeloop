@@ -161,4 +161,7 @@ export interface TriageTaskPromptParams {
   readonly workspaceDir?: string;
   readonly config?: CodeLoopConfig;
   readonly triagePayload?: string | null;
+  readonly mode?: string;
+  readonly requireApproval?: string;
+  readonly hasOperatorNoteEvidence?: boolean;
 }

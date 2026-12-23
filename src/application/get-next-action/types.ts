@@ -2,7 +2,8 @@ import {
   StageFinding,
   StateMachine,
   TriageEvidence,
-  TriageEvidenceSerialized
+  TriageEvidenceSerialized,
+  TriageProposalSerialized
 } from '../../domain';
 import { BuildDetectorPort, GateReportRepositoryPort, GitHubGateway, PlanGeneratorPort, StateRepository, WorkspaceMutationProbePort } from '../../ports';
 import type { ImplementationProbe } from '../detect-implementation-diff';
@@ -189,6 +190,8 @@ export interface NextActionResult {
    * exposes source/key/summary without changing existing fields.
    */
   readonly triageEvidence?: readonly TriageEvidenceSerialized[];
+  /** Pending unapproved triage proposal, when one awaits human approval (#574). */
+  readonly pendingProposal?: TriageProposalSerialized | null;
 }
 
 /**

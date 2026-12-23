@@ -54,13 +54,13 @@ function extractedLongFlags(): Set<string> {
 }
 
 describe('flag vocabulary (#248 Wave 1)', () => {
-  test('T-V1: KNOWN_CLI_FLAGS is frozen, has 69 entries and no duplicates', () => {
+  test('T-V1: KNOWN_CLI_FLAGS is frozen, has 72 entries and no duplicates', () => {
     assert.ok(Object.isFrozen(KNOWN_CLI_FLAGS), 'the union must be frozen');
     assert.ok(Object.isFrozen(KNOWN_LONG_FLAGS), 'the long list must be frozen');
     assert.ok(Object.isFrozen(KNOWN_SHORT_FLAGS), 'the short list must be frozen');
-    assert.strictEqual(KNOWN_LONG_FLAGS.length, 61);
+    assert.strictEqual(KNOWN_LONG_FLAGS.length, 64);
     assert.strictEqual(KNOWN_SHORT_FLAGS.length, 8);
-    assert.strictEqual(KNOWN_CLI_FLAGS.length, 69);
+    assert.strictEqual(KNOWN_CLI_FLAGS.length, 72);
     assert.strictEqual(new Set(KNOWN_CLI_FLAGS).size, KNOWN_CLI_FLAGS.length, 'no duplicates');
   });
 
@@ -191,5 +191,39 @@ describe('flag vocabulary (#248 Wave 1)', () => {
       KNOWN_LONG_FLAGS.includes('--no-sync'),
       '--no-sync must be in KNOWN_LONG_FLAGS'
     );
+  });
+
+  test('triage approval flags parse with values and requested markers and register in KNOWN_LONG_FLAGS', () => {
+    const parsed = parseArguments(['triage', 'propose', '--action', 'plan', '--notes', 'why']);
+    assert.deepStrictEqual(parsed.unknownFlags, []);
+    assert.strictEqual(parsed.options.triageAction, 'propose');
+    assert.strictEqual(parsed.options.action, 'plan');
+    assert.strictEqual(parsed.options.notes, 'why');
+    assert.strictEqual(parsed.options.actionRequested, true);
+    assert.strictEqual(parsed.options.notesRequested, true);
+    assert.strictEqual(parsed.options.feedbackRequested, false);
+
+    const feedback = parseArguments(['triage', '--feedback', 'operator note']);
+    assert.deepStrictEqual(feedback.unknownFlags, []);
+    assert.strictEqual(feedback.options.feedback, 'operator note');
+    assert.strictEqual(feedback.options.feedbackRequested, true);
+
+    const equalsForm = parseArguments(['triage', '--feedback=a=b', '--action=dismiss', '--notes=x=y']);
+    assert.strictEqual(equalsForm.options.feedback, 'a=b');
+    assert.strictEqual(equalsForm.options.action, 'dismiss');
+    assert.strictEqual(equalsForm.options.notes, 'x=y');
+    assert.deepStrictEqual(equalsForm.unknownFlags, []);
+
+    const valueless = parseArguments(['triage', '--feedback', '--action', '--notes']);
+    assert.strictEqual(valueless.options.feedbackRequested, true);
+    assert.strictEqual(valueless.options.feedback, null);
+    assert.strictEqual(valueless.options.actionRequested, true);
+    assert.strictEqual(valueless.options.action, null);
+    assert.strictEqual(valueless.options.notesRequested, true);
+    assert.strictEqual(valueless.options.notes, null);
+
+    for (const flag of ['--feedback', '--action', '--notes']) {
+      assert.ok(KNOWN_LONG_FLAGS.includes(flag), `${flag} registered`);
+    }
   });
 });

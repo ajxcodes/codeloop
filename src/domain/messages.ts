@@ -717,6 +717,38 @@ export const NOTE_DISMISS_PRIOR_ANSWER = 'unmarked prior answer' as const;
 export const MSG_TRIAGE_ROUTING_REQUIRES_GATE =
   'Error: A triage routing action requires the checkpoint to be at the TRIAGE gate. Run `codeloop next` to reach the gate; a routing action never moves a checkpoint from any other stage.' as const;
 
+export function formatTriageApprovalRequiredMessage(action: string): string {
+  return `Direct triage '${action}' is refused while triage approval is required for this evidence. Run 'codeloop triage propose --action ${action} [--notes "<reason>"]' first, then a human/operator approves with 'codeloop triage approve'. Nothing was written.`;
+}
+
+export function formatTriageProposalStaleMessage(details: string): string {
+  return `Proposal is stale: ${details}. Run 'codeloop triage propose' again to refresh its evidence set. Nothing was written.`;
+}
+
+export const MSG_TRIAGE_PROPOSAL_MISSING =
+  "No pending triage proposal to approve (none recorded, malformed, or already applied). Run 'codeloop triage propose --action <action>' first. Nothing was written." as const;
+
+export function formatTriageProposalStageMessage(stage: string): string {
+  return `Triage propose/approve requires the checkpoint to be at TRIAGE (current stage: ${stage}). Nothing was written.`;
+}
+
+export function formatTriageFeedbackStageRefusal(stage: string): string {
+  return `Operator triage --feedback is only accepted at COMPLETED, AWAIT_CI or TRIAGE (checkpoint is at ${stage}). Handle out-of-band feedback through plan deviation handling (plan deviation / PLAN_DEVIATION / codeloop deviation) instead. Nothing was written.`;
+}
+
+export function formatTriageFeedbackNoOpenPrMessage(issue: number): string {
+  return `Operator triage --feedback for issue #${issue} requires an OPEN delivery pull request (no OPEN PR could be confirmed: none, closed, merged, or lookup failed). Nothing was written.`;
+}
+
+export const MSG_TRIAGE_FEEDBACK_EMPTY =
+  '--feedback requires non-empty note text. Nothing was written.' as const;
+
+export const MSG_TRIAGE_FEEDBACK_NO_CHECKPOINT =
+  'No existing checkpoint for this task; --feedback never creates a new task or checkpoint. Nothing was written.' as const;
+
+export const MSG_TRIAGE_PROPOSE_DISMISS_NOTES =
+  'triage propose --action dismiss requires non-empty --notes (or -m "<notes>") recording why the feedback is dismissed. Nothing was written.' as const;
+
 
 /**
  * The history/summary note for a recorded triage disposition.

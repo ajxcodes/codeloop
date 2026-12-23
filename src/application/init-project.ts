@@ -172,6 +172,7 @@ export class InitProjectUseCase {
         tokenBudgetThreshold: DEFAULT_CB_TOKEN_BUDGET_THRESHOLD,
         actionOnTrip: CB_ACTION_PAUSE_FOR_HUMAN
       },
+      triage: { requireApproval: 'always' },
       git,
       verification
     };

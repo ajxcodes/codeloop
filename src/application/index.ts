@@ -41,6 +41,8 @@ export * from './migrate-issue';
 export * from './get-next-action';
 export * from './lifecycle-reentry-policy';
 export * from './triage-pr-comments';
+export * from './triage-policy';
+export * from './manage-triage';
 export * from './critique-report-path';
 // The feedback classifier (issue #269). EXPLICIT named exports — never
 // `export *` — because the three helpers that moved out of

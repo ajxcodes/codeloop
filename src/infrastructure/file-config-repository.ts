@@ -36,7 +36,9 @@ import {
   CB_ACTIONS,
   ValidationError,
   DEFAULT_OPENCODE_MODEL,
-  isRunnerType
+  isRunnerType,
+  TRIAGE_REQUIRE_APPROVAL_DEFAULT,
+  TRIAGE_REQUIRE_APPROVAL_MODES
 } from '../domain';
 
 export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
@@ -63,7 +65,8 @@ export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
     maxWallClockDurationSeconds: DEFAULT_CB_MAX_WALL_CLOCK_DURATION_SECONDS,
     tokenBudgetThreshold: DEFAULT_CB_TOKEN_BUDGET_THRESHOLD,
     actionOnTrip: CB_ACTION_PAUSE_FOR_HUMAN
-  })
+  }),
+  triage: Object.freeze({ requireApproval: TRIAGE_REQUIRE_APPROVAL_DEFAULT })
 });
 
 export function deepMerge<T extends Record<string, unknown>>(target: T, source: unknown): T {
@@ -215,10 +218,12 @@ export class FileConfigRepository implements ConfigRepository {
       circuitBreakers: {
         ...DEFAULT_CONFIG.circuitBreakers,
         ...(resolved.circuitBreakers || {})
-      }
+      },
+      triage: { ...DEFAULT_CONFIG.triage, ...(resolved.triage || {}) }
     };
 
     this.validateCircuitBreakers(resolved.circuitBreakers);
+    this.validateTriageConfig(resolved.triage);
 
     return resolved;
   }
@@ -306,6 +311,19 @@ export class FileConfigRepository implements ConfigRepository {
       return path.dirname(commonDir);
     } catch {
       return null;
+    }
+  }
+
+  private validateTriageConfig(triage?: CodeLoopConfig['triage']): void {
+    if (
+      triage?.requireApproval !== undefined &&
+      !(TRIAGE_REQUIRE_APPROVAL_MODES as readonly string[]).includes(triage.requireApproval)
+    ) {
+      throw new ValidationError(
+        'triage.requireApproval',
+        triage.requireApproval,
+        `Must be one of: ${TRIAGE_REQUIRE_APPROVAL_MODES.join(', ')}`
+      );
     }
   }
 
