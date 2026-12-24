@@ -396,6 +396,80 @@ export class MilestoneSealedError extends CodeLoopError {
   }
 }
 
+/** Named failure codes for first-class phase orchestration (issue #593). */
+export type PhaseOrchestrationCode =
+  | 'malformed_definition'
+  | 'definition_missing'
+  | 'corrupt_state'
+  | 'collector_already_merged'
+  | 'collector_diverged'
+  | 'collector_non_fast_forward'
+  | 'dirty_worktree'
+  | 'milestone_missing'
+  | 'issue_missing'
+  | 'issue_outside_milestone'
+  | 'branch_mismatch'
+  | 'pr_unresolved'
+  | 'pr_missing'
+  | 'pr_ambiguous'
+  | 'pr_base_mismatch'
+  | 'pr_head_mismatch'
+  | 'pr_head_unknown'
+  | 'pr_head_sha_changed'
+  | 'pr_closed_unmerged'
+  | 'merge_commit_unverifiable'
+  | 'checks_failed'
+  | 'checks_timeout'
+  | 'checks_infra_error'
+  | 'checks_pending'
+  | 'no_checks_blocked'
+  | 'comment_grace_pending'
+  | 'triage_round_cap'
+  | 'review_round_cap'
+  | 'merge_conflict'
+  | 'sync_incomplete'
+  | 'issue_closure_unverified'
+  | 'release_issues_open'
+  | 'release_label_mismatch'
+  | 'release_pr_missing'
+  | 'release_checks_failed'
+  | 'release_version_mismatch'
+  | 'record_refused'
+  | 'pre_bump_failed'
+  | 'tag_timeout'
+  | 'tag_mismatch'
+  | 'unexpected_tag'
+  | 'release_verification_failed'
+  | 'post_release_failed'
+  | 'post_release_blocked'
+  | 'reporting_unavailable'
+  | 'capability_missing'
+  | 'invalid_state'
+  | 'reset_refused';
+
+export class PhaseOrchestrationError extends CodeLoopError {
+  public readonly code: ErrorCode;
+  public readonly reason: PhaseOrchestrationCode;
+  public readonly orchestrationCode = ERR_PHASE_ORCHESTRATION;
+
+  constructor(
+    reason: PhaseOrchestrationCode,
+    message: string,
+    details?: Record<string, unknown>,
+    cause?: unknown
+  ) {
+    super(`Phase orchestration error [${reason}]: ${message}`, {
+      code: reason,
+      ...(details ?? {})
+    });
+    this.code = reason as unknown as ErrorCode;
+    this.reason = reason;
+    if (cause) {
+      this.cause = cause;
+    }
+  }
+}
+
 /* eslint-disable @typescript-eslint/no-unused-vars */
 
 
@@ -443,6 +517,8 @@ export const ERR_MILESTONE_RELEASE = 'ERR_MILESTONE_RELEASE' as const;
 
 export const ERR_MILESTONE_SEALED = 'ERR_MILESTONE_SEALED' as const;
 
+export const ERR_PHASE_ORCHESTRATION = 'ERR_PHASE_ORCHESTRATION' as const;
+
 export const ERR_CIRCUIT_BREAKER_TRIPPED = 'ERR_CIRCUIT_BREAKER_TRIPPED' as const;
 
 export const ERR_EMERGENCY_ABORT = 'ERR_EMERGENCY_ABORT' as const;
@@ -475,6 +551,7 @@ export const ERROR_CODES = Object.freeze({
   ISSUE_MIGRATION: ERR_ISSUE_MIGRATION,
   MILESTONE_RELEASE: ERR_MILESTONE_RELEASE,
   MILESTONE_SEALED: ERR_MILESTONE_SEALED,
+  PHASE_ORCHESTRATION: ERR_PHASE_ORCHESTRATION,
   CIRCUIT_BREAKER_TRIPPED: ERR_CIRCUIT_BREAKER_TRIPPED,
   EMERGENCY_ABORT: ERR_EMERGENCY_ABORT,
   PREFLIGHT_HALT_MISSING_PLAN_DIR: HALT_TYPE_MISSING_PLAN_DIR,
@@ -483,4 +560,6 @@ export const ERROR_CODES = Object.freeze({
 
 
 
-export type ErrorCode = typeof ERROR_CODES[keyof typeof ERROR_CODES];
+export type ErrorCode =
+  | (typeof ERROR_CODES)[keyof typeof ERROR_CODES]
+  | PhaseOrchestrationCode;

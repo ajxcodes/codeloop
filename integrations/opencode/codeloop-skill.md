@@ -84,5 +84,17 @@ A direct routing or propose action requires the checkpoint to be at the **TRIAGE
 
 Resolve the blocking condition, then run the command that ANSWERS the gate — `codeloop implement` for `APPROVAL`, `codeloop commit` for `COMMIT`, `codeloop next` for a terminal `TRIAGE` — or `codeloop resume` (accepts `--json` and `--dry-run`) for a pause with no forward command, **before** calling `codeloop next --json` again. `next` never clears a pause other than the terminal TRIAGE exit above; `resume` is the way out of a pause that no forward command answers (e.g. `CIRCUIT_BREAKER`), so never loop on `next` to clear it.
 
+## Phase Orchestration
+
+For multi-issue phases, `codeloop phase` drives the invariant workflow above the per-issue lifecycle:
+
+- `codeloop phase init <definition>` validates the tracked definition (`.codeloop/phases/<id>.json` or a `.json` path; see `examples/phases/example.json`), collector/base/milestone/ordered issues and branch inference before creating the collector branch and phase checkpoint. Validation failures exit 1 with named errors and zero writes.
+- `codeloop phase status <phaseId> --json` is read-only and reports step, issues, PR/checks, release/tag, post-release results and stops.
+- `codeloop phase next <phaseId> --json` (with `--dry-run` for zero writes) re-reads live state and returns the next directive. When an issue is active it embeds the exact per-issue `codeloop next --issue <n> --json` directive; the root still dispatches the stage subagents named there and never edits source or bypasses APPROVAL, QUALITY_GATE, REVIEW, COMMIT or TRIAGE.
+- `codeloop phase prompt <definition>` renders one deterministic orchestrator prompt from the phase definition plus a shared invariant template; it prints to stdout unless explicit `--out <path>` is given (`--out` is refused elsewhere and writes nothing with `--dry-run`).
+- `codeloop phase merge|sync|release|merge-release|verify-release|post-release|record-check|reset|resume` are idempotent mechanical commands with `--dry-run` support; stop conditions fail closed and persist named stops that `codeloop phase resume` clears.
+
+Operator-owned steps remain: credentials/auth, branch protections, the auto-tag workflow, real deploy/smoke commands in `postRelease.checks`, human approvals, and resolving blocked stops. Never store secrets in a definition; generated prompts, checkpoints, comments and reports redact secrets and configured `redactPatterns`.
+
 ## Model Configuration
 OpenCode subagent invocations run with `--model <model>`, defaulting to `ollama/ornith:9b-128k` (or overridden via `OPENCODE_MODEL` environment variable or `--model` CLI argument).

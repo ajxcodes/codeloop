@@ -105,6 +105,7 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   '--no-sync',
   FLAG_NO_WORKTREE,
   '--notes',
+  '--out',
   FLAG_PLAN_DIR,
   FLAG_PLAN_PATH,
   '--plans-dir',
@@ -279,6 +280,30 @@ export function validateSimpleFlagScope(subject: {
   return [`✗ '--simple' is only supported by status. Remove the flag from '${key}'.`];
 }
 
+/** Refuses `--out` anywhere except `phase prompt` (issue #593). */
+export function validateOutFlagScope(subject: {
+  readonly command: string | null;
+  readonly phaseSubcommand?: string | null;
+  readonly outPathRequested: boolean;
+  readonly outPath?: string | null;
+}): readonly string[] {
+  if (!subject.outPathRequested) return [];
+  const key =
+    subject.command === null
+      ? '(default)'
+      : subject.command === 'phase'
+        ? `phase ${subject.phaseSubcommand ?? ''}`.trim()
+        : subject.command;
+  const isPhasePrompt = subject.command === 'phase' && subject.phaseSubcommand === 'prompt';
+  if (!isPhasePrompt) {
+    return [`✗ '--out' is only supported by 'phase prompt'. Remove the flag from '${key}'.`];
+  }
+  if (subject.outPath === null || subject.outPath === undefined || subject.outPath.trim().length === 0) {
+    return [`✗ '--out' was provided without a value. Nothing was changed; supply a file path (or remove the flag).`];
+  }
+  return [];
+}
+
 export function validateRefutationScope(subject: {
   readonly command: string | null;
   readonly refuteRequested: boolean;
@@ -364,7 +389,21 @@ export const COMMAND_CAPABILITIES: Readonly<Record<string, CommandCapability>> =
   'rebuild-state': { dryRun: 'supported', json: 'refused' },
   // `migrate-issue` (issue #557) writes GitHub (create/comment/close), so it
   // has a real read-only simulation path (`--dry-run`) and no JSON surface.
-  'migrate-issue': { dryRun: 'supported', json: 'refused' }
+  'migrate-issue': { dryRun: 'supported', json: 'refused' },
+  // First-class phase orchestration (issue #593).
+  'phase:init': { dryRun: 'supported', json: 'refused' },
+  'phase:status': { dryRun: 'refused', json: 'supported' },
+  'phase:next': { dryRun: 'supported', json: 'supported' },
+  'phase:prompt': { dryRun: 'supported', json: 'refused' },
+  'phase:reset': { dryRun: 'supported', json: 'refused' },
+  'phase:resume': { dryRun: 'supported', json: 'refused' },
+  'phase:sync': { dryRun: 'supported', json: 'refused' },
+  'phase:merge': { dryRun: 'supported', json: 'refused' },
+  'phase:release': { dryRun: 'supported', json: 'refused' },
+  'phase:merge-release': { dryRun: 'supported', json: 'refused' },
+  'phase:verify-release': { dryRun: 'supported', json: 'refused' },
+  'phase:post-release': { dryRun: 'supported', json: 'refused' },
+  'phase:record-check': { dryRun: 'supported', json: 'refused' }
 });
 
 /** The structural shape the gate needs — never `CliOptions` (no cycle). */
@@ -374,6 +413,7 @@ export interface CapabilitySubject {
   readonly worktreeSubcommand: string | null;
   readonly critiqueSubcommand: string | null;
   readonly opencodeSubcommand: string | null;
+  readonly phaseSubcommand?: string | null;
 }
 
 /** The capability-table key for an invocation. */
@@ -391,6 +431,9 @@ export function capabilityKey(subject: CapabilitySubject): string {
   }
   if (command === 'opencode') {
     return `opencode:${subject.opencodeSubcommand ?? 'install'}`;
+  }
+  if (command === 'phase') {
+    return `phase:${subject.phaseSubcommand ?? 'status'}`;
   }
   return command;
 }

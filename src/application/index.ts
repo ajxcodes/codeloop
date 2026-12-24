@@ -65,5 +65,6 @@ export * from './sync';
 export * from './abort-pipeline';
 export * from './signal-policy';
 export * from './init-project';
+export * from './phase';
 
 

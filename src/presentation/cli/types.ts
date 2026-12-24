@@ -199,6 +199,13 @@ export interface CliOptions {
   action: string | null;
   /** True when `--action` was PRESENT, whether or not a value followed. */
   actionRequested: boolean;
+  /** `--out <path>` explicit prompt output path (phase prompt only, issue #593). */
+  outPath: string | null;
+  /** True when `--out` was PRESENT, whether or not it carried a value. */
+  outPathRequested: boolean;
+  /** First-class phase orchestration subcommand and arguments (issue #593). */
+  phaseSubcommand: string | null;
+  phaseArgs: readonly string[];
   /** `--notes <text>` value for `triage propose`. */
   notes: string | null;
   /** True when `--notes` was PRESENT, whether or not a value followed. */

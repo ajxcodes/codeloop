@@ -61,6 +61,20 @@ interface FakeGitHubGatewayOptions {
   checkStatuses?: Record<number, Array<Record<string, unknown>>>;
   /** When set, `fetchCheckStatus` throws this error (issue #575). */
   checkStatusError?: Error;
+  /** Phase orchestration state (issue #593). */
+  milestoneSummaries?: Array<{ number: number; title: string }>;
+  listMilestoneIssuesMap?: Record<string, Array<Record<string, unknown>>>;
+  pullRequestList?: Array<Record<string, unknown>>;
+  pullRequestsByNumber?: Record<number, Record<string, unknown>>;
+  mergeError?: Error;
+  mergeCommitSha?: string;
+  missingPhaseCapability?:
+    | 'listPullRequests'
+    | 'fetchPullRequestByNumber'
+    | 'mergePullRequest'
+    | 'fetchCheckStatus'
+    | 'listMilestoneSummaries'
+    | 'listMilestoneIssues';
   /** `migrate-issue` destination issues found by marker (issue #557). */
   destinationIssues?: Array<{ number: number; body: string }>;
   /** Per-issue comments used as a fallback source (issue #557). */
@@ -104,7 +118,12 @@ class FakeGitHubGateway implements GitHubGateway {
     listLabels: [],
     listMilestones: [],
     listIssueComments: [],
-    fetchCheckStatus: []
+    fetchCheckStatus: [],
+    listMilestoneSummaries: [],
+    listMilestoneIssues: [],
+    listPullRequests: [],
+    fetchPullRequestByNumber: [],
+    mergePullRequest: []
   };
 
   public currentRepo: string | null;
@@ -125,6 +144,13 @@ class FakeGitHubGateway implements GitHubGateway {
   public throwsOnWrite: Error | undefined;
   public checkStatuses: Record<number, Array<Record<string, unknown>>>;
   public checkStatusError: Error | undefined;
+  public milestoneSummaries: Array<{ number: number; title: string }>;
+  public listMilestoneIssuesMap: Record<string, Array<Record<string, unknown>>>;
+  public pullRequestList: Array<Record<string, unknown>>;
+  public pullRequestsByNumber: Record<number, Record<string, unknown>>;
+  public mergedCalls: Array<Record<string, unknown>> = [];
+  private readonly mergeError: Error | undefined;
+  private readonly mergeCommitSha: string;
 
   /** Destination label vocabulary (issue #557). */
   public labels: string[] = [];
@@ -172,6 +198,12 @@ class FakeGitHubGateway implements GitHubGateway {
     this.throwsOnWrite = options.throwsOnWrite;
     this.checkStatuses = options.checkStatuses ?? {};
     this.checkStatusError = options.checkStatusError;
+    this.milestoneSummaries = options.milestoneSummaries ?? [];
+    this.listMilestoneIssuesMap = options.listMilestoneIssuesMap ?? {};
+    this.pullRequestList = options.pullRequestList ?? [];
+    this.pullRequestsByNumber = options.pullRequestsByNumber ?? {};
+    this.mergeError = options.mergeError;
+    this.mergeCommitSha = options.mergeCommitSha ?? 'merge-sha-593';
 
     this.labels = options.destinationLabels ?? options.labels ?? [];
     this.milestones = options.destinationMilestones ?? [];
@@ -184,6 +216,9 @@ class FakeGitHubGateway implements GitHubGateway {
 
     if (this.missingCapability) {
       (this as unknown as Record<string, unknown>)[this.missingCapability] = undefined;
+    }
+    if (options.missingPhaseCapability) {
+      (this as unknown as Record<string, unknown>)[options.missingPhaseCapability] = undefined;
     }
   }
 
@@ -363,6 +398,63 @@ class FakeGitHubGateway implements GitHubGateway {
     if (this.commentsByRepo[key]) return [...this.commentsByRepo[key]];
     const fallback = this.issueComments[String(issueNumber)];
     return fallback ? [...fallback] : [];
+  }
+
+  public async listMilestoneSummaries(
+    _options?: GitHubGatewayOptions
+  ): Promise<readonly { number: number; title: string }[]> {
+    this.calls.listMilestoneSummaries.push([_options]);
+    return [...this.milestoneSummaries];
+  }
+
+  public async listMilestoneIssues(
+    milestoneTitle: string,
+    _options?: GitHubGatewayOptions
+  ): Promise<readonly any[]> {
+    this.calls.listMilestoneIssues.push([milestoneTitle, _options]);
+    return [...(this.listMilestoneIssuesMap[milestoneTitle] ?? [])];
+  }
+
+  public async listPullRequests(options: any): Promise<readonly any[]> {
+    this.calls.listPullRequests.push([options]);
+    return [...this.pullRequestList];
+  }
+
+  public async fetchPullRequestByNumber(prNumber: number, options?: GitHubGatewayOptions): Promise<any> {
+    this.calls.fetchPullRequestByNumber.push([prNumber, options]);
+    const fromMap = this.pullRequestsByNumber[prNumber];
+    if (fromMap) return { ...fromMap };
+    const fromList = this.pullRequestList.find((pr) => pr.number === prNumber);
+    return fromList ? { ...fromList } : null;
+  }
+
+  public async mergePullRequest(options: any): Promise<any> {
+    this.calls.mergePullRequest.push([options]);
+    if (this.throwsOnWrite) throw this.throwsOnWrite;
+    if (this.mergeError) throw this.mergeError;
+    this.mergedCalls.push(options);
+    const target = this.pullRequestsByNumber[options.prNumber] ??
+      this.pullRequestList.find((pr) => pr.number === options.prNumber);
+    if (target) {
+      target.state = 'MERGED';
+      target.merged = true;
+      target.mergeCommitSha = this.mergeCommitSha;
+    }
+    const pullRequest = target
+      ? { ...target }
+      : {
+          number: options.prNumber,
+          title: `PR #${options.prNumber}`,
+          state: 'MERGED',
+          baseRefName: '',
+          headRefName: '',
+          headRefOid: options.expectedHeadOid,
+          url: `https://github.com/ajxcodes/agyloop/pull/${options.prNumber}`,
+          merged: true,
+          labels: [],
+          mergeCommitSha: this.mergeCommitSha
+        };
+    return { merged: true, mergeCommitSha: this.mergeCommitSha, pullRequest };
   }
 }
 

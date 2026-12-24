@@ -35,6 +35,13 @@ const { COMMAND_CAPABILITIES } = require('../../dist/presentation/cli-flags');
 const { stripAnsi } = require('../helpers/cli-harness.ts');
 const { seedTask: seedTaskCanonical } = require('../helpers/state-seed.ts');
 const { runCliInSandbox: runCliInSandboxCanonical } = require('../helpers/cli-harness.ts');
+const { makePhaseDefinition, seedPhaseDefinition, seedPhaseCheckpoint } = require('../helpers/phase-fixtures.ts');
+
+function seedPhaseJsonContract(dir: string, overrides: Record<string, unknown> = {}): void {
+  const definition = makePhaseDefinition();
+  seedPhaseDefinition(dir, definition);
+  seedPhaseCheckpoint(dir, definition, overrides);
+}
 
 const ANSI_ESCAPE = /\x1b\[[0-9;]*m/g;
 const SEEDED_AT = '2026-10-01T00:00:00.000Z';
@@ -194,7 +201,26 @@ const CASES: Record<string, { args: string[]; seed?: (dir: string) => void }> = 
   commit: { args: ['commit', '--json'] },
   release: { args: ['release', '--json'] },
   yolo: { args: ['yolo', '--json'] },
-  sync: { args: ['sync', '--json'] }
+  sync: { args: ['sync', '--json'] },
+  'phase:init': { args: ['phase', 'init', 'x.json', '--json'] },
+  'phase:status': {
+    args: ['phase', 'status', 'phase-593', '--json'],
+    seed: (dir: string) => seedPhaseJsonContract(dir)
+  },
+  'phase:next': {
+    args: ['phase', 'next', 'phase-593', '--json'],
+    seed: (dir: string) => seedPhaseJsonContract(dir, { currentStep: 'COMPLETE', currentIssueIndex: 1 })
+  },
+  'phase:prompt': { args: ['phase', 'prompt', 'x', '--json'] },
+  'phase:reset': { args: ['phase', 'reset', 'phase-593', '--json'] },
+  'phase:resume': { args: ['phase', 'resume', 'phase-593', '--json'] },
+  'phase:sync': { args: ['phase', 'sync', 'phase-593', '--json'] },
+  'phase:merge': { args: ['phase', 'merge', 'phase-593', '--json'] },
+  'phase:release': { args: ['phase', 'release', 'phase-593', '--json'] },
+  'phase:merge-release': { args: ['phase', 'merge-release', 'phase-593', '--json'] },
+  'phase:verify-release': { args: ['phase', 'verify-release', 'phase-593', '--json'] },
+  'phase:post-release': { args: ['phase', 'post-release', 'phase-593', '--json'] },
+  'phase:record-check': { args: ['phase', 'record-check', 'phase-593', 'c', 'passed', '--json'] }
 };
 
 describe('--json surface contract (#275)', () => {

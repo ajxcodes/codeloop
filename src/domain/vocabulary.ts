@@ -178,6 +178,9 @@ export const STATE_MUTATING_COMMANDS = Object.freeze([
   // `rebuild-state` writes the checkpoint cache from the event ledger
   // (issue #595); `verify` stays read-only and is deliberately absent.
   'rebuild-state',
+  // Phase orchestration mutates phase checkpoints, branches, PRs and tags
+  // (issue #593); it is root/operator-only like the other lifecycle commands.
+  'phase',
   null
 ] as const);
 
@@ -1931,6 +1934,7 @@ export const INIT_GITIGNORE_RULES: readonly string[] = Object.freeze([
   '.agyloop/locks/',
   '.agyloop/logs/',
   '.agyloop/critique-update-cache.json',
+  '.agyloop/phases/',  // first-class phase checkpoints (issue #593)
   '.agyloop/*.bak',
   '.worktrees/'
 ]);

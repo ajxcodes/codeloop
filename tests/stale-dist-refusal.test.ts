@@ -352,7 +352,7 @@ describe('Stale build refusal', () => {
     assert.strictEqual(subcommandFromArgv(['worktree']), 'list');
 
     // The sets are the classifier's contract, not incidental strings.
-    assert.deepStrictEqual([...STALE_UNSAFE_WRITE_COMMANDS], ['abort', 'triage', 'worktree']);
+    assert.deepStrictEqual([...STALE_UNSAFE_WRITE_COMMANDS], ['abort', 'triage', 'worktree', 'phase']);
     assert.deepStrictEqual(
       [...TRIAGE_WRITE_ACTIONS],
       ['implement', 'plan', 'discovery', 'completed', 'dismiss']
@@ -820,6 +820,31 @@ test('refuses triage propose, approve and --feedback on stale checkouts before d
   }
 });
 
+test('refuses phase init and phase next on a stale checkout but keeps status/prompt/read-only', () => {
+  const fixture = makeFixture();
+  try {
+    for (const argv of [
+      ['phase', 'init', '.codeloop/phases/x.json'],
+      ['phase', 'next', 'x'],
+      ['phase', 'merge', 'x'],
+    ]) {
+      const res = spawnLauncher(fixture, 'codeloop.js', argv);
+      assert.strictEqual(res.status, 1, `'${argv.join(' ')}' must be refused: ${res.stderr}`);
+      assert.ok(res.stderr.includes('Refusing to run'), res.stderr);
+      assert.strictEqual(fs.existsSync(fixture.sentinel), false, 'dist must not load');
+    }
+    for (const argv of [['phase', 'status', 'x'], ['phase', 'prompt', 'x'], ['phase']]) {
+      const res = spawnLauncher(fixture, 'codeloop.js', argv);
+      assert.strictEqual(res.status, 0, `'${argv.join(' ')}' must run read-only: ${res.stderr}`);
+      assert.ok(res.stderr.includes('Notice: src/ contains modifications newer than dist/'), res.stderr);
+      assert.ok(res.stdout.includes('STUB-SUCCESS'), res.stdout);
+      fs.rmSync(fixture.sentinel, { force: true });
+    }
+  } finally {
+    fs.rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
 test('TR-9: stale-build refusal logs a REFUSED event naming the refused command', () => {
   const fixture = makeFixture();
   try {
@@ -852,7 +877,12 @@ test('classifies triage proposal and feedback writes without changing TRIAGE_WRI
   assert.strictEqual(isUnsafeWriteInvocation('triage', 'approve'), true);
   assert.strictEqual(isUnsafeWriteInvocation('triage', null, true), true);
   assert.strictEqual(isUnsafeWriteInvocation('triage', null), false);
-  assert.deepStrictEqual([...STALE_UNSAFE_WRITE_COMMANDS], ['abort', 'triage', 'worktree']);
+  assert.deepStrictEqual([...STALE_UNSAFE_WRITE_COMMANDS], ['abort', 'triage', 'worktree', 'phase']);
+  assert.strictEqual(isUnsafeWriteInvocation('phase', 'init'), true);
+  assert.strictEqual(isUnsafeWriteInvocation('phase', 'next'), true);
+  assert.strictEqual(isUnsafeWriteInvocation('phase', 'status'), false);
+  assert.strictEqual(isUnsafeWriteInvocation('phase', 'prompt'), false);
+  assert.strictEqual(isUnsafeWriteInvocation('phase', null), false);
 
   const fixture = makeFixture();
   try {
