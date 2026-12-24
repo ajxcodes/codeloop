@@ -6,6 +6,7 @@
  */
 
 import { ValidationError } from '../errors';
+import { isPlainObject } from './markdown';
 import { DEFAULT_OPENCODE_MODEL, TIER_INHERIT } from '../model-tiers';
 import {
   ROLE_DISCOVERY,
@@ -81,10 +82,6 @@ export interface RunnerRoutingSource {
   readonly opencode?: { readonly model?: string };
   readonly models?: Readonly<Record<string, string>>;
   readonly roleModel?: string;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function parseRunnerName(rawRunner: string, field: string, input: unknown): ConcreteRunner {

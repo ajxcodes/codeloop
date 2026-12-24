@@ -1,0 +1,166 @@
+# CodeLoop CLI Reference — Detail
+
+Expanded operational detail moved out of [`SKILL.md`](../SKILL.md). The
+command table in `SKILL.md` remains the cheatsheet.
+
+## Cross-Repo Issue Migration
+
+`codeloop migrate-issue` is the first-class, typed, tested replacement for the
+standalone Bash script `ajxcodes/projects/scripts/migrate.sh` (symlinked as
+`~/.local/bin/migrate-issue`, root commit `897b492`). **The Bash script is
+deprecated once this command ships** — it is retained only until the CLI has
+been exercised on a real migration. The command is resumable: an issue created
+before a comment/close failure is reported as `partial` (exit 1) and a re-run
+completes only the missing steps, without duplicates.
+
+Deliberate differences from `migrate.sh`:
+
+1. `--source` defaults to the current repository (resolved from the git remote)
+   instead of the hardcoded `ajxcodes/projects`; pass `--source ajxcodes/projects`
+   for exact Bash parity.
+2. The issue list is `-i` / `--issues`; the long form is renamed because
+   `--issue` is CodeLoop's global single-issue checkpoint flag (digits only, so
+   `1,2` would be rejected).
+3. `-m`, `-s` and `-n` are **not** aliases here: `-m` is `--message`, `-s` is
+   `--staged`, and dry run is the global `--dry-run`. Use the long forms
+   `--milestone`, `--source`, `--dry-run`.
+4. Copied comments gain an attribution header and a `<!-- migrated-comment … -->`
+   dedupe marker (the Bash script copied bodies verbatim); a re-run therefore
+   resumes instead of re-posting.
+
+## Stale-Build Refusal
+
+`dist/` is git-ignored, so `git pull` refreshes `src/` but not the compiled
+CLI. `npm run build` writes `dist/build-stamp.json`, a SHA-256 of every
+TypeScript file under `src/`; the launcher compares the current `src/` hash
+with that stamp. When the stamp is missing (a `dist/` built before the stamp
+existed) it falls back to the older mtime rule: any `src/**/*.ts` newer than
+`dist/presentation/cli.js`.
+
+When the build is stale, every command whose body performs git/gh work refuses
+with exit 1, naming `npm run build`, **before `dist/` is loaded** — so no `git`
+or `gh` command runs:
+
+- the release path: `codeloop sync` (including `sync --dry-run`),
+  `codeloop release`, and `codeloop commit`;
+- **any** invocation carrying `--commit-after`, whatever the command:
+  `codeloop yolo <issue> --commit-after`, `codeloop <issue> --commit-after`, and
+  `codeloop --yolo --commit-after`. The flag implies `--create-pr`, so the stale
+  run would draft, commit, push and open the delivery PR;
+- the other git/gh-writing families (issue #497): `codeloop abort` (halts
+  subagents, clears locks, quarantines worktrees), `codeloop triage <action>`
+  for every routing action (`implement`, `plan`, `discovery`, `completed`,
+  `dismiss` — `codeloop triage dismiss` replies to and resolves PR threads),
+  plus `codeloop triage propose`, `codeloop triage approve` and
+  `codeloop triage --feedback` (checkpoint-writing triage routes),
+  `codeloop worktree clean`, `codeloop worktree prune`,
+  `codeloop worktree remove <id>` / `codeloop worktree rm <id>`, and
+  `codeloop migrate-issue` (creates, comments on and closes GitHub issues).
+
+Read-only commands (`codeloop next`, `codeloop status`, bare
+`codeloop triage`, `codeloop triage --help`, `codeloop worktree list`),
+`--help`/`--version`, and `codeloop yolo <issue>` **without** `--commit-after`
+keep the warning and run normally: plain `yolo` stops at the COMMIT gate and
+never drafts or commits.
+
+A **missing build** is its own state (issue #474): when
+`dist/presentation/cli.js is missing` — whether or not `src/` is present — every
+non-help invocation refuses with the same `npm run build` diagnostic instead of
+a raw `MODULE_NOT_FOUND` stack, and `--help` / `--version` print a static usage
+block (which also names `npm run build`) and exit 0.
+
+`codeloop sync` re-checks freshness **after its own fast-forward** (issue
+#516). A `sync` whose own `pull` advances `src/` past `dist/` refuses before it
+scans or writes: the build it would continue with is stale, so the refusal
+names the pull as the cause and `npm run build` as the remedy. A pull that
+leaves `src/` unchanged completes normally.
+
+`codeloop implement` runs its best-effort collector sync only after the
+checkpoint load and plan guards, prints `Syncing <base> before implementation…`,
+and accepts `implement --no-sync` to skip the history walk entirely (issue
+#514).
+
+An **npm-installed** copy has no `.git`, but its stamp matches — extraction
+order cannot make it stale — so it is never refused. A tarball or extracted
+checkout that ships a stale `dist/` is treated like any other checkout: a stamp
+mismatch refuses it. Run `npm run build` after pulling or merging, then re-run
+the command.
+
+## Phase Orchestration
+
+For a multi-issue phase, declare `.codeloop/phases/<id>.json` (see
+`examples/phases/example.json`) and drive the phase from the root orchestrator:
+
+1. Run `codeloop phase init <definition> --dry-run` to validate branches,
+   milestone, ordered issues and branch inference with zero writes; drop
+   `--dry-run` to create the collector branch and phase checkpoint.
+2. Loop on `codeloop phase next <phaseId> --json` (add `--dry-run` to preview
+   with zero writes). The directive names the next step (`start_issue`,
+   `resume_issue`, `await_checks`, `merge_pr`, `sync_issue`, `release`,
+   `merge_release`, `verify_release`, `await_tag`, `post_release`, `complete`,
+   `blocked`, `human_gate`). When it returns `issueDirective`, dispatch stage
+   subagents from that per-issue `codeloop next --json` payload — the root never
+   edits source, runs gates, or commits.
+3. Mechanical subcommands (`merge`, `sync`, `release`, `merge-release`,
+   `verify-release`, `post-release`, `record-check`, `reset`, `resume`) run
+   idempotently and honor `--dry-run`; failures persist a named stop and exit 1.
+   `codeloop phase status <phaseId> --json` is read-only, and
+   `codeloop phase prompt <definition>` renders the deterministic orchestrator
+   prompt (write only with explicit `--out <path>`).
+4. Operator-owned: credentials, branch protections, auto-tag workflow, real
+   deploy/smoke hooks in `postRelease.checks`, human approvals, and resolving
+   blocked stops with `codeloop phase resume <phaseId>`. Never put secrets in a
+   definition; prompts, checkpoints, comments and reports redact tokens and
+   configured patterns.
+
+## Gate Pause Recovery
+
+`next` **reports** a pause; the command that **answers** the gate clears it.
+They are not interchangeable — with two exceptions: a `TRIAGE` pause whose pull
+request is `MERGED`/`CLOSED` is cleared by `next` itself, because the gate is
+already over, and the forward commands `implement` (`APPROVAL`) and `commit`
+(`COMMIT`) consume the pause of the gate they answer.
+
+1. Read `actionable`, `actionType` and `pause` from `codeloop next --json`.
+   **`actionable` means "a subagent may be dispatched right now"** — it is
+   `true` only for a `subagent` directive with no persisted pause. It is
+   `false` for every `human_gate` directive (COMMIT, the DISCOVERY
+   plan-directory park, the missing-worktree gate), for every persisted pause,
+   for `COMPLETED` and `INITIALIZED`, and for every stage whose completion
+   condition is already met — those report `actionType: "advance"` with **no
+   `invocationPayload`** and name the command to run instead. A human gate
+   carries a synthesised `pause` object (`{ gate, pausedAt, resumeCommand: null,
+   message }`) because it is a wait on a person, not a checkpoint pause: there
+   is nothing to `resume`. A persisted pause carries the real `resumeCommand`
+   (`codeloop resume`). Either way, a non-null `pause` means the returned
+   payload is **not** a directive to execute.
+2. Run the command that ANSWERS the gate — that is what clears its pause:
+   `codeloop implement` for `APPROVAL`, `codeloop commit` for `COMMIT`, and
+   `codeloop next` for a terminal `TRIAGE` gate. `codeloop resume` is for a
+   pause with **no forward command**: wait out the blocking condition first
+   (e.g. the provider quota window behind a `CIRCUIT_BREAKER`, exit code `2`,
+   nothing is lost), then run it.
+3. Re-run `codeloop next --json` after the answering command (or after
+   `codeloop resume`) to obtain the directive.
+
+Never re-run `next` in a loop to clear a pause that is not the TRIAGE gate over
+a terminal PR — for every other pause it only reads the checkpoint and will
+keep reporting the same halt. Non-human gates (`CIRCUIT_BREAKER`) are consumed
+automatically once the pipeline transitions again; human gates (`APPROVAL`,
+`COMMIT`, `TRIAGE`) are cleared by the command that answers them.
+`codeloop status` surfaces the same state as `Paused At Gate`, `Paused At`, and
+a `Recovery:` hint.
+
+## Event Ledger, Verify and Rebuild-State
+
+The append-only, hash-chained event ledger (`docs/event-ledger.md`, schema v1)
+is the source of truth for derived state; `.agyloop/state.json` and
+`.agyloop/tasks/<n>.json` are rebuildable caches.
+
+- `codeloop verify [--issue <id>]` re-walks the ledger (all scopes or one) and
+  exits non-zero naming the first bad `seq`. Read-only; `--json` and `--dry-run`
+  are refused.
+- `codeloop rebuild-state [--issue <id>] [--dry-run]` derives the checkpoint
+  cache from the ledger (stage, pauses, history) and prints the rebuilt stage
+  and `pausedAtGate`. `--json` is refused.
+- `codeloop reset` appends a `RESET` event instead of truncating history.

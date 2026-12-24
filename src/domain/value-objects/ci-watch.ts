@@ -10,6 +10,7 @@
  */
 
 import { ValidationError } from '../errors';
+import { isPlainObject } from './markdown';
 
 export type CiWatchStatus =
   | 'pending'
@@ -60,14 +61,6 @@ export interface CiWatchProps {
   readonly timedOut?: boolean;
   readonly fetchedAt?: string | null;
   readonly lastError?: string | null;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }
 
 function isCiWatchStatus(value: unknown): value is CiWatchStatus {

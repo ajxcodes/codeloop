@@ -6,7 +6,8 @@ import {
   BranchInferenceEngine,
   PhaseDefinition,
   PhaseOrchestrationError,
-  PHASE_STOP_CODES
+  PHASE_STOP_CODES,
+  errorMessage
 } from '../../domain';
 import type { GitHubGateway, PhaseGitGateway, PhaseDefinitionRepository } from '../../ports';
 import type {
@@ -15,10 +16,6 @@ import type {
   PhaseValidationDependencies
 } from './types';
 import { loadDefinitionOrThrow } from './phase-shared';
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 export async function loadPhaseDefinition(
   repository: PhaseDefinitionRepository,

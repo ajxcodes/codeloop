@@ -74,7 +74,8 @@ const MAPPING = [
   { fake: 'critique.ts', ifaceFile: 'src/ports/critique.ts', iface: 'CritiquePort', className: 'FakeCritique' },
   { fake: 'confirmation-prompt.ts', ifaceFile: 'src/ports/confirmation-prompt.ts', iface: 'ConfirmationPromptPort', className: 'FakeConfirmationPrompt' },
   { fake: 'detect-implementation-diff.ts', ifaceFile: 'src/ports/workspace-mutation-probe.ts', iface: 'WorkspaceMutationProbePort', className: 'FakeWorkspaceMutationProbe' },
-  { fake: 'detect-implementation-diff.ts', ifaceFile: 'src/application/detect-implementation-diff.ts', iface: 'ImplementationProbe', className: 'FakeImplementationProbe' }
+  { fake: 'detect-implementation-diff.ts', ifaceFile: 'src/application/detect-implementation-diff.ts', iface: 'ImplementationProbe', className: 'FakeImplementationProbe' },
+  { fake: 'event-ledger.ts', ifaceFile: 'src/ports/event-ledger.ts', iface: 'EventLedgerPort', className: 'FakeEventLedger' }
 ];
 
 test('canonical fakes declare implements for their port', () => {

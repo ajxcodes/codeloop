@@ -26,6 +26,7 @@ import {
   StageName
 } from '../lifecycle-stages';
 import { ValidationError } from '../errors';
+import { isPlainObject } from './markdown';
 
 export interface TriageProposalSerialized {
   readonly schemaVersion: 1;
@@ -45,14 +46,6 @@ export interface TriageProposalProps {
   readonly approvedBy?: TriageApprovalSource | null;
   readonly approvedAt?: string | null;
   readonly schemaVersion?: 1;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }
 
 function isApprovalSource(value: unknown): value is TriageApprovalSource {

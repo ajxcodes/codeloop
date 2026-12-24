@@ -36,6 +36,7 @@ import {
   parseLabelMapping,
   parseRefRewrite,
   selectMigrationLabels,
+  errorMessage,
   type MigrationMapping
 } from '../domain';
 import type { ManageIssueMigrationUseCase } from './manage-issue-migration';
@@ -114,10 +115,6 @@ const REQUIRED_CAPABILITIES = [
 ] as const;
 
 type SourceBookkeeper = Pick<ManageIssueMigrationUseCase, 'closeMigratedIssue'>;
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 interface OutcomeBase {
   readonly sourceRepo: string;

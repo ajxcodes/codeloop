@@ -9,6 +9,7 @@
  */
 
 import { ValidationError } from '../errors';
+import { isPlainObject } from './markdown';
 
 export type TriageEntryDecision = 'accepted' | 'declined';
 
@@ -22,14 +23,6 @@ export interface TriageEntryProps {
   readonly decision: TriageEntryDecision;
   readonly evidenceKeys?: readonly string[];
   readonly recordedAt: string;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }
 
 function isDecision(value: unknown): value is TriageEntryDecision {

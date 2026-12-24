@@ -14,6 +14,39 @@ const path = require('path');
 
 const LEDGER_SCHEMA_VERSION = 1;
 const LEDGER_GENESIS_HASH = '0'.repeat(64);
+const LEDGER_EVENT_TYPES = Object.freeze([
+  'INIT',
+  'STATE',
+  'TRANSITION',
+  'CONTEXT',
+  'PAUSE',
+  'RESUME',
+  'GATE_REPORT',
+  'REVIEW_VERDICT',
+  'REFUTATION',
+  'DEVIATION',
+  'TRIAGE_DISPOSITION',
+  'FAILOVER',
+  'RESET',
+  'REFUSED'
+]);
+const LEDGER_AUDIT_ONLY_TYPES = Object.freeze([
+  'GATE_REPORT',
+  'REFUTATION',
+  'FAILOVER',
+  'REFUSED'
+]);
+const LEDGER_ENVELOPE_FIELDS = Object.freeze([
+  'schema_version',
+  'seq',
+  'ts',
+  'actor',
+  'stage',
+  'type',
+  'payload',
+  'prev_hash',
+  'hash'
+]);
 
 function canonicalize(value) {
   if (Array.isArray(value)) {
@@ -386,6 +419,9 @@ function verifyLedger(ledgerPath) {
 module.exports = {
   LEDGER_SCHEMA_VERSION,
   LEDGER_GENESIS_HASH,
+  LEDGER_EVENT_TYPES,
+  LEDGER_AUDIT_ONLY_TYPES,
+  LEDGER_ENVELOPE_FIELDS,
   canonicalLedgerJson,
   ledgerEventHashInput,
   computeLedgerEventHash,
