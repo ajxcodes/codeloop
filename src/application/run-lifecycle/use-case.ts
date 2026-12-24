@@ -163,7 +163,7 @@ export class RunLifecycleUseCase {
       cwd: workspace
     });
 
-    const commitAfter = params.commitAfter ?? config.options.commitAfter ?? false;
+    const commitAfter = params.commitAfter ?? config.options?.commitAfter ?? false;
 
     // Auto-infer issue context if not explicitly provided
     let effectiveIssue =

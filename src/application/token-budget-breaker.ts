@@ -8,12 +8,13 @@
 
 import {
   CB_ACTION_PAUSE_FOR_HUMAN,
+  CB_BREAKER_TOKEN_BUDGET,
   DEFAULT_CB_TOKEN_BUDGET_THRESHOLD,
   isTokenBudgetExceeded
 } from '../domain';
 import type { CircuitBreakersConfig } from '../ports';
 
-export const CB_BREAKER_TOKEN_BUDGET = 'tokenBudgetThreshold';
+export { CB_BREAKER_TOKEN_BUDGET };
 
 export interface TokenBudgetAssessment {
   readonly threshold: number;

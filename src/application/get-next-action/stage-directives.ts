@@ -9,6 +9,7 @@ import { persistDispatchCounter } from './discovery-context';
 import { formatDispatchOrdinal } from './review-context';
 import { buildImplementAction } from './implement-directive';
 import { buildBlankPlanDiagnosis } from './failure-directives';
+import { routePayloadFields } from './invocation-route';
 
 export function buildInitializedDirective(ctx: StageDirectiveContext): DirectiveResult {
   const { baseBranch, taskBranch, worktreePath, activeIssue } = ctx;
@@ -165,7 +166,8 @@ export async function buildDiscoveryDirective(runner: GetNextActionRunner, ctx: 
         Role: ROLE_TITLE_DISCOVERY,
         Model: subagent.model,
         Workspace: 'inherit',
-        Prompt: prompt
+        Prompt: prompt,
+        ...routePayloadFields(subagent)
       }
     ]
   };
@@ -313,7 +315,8 @@ export async function buildPlanDirective(runner: GetNextActionRunner, ctx: Stage
         Role: ROLE_TITLE_PLANNER,
         Model: subagent.model,
         Workspace: 'inherit',
-        Prompt: prompt
+        Prompt: prompt,
+        ...routePayloadFields(subagent)
       }
     ]
   };

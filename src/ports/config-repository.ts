@@ -4,7 +4,13 @@
  * Inversion of control contract for multi-source hierarchical configuration loading.
  */
 
-import { ModelTierName, RunnerType, SubagentRoleName } from '../domain';
+import {
+  ModelTierName,
+  ResolvedRunnerRoute,
+  RunnerRoutingConfig,
+  RunnerType,
+  SubagentRoleName
+} from '../domain';
 
 export type { RunnerType };
 
@@ -128,6 +134,7 @@ export interface CodeLoopConfig {
   readonly verification?: VerificationConfig;
   readonly triage?: TriageConfig;
   readonly ci?: CiConfig;
+  readonly routing?: RunnerRoutingConfig;
 }
 
 export interface ConfigLoadOptions {
@@ -158,4 +165,9 @@ export interface ConfigRepository {
    * Maps an arbitrary model name or tier string to canonical ModelTierName.
    */
   mapModelToTier(inputModel: string): ModelTierName;
+
+  /**
+   * Resolves the configured runner chain for a role, if routing is configured.
+   */
+  resolveRunnerRoute?(role: string, config: CodeLoopConfig): ResolvedRunnerRoute | null;
 }

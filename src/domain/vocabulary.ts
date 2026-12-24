@@ -2210,3 +2210,21 @@ export const CB_ACTION_FAILOVER = 'failover' as const;
 
 /** Breaker name recorded when the primary runner fails over to a fallback runner. */
 export const CB_FAILOVER_BREAKER_NAME = 'runnerFailover' as const;
+
+/** Breaker identity for token-budget-driven failover (issue #605). */
+export const CB_BREAKER_TOKEN_BUDGET = 'tokenBudgetThreshold' as const;
+
+/** Failover trigger recorded when a provider quota rejection caused a handoff. */
+export const FAILOVER_TRIGGER_QUOTA = 'quota' as const;
+
+/** Failover trigger recorded when cumulative token usage exceeded the budget. */
+export const FAILOVER_TRIGGER_TOKEN_BUDGET = 'token-budget' as const;
+
+/** Ledger event type recorded for every runner handoff decision (issue #605). */
+export const LEDGER_EVENT_FAILOVER = 'FAILOVER' as const;
+
+/** Ledger actor identity for failover events emitted by the runner factory. */
+export const LEDGER_ACTOR_RUNNER_FAILOVER = 'runner:failover' as const;
+
+/** Ledger stage placeholder when the emitting caller supplies no lifecycle stage. */
+export const LEDGER_STAGE_UNKNOWN = 'UNKNOWN' as const;

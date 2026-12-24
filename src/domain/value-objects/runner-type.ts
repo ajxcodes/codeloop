@@ -10,7 +10,17 @@
  * existing `import { RunnerType } from '../ports'` keeps resolving.
  */
 
-export const RUNNER_TYPES = Object.freeze(['auto', 'antigravity', 'opencode'] as const);
+export const RUNNER_AUTO = 'auto' as const;
+
+export const RUNNER_ANTIGRAVITY = 'antigravity' as const;
+
+export const RUNNER_OPENCODE = 'opencode' as const;
+
+export const RUNNER_TYPES = Object.freeze([
+  RUNNER_AUTO,
+  RUNNER_ANTIGRAVITY,
+  RUNNER_OPENCODE
+] as const);
 
 export type RunnerType = (typeof RUNNER_TYPES)[number];
 
