@@ -42,6 +42,7 @@ export * from './migrate-issue';
 export * from './get-next-action';
 export * from './lifecycle-reentry-policy';
 export * from './triage-pr-comments';
+export * from './ci-evidence';
 export * from './triage-policy';
 export * from './manage-triage';
 export * from './critique-report-path';

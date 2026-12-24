@@ -156,6 +156,25 @@ export interface VcsCheckStatusOptions extends VcsGatewayOptions {
   readonly requiredOnly?: boolean;
 }
 
+/** A failed check run or legacy commit status on the PR's current head (issue #578). */
+export interface VcsFailedCheck {
+  readonly id: string;
+  readonly checkRunId?: number;
+  readonly runId?: number | null;
+  readonly name: string;
+  readonly url?: string | null;
+  readonly status: string;
+  readonly conclusion: string;
+  readonly headSha: string;
+}
+
+/** A bounded failed-check log payload (issue #578). */
+export interface VcsCheckLog {
+  readonly log: string;
+  readonly truncated: boolean;
+  readonly bytes: number;
+}
+
 export interface FindPullRequestOptions extends VcsGatewayOptions {
   readonly issueNumber?: number | string;
   readonly headBranch?: string;
@@ -384,6 +403,28 @@ export interface VcsPlatformGateway {
     prNumber: number,
     options?: VcsCheckStatusOptions
   ): Promise<readonly VcsCheckStatus[]> | readonly VcsCheckStatus[];
+
+  /**
+   * Fetches the failed checks on the PR's current head SHA (issue #578).
+   *
+   * Optional, matching this port's capability convention: a gateway without CI
+   * support (for example `tea`/Gitea) omits it and yields no CI evidence.
+   */
+  fetchFailedChecks?(
+    prNumber: number,
+    options?: VcsGatewayOptions
+  ): Promise<readonly VcsFailedCheck[]> | readonly VcsFailedCheck[];
+
+  /**
+   * Fetches a bounded log for one failed check (issue #578).
+   *
+   * Optional: an absent method is treated as a distillation failure, never an
+   * error that blocks TRIAGE.
+   */
+  fetchCheckLog?(
+    check: VcsFailedCheck,
+    options?: VcsGatewayOptions
+  ): Promise<VcsCheckLog | null> | VcsCheckLog | null;
 
   /** Lists an issue's comments with author and original date (issue #557). */
   listIssueComments?(

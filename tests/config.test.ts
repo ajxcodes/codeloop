@@ -229,4 +229,16 @@ describe('Configuration & Model Routing Engine (TypeScript)', () => {
       /ci\./
     );
   });
+
+  test('CI ingester role defaults to flash tier in config and model routing', () => {
+    assert.strictEqual(DEFAULT_CONFIG.models.ingester, 'flash');
+    const shipped = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '..', 'config.default.json'), 'utf8')
+    );
+    assert.strictEqual(shipped.models.ingester, 'flash');
+    const resolved = resolveModel('ingester', DEFAULT_CONFIG);
+    assert.strictEqual(resolved.role, 'ingester');
+    assert.strictEqual(resolved.tier, 'flash');
+    assert.strictEqual(resolved.apiModel, 'gemini-3.5-flash');
+  });
 });

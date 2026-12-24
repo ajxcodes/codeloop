@@ -15,6 +15,7 @@ import {
   TriageEvidenceSerialized
 } from '../domain';
 import type { CodeLoopConfig, GitHubGateway } from '../ports';
+import type { CiCheckFetchCache } from './ci-evidence';
 import { detectTriageEvidence } from './get-next-action/review-context';
 
 export interface EffectiveTriageApproval {
@@ -60,6 +61,8 @@ export async function readCurrentTriageEvidence(
     readonly cwd: string;
     readonly disposition: TriageDisposition | null;
     readonly triageEvidence: readonly (TriageEvidence | TriageEvidenceSerialized)[];
+    readonly fetchChecks?: boolean;
+    readonly ciCache?: CiCheckFetchCache;
   }
 ): Promise<CurrentTriageEvidenceView> {
   const detection = await detectTriageEvidence(
@@ -67,7 +70,8 @@ export async function readCurrentTriageEvidence(
     params.issue,
     params.cwd,
     params.disposition,
-    params.triageEvidence
+    params.triageEvidence,
+    { fetchChecks: params.fetchChecks, ciCache: params.ciCache }
   );
   if (!detection) {
     return {

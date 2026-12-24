@@ -19,7 +19,9 @@ export type {
   VcsCommentSurface as PRCommentSurface,
   VcsMilestoneSummary as GitHubMilestoneSummary,
   VcsCheckStatus as GitHubCheckStatus,
-  VcsCheckStatusOptions as GitHubCheckStatusOptions
+  VcsCheckStatusOptions as GitHubCheckStatusOptions,
+  VcsFailedCheck as GitHubFailedCheck,
+  VcsCheckLog as GitHubCheckLog
 } from './vcs-platform-gateway';
 
 export { formatIssueForPrompt } from './vcs-platform-gateway';

@@ -47,6 +47,8 @@ export interface TriageEvidenceDetection {
   readonly commentCount: number;
   /** One summary line per actionable evidence item. */
   readonly payload: string;
+  /** The OPEN PR head SHA the detection was measured against (issue #578). */
+  readonly headSha?: string | null;
 }
 
 /**

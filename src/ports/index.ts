@@ -18,8 +18,11 @@ export type {
   VcsCommentSurface as PRCommentSurface,
   VcsMilestoneSummary as GitHubMilestoneSummary,
   VcsCheckStatus as GitHubCheckStatus,
-  VcsCheckStatusOptions as GitHubCheckStatusOptions
+  VcsCheckStatusOptions as GitHubCheckStatusOptions,
+  VcsFailedCheck as GitHubFailedCheck,
+  VcsCheckLog as GitHubCheckLog
 } from './vcs-platform-gateway';
+export * from './ci-log-distiller';
 export * from './config-repository';
 export * from './model-catalog';
 export * from './plan-generator';

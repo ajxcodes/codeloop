@@ -58,6 +58,7 @@ export interface AwaitCiOutcome {
   readonly description?: string;
   readonly humanSummary?: string;
   readonly prNumber?: number | null;
+  readonly headSha?: string | null;
   readonly changed?: boolean;
 }
 
@@ -317,7 +318,11 @@ function buildCiEvidence(
         name: check.name,
         state: check.state,
         bucket: check.bucket,
-        link: check.link
+        link: check.link,
+        url: check.link ?? null,
+        headSha: normalizedHead,
+        conclusion: check.bucket === 'fail' ? 'failure' : check.bucket,
+        checkRunId: checkId
       },
       recordedAt: nowIso
     });
@@ -571,7 +576,8 @@ export async function evaluateAwaitCiGate(
         issueNumber,
         cwd,
         sm.triageDisposition,
-        [...sm.triageEvidence, ...ciEvidence]
+        [...sm.triageEvidence, ...ciEvidence],
+        { fetchChecks: false }
       )
     : null;
   const merged = mergeTriageEvidence(
@@ -609,7 +615,7 @@ export async function evaluateAwaitCiGate(
     }
     sm.pauseAtGate(GATE_TRIAGE);
     updateSummaryForCi(runner, ctx, watch, false);
-    return { kind: 'triage', prNumber: pr.number, changed: true };
+    return { kind: 'triage', prNumber: pr.number, headSha: watch.headSha, changed: true };
   }
 
   const gate = buildGateOutcome(sm, actionable);
@@ -714,7 +720,8 @@ export async function recheckCompletedCi(
         issueNumber,
         cwd,
         sm.triageDisposition,
-        [...sm.triageEvidence, ...ciEvidence]
+        [...sm.triageEvidence, ...ciEvidence],
+        { fetchChecks: false }
       )
     : null;
   sm.setTriageEvidence(
@@ -744,7 +751,7 @@ export async function recheckCompletedCi(
     });
     sm.pauseAtGate(GATE_TRIAGE);
     updateSummaryForCi(runner, ctx, watch, false);
-    return { kind: 'triage', prNumber: pr.number, changed: true };
+    return { kind: 'triage', prNumber: pr.number, headSha: watch.headSha, changed: true };
   }
 
   const gate = buildGateOutcome(sm, actionable);

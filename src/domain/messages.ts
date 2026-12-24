@@ -313,6 +313,15 @@ export function formatCiPrTerminalReason(state: string): string {
   return `Delivery pull request is ${normalized}.`;
 }
 
+/** Name+URL fallback digest when CI log distillation is unavailable (issue #578). */
+export function formatCiDigestFallbackSummary(name: string, url: string | null): string {
+  const safeName = String(name || '').trim() || '(unnamed)';
+  const safeUrl = typeof url === 'string' && url.trim().length > 0 ? url.trim() : null;
+  return safeUrl
+    ? `Check "${safeName}" failed (${safeUrl}) — log distillation unavailable`
+    : `Check "${safeName}" failed — log distillation unavailable`;
+}
+
 export function formatCiEntryGateDescription(
   evidenceSummary: string,
   acceptCommand: string,

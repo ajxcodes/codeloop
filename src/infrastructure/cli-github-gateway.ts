@@ -25,6 +25,8 @@ import {
   CreateLabelOptions,
   GitHubCheckStatus,
   GitHubCheckStatusOptions,
+  VcsFailedCheck,
+  VcsCheckLog,
   GitHubMilestoneSummary,
   ListPullRequestsOptions,
   MergePullRequestOptions,
@@ -56,6 +58,9 @@ import {
   DISMISS_CONVERSATION_REPLY_REFERENCE,
   DISMISS_CONVERSATION_PERMALINK_TEMPLATE,
   DEFAULT_RELEASE_LABEL_COLOR,
+  DEFAULT_CI_LOG_MAX_BYTES,
+  isFailingCiConclusion,
+  truncate,
   shellQuote
 } from '../domain';
 
@@ -64,6 +69,24 @@ import {
  */
 /** The bounded timeout for a `gh pr checks` read (issue #575). */
 export const GH_CHECK_TIMEOUT_MS = 15000 as const;
+
+/** Bounded CI log read limits (issue #578). */
+export const GH_LOG_TIMEOUT_MS = 30000 as const;
+export const GH_LOG_MAX_BUFFER_BYTES = 1024 * 1024;
+export const GH_API_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
+
+/** Extracts a workflow run id from a GitHub Actions/details URL. */
+function deriveRunIdFromUrl(url: string | null | undefined): number | null {
+  if (typeof url !== 'string' || url.length === 0) return null;
+  for (const pattern of [/\/actions\/runs\/(\d+)/, /\/runs\/(\d+)/, /\/job\/(\d+)/]) {
+    const match = url.match(pattern);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return null;
+}
 
 /**
  * Reads a PR's check buckets via `gh pr checks --json ...` (issue #575).
@@ -1268,6 +1291,252 @@ export class CliGitHubGateway implements VcsPlatformGateway {
       { prNumber, cwd: options.cwd },
       new Error(detail)
     );
+  }
+
+  /**
+   * Reads the failing checks on the PR's CURRENT head SHA (issue #578).
+   *
+   * `gh pr view` measures the head SHA; the REST check-runs endpoint for that
+   * SHA is filtered to completed checks with `failure`, `timed_out` or
+   * `action_required`. Legacy commit statuses are merged best-effort. Every
+   * invocation is argv-only and bounded.
+   */
+  public fetchFailedChecks(
+    prNumber: number,
+    options: GitHubGatewayOptions = {}
+  ): VcsFailedCheck[] {
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      return [];
+    }
+    const cwd = options.cwd;
+    const repo = options.repo || this.getCurrentRepo(cwd);
+    if (!repo) {
+      throw new GitHubContextError(
+        `fetchFailedChecks #${prNumber}: repository could not be resolved`,
+        { prNumber, cwd }
+      );
+    }
+
+    const prResult = spawnSync(
+      'gh',
+      ['pr', 'view', String(prNumber), '--repo', repo, '--json', 'headRefOid'],
+      {
+        cwd,
+        encoding: 'utf8',
+        timeout: GH_CHECK_TIMEOUT_MS,
+        maxBuffer: GH_API_MAX_BUFFER_BYTES,
+        env: { ...process.env, GITHUB_TOKEN: '' }
+      }
+    );
+    if (prResult.error) {
+      throw new GitHubContextError(
+        `fetchFailedChecks #${prNumber} head lookup`,
+        { prNumber, cwd },
+        prResult.error
+      );
+    }
+    const prStdout = typeof prResult.stdout === 'string' ? prResult.stdout.trim() : '';
+    let headSha = '';
+    try {
+      const parsedPr = JSON.parse(prStdout) as { headRefOid?: unknown };
+      if (parsedPr && typeof parsedPr.headRefOid === 'string') {
+        headSha = parsedPr.headRefOid.trim();
+      }
+    } catch {
+      // Fall through to the named context error below.
+    }
+    if (!headSha) {
+      throw new GitHubContextError(
+        `fetchFailedChecks #${prNumber}: headRefOid missing or unparseable`,
+        { prNumber, cwd, status: prResult.status }
+      );
+    }
+
+    const runsResult = spawnSync(
+      'gh',
+      ['api', `repos/${repo}/commits/${headSha}/check-runs?per_page=100`],
+      {
+        cwd,
+        encoding: 'utf8',
+        timeout: GH_CHECK_TIMEOUT_MS,
+        maxBuffer: GH_API_MAX_BUFFER_BYTES,
+        env: { ...process.env, GITHUB_TOKEN: '' }
+      }
+    );
+    if (runsResult.error) {
+      throw new GitHubContextError(
+        `fetchFailedChecks #${prNumber} check-runs`,
+        { prNumber, cwd, headSha },
+        runsResult.error
+      );
+    }
+    const runsStdout = typeof runsResult.stdout === 'string' ? runsResult.stdout.trim() : '';
+    let rawRuns: unknown[];
+    try {
+      const parsed = JSON.parse(runsStdout) as { check_runs?: unknown };
+      if (!parsed || !Array.isArray(parsed.check_runs)) {
+        throw new Error('gh api check-runs did not return a check_runs array');
+      }
+      rawRuns = parsed.check_runs;
+    } catch (err: unknown) {
+      throw new GitHubContextError(
+        `fetchFailedChecks #${prNumber} check-runs parse`,
+        { prNumber, cwd, headSha },
+        err
+      );
+    }
+
+    const checks: VcsFailedCheck[] = [];
+    for (const raw of rawRuns) {
+      if (!raw || typeof raw !== 'object') continue;
+      const run = raw as Record<string, unknown>;
+      const status = typeof run.status === 'string' ? run.status.trim().toLowerCase() : '';
+      const conclusion =
+        typeof run.conclusion === 'string' ? run.conclusion.trim().toLowerCase() : '';
+      if (!isFailingCiConclusion(status, conclusion)) continue;
+
+      const detailsUrl =
+        typeof run.details_url === 'string' && run.details_url.trim().length > 0
+          ? run.details_url.trim()
+          : null;
+      const htmlUrl =
+        typeof run.html_url === 'string' && run.html_url.trim().length > 0
+          ? run.html_url.trim()
+          : null;
+      const url = detailsUrl ?? htmlUrl;
+      const name =
+        typeof run.name === 'string' && run.name.trim().length > 0
+          ? run.name.trim()
+          : '(unnamed)';
+      const checkRunId =
+        typeof run.id === 'number' && Number.isFinite(run.id) ? run.id : undefined;
+      const id =
+        checkRunId !== undefined
+          ? String(checkRunId)
+          : name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') ||
+            'check';
+      checks.push({
+        id,
+        ...(checkRunId !== undefined ? { checkRunId } : {}),
+        runId: deriveRunIdFromUrl(url),
+        name,
+        url,
+        status: 'completed',
+        conclusion,
+        headSha
+      });
+    }
+
+    // Best-effort legacy commit statuses: a failure here never drops check-runs.
+    try {
+      const statusResult = spawnSync(
+        'gh',
+        ['api', `repos/${repo}/commits/${headSha}/status`],
+        {
+          cwd,
+          encoding: 'utf8',
+          timeout: GH_CHECK_TIMEOUT_MS,
+          maxBuffer: GH_API_MAX_BUFFER_BYTES,
+          env: { ...process.env, GITHUB_TOKEN: '' }
+        }
+      );
+      if (!statusResult.error) {
+        const statusStdout =
+          typeof statusResult.stdout === 'string' ? statusResult.stdout.trim() : '';
+        if (statusStdout.length > 0) {
+          const parsed = JSON.parse(statusStdout) as { statuses?: unknown };
+          const statuses = Array.isArray(parsed?.statuses) ? parsed.statuses : [];
+          const seen = new Set(checks.map((check) => check.id));
+          for (const raw of statuses) {
+            if (!raw || typeof raw !== 'object') continue;
+            const entry = raw as Record<string, unknown>;
+            const state =
+              typeof entry.state === 'string' ? entry.state.trim().toLowerCase() : '';
+            if (state !== 'failure' && state !== 'error') continue;
+            const context =
+              typeof entry.context === 'string' && entry.context.trim().length > 0
+                ? entry.context.trim()
+                : '(unnamed)';
+            const slug =
+              context
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-+|-+$/g, '') || 'status';
+            const id = `status-${slug}`;
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const url =
+              typeof entry.target_url === 'string' && entry.target_url.trim().length > 0
+                ? entry.target_url.trim()
+                : null;
+            checks.push({
+              id,
+              runId: deriveRunIdFromUrl(url),
+              name: context,
+              url,
+              status: 'completed',
+              conclusion: 'failure',
+              headSha
+            });
+          }
+        }
+      }
+    } catch {
+      // Legacy commit statuses are best-effort only.
+    }
+
+    return checks;
+  }
+
+  /**
+   * Fetches a bounded failed Actions log for one check (issue #578).
+   *
+   * The workflow run id comes from `check.runId` or the check URL. Output is
+   * capped at `DEFAULT_CI_LOG_MAX_BYTES` characters.
+   */
+  public fetchCheckLog(
+    check: VcsFailedCheck,
+    options: GitHubGatewayOptions = {}
+  ): VcsCheckLog | null {
+    let runId: string | null =
+      typeof check.runId === 'number' && Number.isFinite(check.runId) && check.runId > 0
+        ? String(check.runId)
+        : null;
+    if (!runId) {
+      const derived = deriveRunIdFromUrl(check.url);
+      if (derived !== null) runId = String(derived);
+    }
+    if (!runId) return null;
+
+    const result = spawnSync('gh', ['run', 'view', runId, '--log-failed'], {
+      cwd: options.cwd,
+      encoding: 'utf8',
+      timeout: GH_LOG_TIMEOUT_MS,
+      maxBuffer: GH_LOG_MAX_BUFFER_BYTES,
+      env: { ...process.env, GITHUB_TOKEN: '' }
+    });
+    if (result.error) {
+      throw new GitHubContextError(
+        `fetchCheckLog run ${runId}`,
+        { checkId: check.id, cwd: options.cwd },
+        result.error
+      );
+    }
+    const raw = typeof result.stdout === 'string' ? result.stdout : '';
+    if (raw.trim().length === 0) {
+      return null;
+    }
+    const truncated = raw.length > DEFAULT_CI_LOG_MAX_BYTES;
+    const capped = truncate(raw, { max: DEFAULT_CI_LOG_MAX_BYTES, trim: false });
+    const log =
+      capped.length > DEFAULT_CI_LOG_MAX_BYTES
+        ? capped.slice(0, DEFAULT_CI_LOG_MAX_BYTES)
+        : capped;
+    return {
+      log,
+      truncated,
+      bytes: Buffer.byteLength(log, 'utf8')
+    };
   }
 
   /** Lists milestone summaries (number + title) for phase orchestration (issue #593). */

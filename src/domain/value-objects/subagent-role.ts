@@ -4,7 +4,7 @@
  * Self-validating value object representing recognized subagent roles.
  */
 
-import { SUBAGENT_ROLES, SubagentRoleName, ROLE_PLANNER, ROLE_IMPLEMENTER, ROLE_GATE, ROLE_REVIEWER } from '../subagent-roles';
+import { SUBAGENT_ROLES, SubagentRoleName, ROLE_PLANNER, ROLE_IMPLEMENTER, ROLE_GATE, ROLE_REVIEWER, ROLE_INGESTER } from '../subagent-roles';
 import { ValidationError } from '../errors';
 
 export class SubagentRole {
@@ -56,5 +56,9 @@ export class SubagentRole {
 
   public static reviewer(): SubagentRole {
     return new SubagentRole(ROLE_REVIEWER);
+  }
+
+  public static ingester(): SubagentRole {
+    return new SubagentRole(ROLE_INGESTER);
   }
 }
