@@ -4,7 +4,7 @@ import { readPersistedGatePause } from '../gate-pause';
 import { formatStageBadge } from '../formatting';
 import { RESUME_COMMAND } from '../parsing';
 import type { RecordedPullRequest } from '../../../domain';
-import { StateMachine, IssueNumber, EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TriageDisposition, TriageProposal, TriageEntry, CiWatch, hydrateTriageEvidence, STAGE_COMPLETED, STAGE_AWAIT_CI, formatTriageDispositionLine, formatCiTimeoutWarning, GATE_CIRCUIT_BREAKER, LABEL_REVIEW_DISPATCHES, LABEL_DISCOVERY_DISPATCHES, LABEL_PLAN_DISPATCHES, LABEL_IMPLEMENT_DISPATCHES, LABEL_PLAN_EMPTY_PARKS, LABEL_TRIAGE_EVIDENCE } from '../../../domain';
+import { StateMachine, IssueNumber, EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TriageDisposition, TriageProposal, TriageEntry, CiWatch, hydrateTriageEvidence, STAGE_COMPLETED, STAGE_AWAIT_CI, formatTriageDispositionLine, formatCiTimeoutWarning, GATE_CIRCUIT_BREAKER, LABEL_REVIEW_DISPATCHES, LABEL_DISCOVERY_DISPATCHES, LABEL_PLAN_DISPATCHES, LABEL_IMPLEMENT_DISPATCHES, LABEL_PLAN_EMPTY_PARKS, LABEL_TRIAGE_EVIDENCE, ROUTABLE_ROLES } from '../../../domain';
 import { GetPipelineStatusUseCase, assessApprovedPlanIntegrity, ListModelsUseCase } from '../../../application';
 import * as fs from 'fs';
 import type { CliCommandContext } from '../context';
@@ -495,6 +495,30 @@ export async function runConfigCommand(cliContext: CliCommandContext): Promise<n
   console.log(`  Commit After Passes   : ${config.options.commitAfter}`);
   console.log(`  Gate Timeout (seconds): ${config.options.gateTimeoutSeconds}`);
   console.log(`  Auto-Approve In YOLO  : ${config.options.autoApproveInYolo}`);
+
+  const configuredRoles = Object.keys(config.routing?.roles ?? {});
+  const routingConfigured = Boolean(
+    config.routing && (config.routing.localFirst === true || configuredRoles.length > 0)
+  );
+  if (routingConfigured && typeof configRepo.resolveRunnerRoute === 'function') {
+    const routeLines: string[] = [];
+    for (const role of ROUTABLE_ROLES) {
+      const route = configRepo.resolveRunnerRoute(role, config);
+      if (!route || route.hops.length === 0) {
+        continue;
+      }
+      const chain = route.hops.map((hop) => `${hop.runner}:${hop.model}`).join(' -> ');
+      routeLines.push(`  ${role.padEnd(12)} : ${chain} (${route.source})`);
+    }
+    if (routeLines.length > 0) {
+      console.log('\nResolved Runner Routing:');
+      console.log(`  localFirst   : ${config.routing?.localFirst === true}`);
+      for (const line of routeLines) {
+        console.log(line);
+      }
+    }
+  }
+
   console.log('');
   return EXIT_CODE_SUCCESS;
 }

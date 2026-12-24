@@ -316,6 +316,27 @@ Running `codeloop init` scaffolds `.codeloop/config.json` (and seamlessly migrat
 | **`reviewer`** | `flash` / `pro` | Two-tier `critique` correlation and `AC_EVIDENCE` acceptance criteria verification |
 | **`triage`** | `inherit` | PR review thread & conversation comment classification and lifecycle routing |
 
+### Per-Role Runner Routing & Failover Chains
+
+Routing is opt-in and absent by default. Add a `routing` section to `.codeloop/config.json` to pin a concrete runner/model chain per role (`planner`, `implementer`, `ingester`, `gate`, `reviewer`, `triage`; `discovery` inherits `planner`). Hops are tried in declaration order on quota exhaustion (`429` / `RESOURCE_EXHAUSTED`) or when the token budget is exceeded; an exhausted chain still checkpoints at `CIRCUIT_BREAKER` (exit code 2). `routing.localFirst: true` resolves an unconfigured role to local Ollama (`opencode` + `ollama/ornith:9b-128k`) before a paid fallback, while explicit per-role routes win:
+
+```json
+{
+  "routing": {
+    "localFirst": true,
+    "roles": {
+      "planner": {
+        "runner": "antigravity",
+        "model": "pro",
+        "fallback": ["opencode:cloud", "opencode:ollama/ornith:9b-128k"]
+      }
+    }
+  }
+}
+```
+
+Each handoff is recorded as an audit-only `FAILOVER` event in the event ledger. `codeloop config` prints the resolved chains when routing is configured.
+
 ---
 
 ## 📂 Persistent Workspace Layout

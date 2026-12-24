@@ -7,6 +7,7 @@
  */
 
 import type { StateMachineSnapshot } from '../entities/state-machine';
+import { LEDGER_EVENT_FAILOVER } from '../vocabulary';
 
 export const LEDGER_SCHEMA_VERSION = 1 as const;
 
@@ -25,6 +26,7 @@ export const LEDGER_EVENT_TYPES = Object.freeze([
   'REFUTATION',
   'DEVIATION',
   'TRIAGE_DISPOSITION',
+  LEDGER_EVENT_FAILOVER,
   'RESET',
   'REFUSED'
 ] as const);
@@ -35,6 +37,7 @@ export type LedgerEventType = typeof LEDGER_EVENT_TYPES[number];
 export const LEDGER_AUDIT_ONLY_TYPES: readonly LedgerEventType[] = Object.freeze([
   'GATE_REPORT',
   'REFUTATION',
+  LEDGER_EVENT_FAILOVER,
   'REFUSED'
 ]);
 

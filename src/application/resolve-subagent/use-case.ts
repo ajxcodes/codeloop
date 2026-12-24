@@ -2,7 +2,7 @@ import { SystemPromptOptions, ResolveSubagentOptions, SubagentDescriptor, Planni
 import { DISCOVERY_SUBAGENT_DEF, IMPLEMENTER_SUBAGENT_DEF, GATE_SUBAGENT_DEF, REVIEWER_SUBAGENT_DEF, TRIAGE_SUBAGENT_DEF, PLANNER_SUBAGENT_DEF } from './definitions';
 import { ConfigRepository, GitHubGateway, PromptRepository, CritiquePort, BuildDetectorPort } from '../../ports';
 import { ManageCritiqueUseCase } from '../manage-critique';
-import { SubagentRole, ROLE_PLANNER, ROLE_DISCOVERY, ToolWhitelist, translateToolNames, formatWriteCapabilitySummary, ROLE_IMPLEMENTER, ROLE_GATE, ROLE_REVIEWER, ROLE_TRIAGE, TRIAGE_TOOLS } from '../../domain';
+import { SubagentRole, ROLE_PLANNER, ROLE_DISCOVERY, ToolWhitelist, translateToolNames, formatWriteCapabilitySummary, ROLE_IMPLEMENTER, ROLE_GATE, ROLE_REVIEWER, ROLE_TRIAGE, TRIAGE_TOOLS, resolveRunnerRoute as resolveConfiguredRunnerRoute } from '../../domain';
 import { vocabularyFor } from './deps';
 import { buildPlannerSystemPrompt } from './system-prompts';
 import { buildDiscoverySystemPrompt } from './system-prompts';
@@ -81,6 +81,17 @@ export class ResolveSubagentUseCase {
     // Resolved ONCE per descriptor (issue #290, invariant I4): the whitelist and
     // the system prompt below both derive from this single vocabulary.
     const vocabulary = vocabularyFor(config);
+    const route =
+      typeof this.configRepo.resolveRunnerRoute === 'function'
+        ? this.configRepo.resolveRunnerRoute(roleVo.value, config)
+        : resolveConfiguredRunnerRoute(roleVo.value, {
+            routing: config.routing,
+            runner: config.runner,
+            opencode: config.opencode,
+            models: config.models,
+            roleModel: resolved.apiModel
+          });
+    const routeField = route ? { runnerRoute: route } : {};
 
     if (roleVo.value === ROLE_DISCOVERY) {
       const whitelist = ToolWhitelist.planner();
@@ -101,7 +112,8 @@ export class ResolveSubagentUseCase {
           promptPath: options.promptPath,
           workspaceDir: options.workspaceDir,
           vocabulary
-        })
+        }),
+        ...routeField
       };
     }
 
@@ -124,7 +136,8 @@ export class ResolveSubagentUseCase {
           promptPath: options.promptPath,
           workspaceDir: options.workspaceDir,
           vocabulary
-        })
+        }),
+        ...routeField
       };
     }
 
@@ -147,7 +160,8 @@ export class ResolveSubagentUseCase {
           promptPath: options.promptPath,
           workspaceDir: options.workspaceDir,
           vocabulary
-        })
+        }),
+        ...routeField
       };
     }
 
@@ -170,7 +184,8 @@ export class ResolveSubagentUseCase {
           promptPath: options.promptPath,
           workspaceDir: options.workspaceDir,
           vocabulary
-        })
+        }),
+        ...routeField
       };
     }
 
@@ -192,7 +207,8 @@ export class ResolveSubagentUseCase {
           promptPath: options.promptPath,
           workspaceDir: options.workspaceDir,
           vocabulary
-        })
+        }),
+        ...routeField
       };
     }
 
@@ -220,7 +236,8 @@ export class ResolveSubagentUseCase {
         promptPath: options.promptPath,
         workspaceDir: options.workspaceDir,
         vocabulary
-      })
+      }),
+      ...routeField
     };
   }
 

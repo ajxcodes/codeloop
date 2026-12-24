@@ -1,5 +1,5 @@
 import { CodeLoopConfig, GitHubIssueData, BuildDetectorPort } from '../../ports';
-import type { HostToolVocabulary, RecordedPlanDeviation } from '../../domain';
+import type { HostToolVocabulary, RecordedPlanDeviation, ResolvedRunnerRoute } from '../../domain';
 import { SmokeProtocol, DiagnosticSnippet, GateCommandSource, GateCommandComposition } from '../../domain';
 import type { PlanIntegrityVerdict } from '../resolve-gate-verification';
 
@@ -25,6 +25,8 @@ export interface SubagentDescriptor {
   readonly writeCapabilitySummary: string;
   readonly capabilities: SubagentCapabilities;
   readonly system_prompt: string;
+  /** Resolved config-driven runner chain, present only when routing is configured. */
+  readonly runnerRoute?: ResolvedRunnerRoute;
 }
 
 export interface ResolveSubagentOptions {

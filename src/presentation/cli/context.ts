@@ -1,6 +1,6 @@
 import { CliOptions } from './types';
 import { computePromptsAllowed } from './runtime-guards';
-import { FindingRefutation, resolveHostToolVocabulary } from '../../domain';
+import { FindingRefutation, TaskTokenLedger, resolveHostToolVocabulary } from '../../domain';
 import { FileStateRepository, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace, VcsGatewayFactory } from '../../infrastructure';
 import type { StateRepository, VcsPlatformGateway } from '../../ports';
 import { RunLifecycleUseCase, InferBaseBranchUseCase, ManageCritiqueUseCase, ManageIssueMigrationUseCase } from '../../application';
@@ -102,9 +102,23 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
   // (`config.runner` already carries the CODELOOP_RUNNER override).
   const hostVocabulary = resolveHostToolVocabulary(config.runner);
 
+  const cumulativeTokens = (): number => {
+    try {
+      const snapshot = stateRepo.load();
+      if (!snapshot || !Array.isArray(snapshot.tokenLedger)) {
+        return 0;
+      }
+      return new TaskTokenLedger(snapshot.tokenLedger).cumulativeTokens;
+    } catch {
+      return 0;
+    }
+  };
+
   const runner = RunnerFactory.createRunner({
     config,
-    commandExecutor
+    commandExecutor,
+    eventSink: stateRepo,
+    cumulativeTokens
   });
 
   // Factories (issue #250): the lifecycle and the branch inference must be built

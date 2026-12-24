@@ -72,6 +72,8 @@ export interface SubagentInvocationItem {
   readonly Model: string;
   readonly Workspace: string;
   readonly Prompt: string;
+  /** Resolved runner hops, present only when routing is configured (additive). */
+  readonly Route?: readonly { readonly Runner: string; readonly Model: string }[];
 }
 
 export interface SubagentInvocationPayload {

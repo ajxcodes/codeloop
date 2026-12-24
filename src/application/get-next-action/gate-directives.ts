@@ -18,6 +18,7 @@ import { resolveGateEvidence } from './failure-directives';
 import { buildPlanIntegrityGateFailure } from './failure-directives';
 import { buildGateTargetContractFailure } from './failure-directives';
 import { buildSmokeProtocolGateFailure } from './failure-directives';
+import { routePayloadFields } from './invocation-route';
 
 export async function buildQualityGateDirective(runner: GetNextActionRunner, ctx: StageDirectiveContext): Promise<DirectiveResult> {
   const { config, cwd, worktreePath, activeIssue, sm, baseBranch, taskBranch } = ctx;
@@ -158,7 +159,8 @@ export async function buildQualityGateDirective(runner: GetNextActionRunner, ctx
         Role: ROLE_TITLE_GATE,
         Model: subagent.model,
         Workspace: 'inherit',
-        Prompt: `Execute verification quality gates from the execution cwd stated below.\nCwd: ${verification.cwd}\n\n${prompt}`
+        Prompt: `Execute verification quality gates from the execution cwd stated below.\nCwd: ${verification.cwd}\n\n${prompt}`,
+        ...routePayloadFields(subagent)
       }
     ]
   };
@@ -259,7 +261,8 @@ export async function buildReviewDirective(runner: GetNextActionRunner, ctx: Sta
         Role: ROLE_TITLE_REVIEWER,
         Model: subagent.model,
         Workspace: 'inherit',
-        Prompt: `Inspect isolated worktree diff against base '${baseBranch}':\nCwd: ${worktreePath || cwd}\n\n${prompt}`
+        Prompt: `Inspect isolated worktree diff against base '${baseBranch}':\nCwd: ${worktreePath || cwd}\n\n${prompt}`,
+        ...routePayloadFields(subagent)
       }
     ]
   };
@@ -387,7 +390,8 @@ export function buildTriageDirective(runner: GetNextActionRunner, ctx: StageDire
         Role: ROLE_TITLE_TRIAGE,
         Model: subagent.model,
         Workspace: 'inherit',
-        Prompt: prompt
+        Prompt: prompt,
+        ...routePayloadFields(subagent)
       }
     ]
   };

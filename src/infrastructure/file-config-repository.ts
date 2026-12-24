@@ -43,7 +43,11 @@ import {
   DEFAULT_CI_REQUIRED_ONLY,
   DEFAULT_CI_INTERVAL_SECONDS,
   DEFAULT_CI_GRACE_SECONDS,
-  DEFAULT_CI_TIMEOUT_SECONDS
+  DEFAULT_CI_TIMEOUT_SECONDS,
+  validateRunnerRouting,
+  resolveRunnerRoute as resolveConfiguredRunnerRoute,
+  resolveEffectiveRoutingRole,
+  ResolvedRunnerRoute
 } from '../domain';
 
 export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
@@ -238,8 +242,23 @@ export class FileConfigRepository implements ConfigRepository {
     this.validateCircuitBreakers(resolved.circuitBreakers);
     this.validateTriageConfig(resolved.triage);
     this.validateCiConfig(resolved.ci);
+    validateRunnerRouting(resolved.routing);
 
     return resolved;
+  }
+
+  public resolveRunnerRoute(
+    role: string,
+    config: CodeLoopConfig
+  ): ResolvedRunnerRoute | null {
+    const effectiveRole = resolveEffectiveRoutingRole(role);
+    return resolveConfiguredRunnerRoute(role, {
+      routing: config.routing,
+      runner: config.runner,
+      opencode: config.opencode,
+      models: config.models,
+      roleModel: this.resolveModel(effectiveRole, config).apiModel
+    });
   }
 
   /**

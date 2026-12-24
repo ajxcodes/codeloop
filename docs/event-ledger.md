@@ -53,10 +53,11 @@ unsupported version (naming the first bad `seq`) rather than guess.
 | `REFUTATION` | no (audit) | Applied refutation record | One operator `--refute` applied during `review`. |
 | `DEVIATION` | yes | `{ snapshot }` | Plan deviation filed or acknowledged. |
 | `TRIAGE_DISPOSITION` | yes | `{ snapshot }` | `triageDisposition` changed. |
+| `FAILOVER` | no (audit) | `{ from, to, attempt, trigger, breaker, action, retryAfterSeconds, provider, model? }` | Runner handoff decision (quota or token budget). |
 | `RESET` | yes | `{ scope, issue, snapshot: null }` | Explicit reset; derived state becomes `null`. History is never truncated. |
 | `REFUSED` | no (audit) | `{ subject, argv, message }` | Stale-build refusal logged by the launcher before exit 1. |
 
-Audit-only events (`GATE_REPORT`, `REFUTATION`, `REFUSED`) never change
+Audit-only events (`GATE_REPORT`, `REFUTATION`, `FAILOVER`, `REFUSED`) never change
 replayed state, even if a payload unexpectedly carries a `snapshot`.
 
 ## 3. Canonical JSON and hashing
