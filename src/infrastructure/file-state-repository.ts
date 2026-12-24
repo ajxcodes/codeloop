@@ -18,17 +18,12 @@ import {
   ValidationError,
   invalidIssueTokenMessage,
   parseIssueToken,
-  MSG_STATE_MUTATION_FORBIDDEN_SMOKE_TEST,
-  MSG_STATE_MUTATION_FORBIDDEN_ROOT_STATE,
   SMOKE_SANDBOX_HOME_SEGMENTS,
   SMOKE_SANDBOX_DIR_PREFIX,
-  SMOKE_ISOLATION_ARTIFACTS_DIR,
-  SMOKE_ISOLATION_ARTIFACTS_PREFIX,
   ENV_NODE_ENV,
   ENV_NODE_VALUE_TEST,
   ENV_NODE_TEST_CONTEXT,
   ENV_ALLOW_WORKTREE_ISSUE_MISMATCH,
-  ENV_AGYLOOP_SMOKE,
   ENV_FLAG_ENABLED,
   AppendLedgerEventInput,
   LedgerEvent,
@@ -39,6 +34,7 @@ import {
 } from '../domain';
 import { StateRepository } from '../ports';
 import { FileEventLedger, writeFileAtomicSync } from './file-event-ledger';
+import { assertSmokeTestIsolation, clearSmokeIsolationGuardCache } from './state-isolation-guard';
 
 const REVIEW_METADATA_KEYS = [
   'reviewVerdict',
@@ -297,6 +293,7 @@ export class FileStateRepository implements StateRepository {
   public static clearWorkspaceRootCache(): void {
     FileStateRepository.workspaceRootCache.clear();
     FileStateRepository.mainWorktreeRootCache.clear();
+    clearSmokeIsolationGuardCache();
   }
 
   public getStateFilePath(): string {
@@ -369,87 +366,12 @@ export class FileStateRepository implements StateRepository {
     operation: 'write' | 'delete',
     additionalTargets: string[] = []
   ): void {
-    const testMode = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
-    const sandboxRoot = this.realpathOfNearestExisting(this.resolveSmokeSandboxRoot());
-    const legacySandboxRoot = this.realpathOfNearestExisting(path.join(os.homedir(), '.cache', 'agyloop'));
-    const normalise = (target: string): string => this.realpathOfNearestExisting(target);
-
-    const cwd = normalise(process.cwd());
-    const targets = [
-      this.stateFilePath,
-      ...this.ledgerTargetsFor(),
-      ...additionalTargets
-    ].map(normalise);
-
-    const inSandbox = (target: string): boolean =>
-      this.isSmokeSandboxPath(target, sandboxRoot) || this.isSmokeSandboxPath(target, legacySandboxRoot);
-
-    // 1. ESCAPE: the one case the old cwd check caught by accident is now
-    //    caught on purpose — a sandbox checkout must not reach real state.
-    if (inSandbox(cwd) && targets.some((target) => !inSandbox(target))) {
-      throw new StateStorageError(
-        this.stateFilePath,
-        operation,
-        MSG_STATE_MUTATION_FORBIDDEN_SMOKE_TEST
-      );
-    }
-
-    // 2. SANDBOX: all targets inside the tool's own sandbox are permitted. This
-    //    is checked BEFORE the reserved-path rule so a `$HOME` that is itself
-    //    under the OS temp directory (containers, CI) still works (issue #279,R6).
-    if (targets.length > 0 && targets.every(inSandbox)) {
-      return;
-    }
-
-    // 3. GATE SMOKE: the quality gate executes the frozen smoke script with
-    //    `AGYLOOP_SMOKE=1` (issue #440). While that signal is set, a target
-    //    outside a recognised sandbox is the LIVE checkpoint — the #348
-    //    incident shape — so refuse it before the write. A test run is exempt
-    //    because a smoke check may legitimately run the repository's own suite,
-    //    and the test-root rule already protects real state.
-    const gateSmoke = process.env[ENV_AGYLOOP_SMOKE] === ENV_FLAG_ENABLED;
-    if (gateSmoke && !testMode && targets.some((target) => !inSandbox(target))) {
-      throw new StateStorageError(
-        this.stateFilePath,
-        operation,
-        MSG_STATE_MUTATION_FORBIDDEN_SMOKE_TEST
-      );
-    }
-
-    // 4. RESERVED: `/tmp` and `artifacts/smoke` obey the SAME rule — refused
-    //    outside a test run, permitted inside one, where rule 5 protects the
-    //    real state (issue #279, N3).
-    const tmpRoot = normalise(os.tmpdir());
-    const inTmp = (target: string): boolean =>
-      target === tmpRoot || target.startsWith(tmpRoot + path.sep);
-    const isReserved = (target: string): boolean =>
-      inTmp(target) ||
-      target.includes(
-        `${path.sep}${SMOKE_ISOLATION_ARTIFACTS_DIR}${path.sep}${SMOKE_ISOLATION_ARTIFACTS_PREFIX}`
-      );
-
-    if (!testMode && [cwd, ...targets].some(isReserved)) {
-      throw new StateStorageError(
-        this.stateFilePath,
-        operation,
-        MSG_STATE_MUTATION_FORBIDDEN_SMOKE_TEST
-      );
-    }
-
-    // 5. TEST ROOT: unchanged. A test-mode run may only touch state that is
-    //    provably isolated from this package's real workspace roots.
-    if (testMode) {
-      const unproven = targets.find(
-        (target) => !this.isProvenIsolatedFromRealState(target)
-      );
-      if (unproven !== undefined) {
-        throw new StateStorageError(
-          unproven,
-          operation,
-          MSG_STATE_MUTATION_FORBIDDEN_ROOT_STATE
-        );
-      }
-    }
+    assertSmokeTestIsolation({
+      operation,
+      stateFilePath: this.stateFilePath,
+      ledgerTargets: this.ledgerTargetsFor(),
+      additionalTargets
+    });
   }
 
   /**

@@ -111,6 +111,34 @@ export interface GitHubPullRequestData {
   readonly labels: readonly string[];
   readonly mergeStateStatus?: string;
   readonly mergeable?: string;
+  /** The merge commit SHA, when measured (issue #593). */
+  readonly mergeCommitSha?: string;
+}
+
+/** A milestone summary resolved by title and number (issue #593). */
+export interface GitHubMilestoneSummary {
+  readonly number: number;
+  readonly title: string;
+}
+
+export interface ListPullRequestsOptions extends GitHubGatewayOptions {
+  readonly headBranch?: string;
+  readonly baseBranch?: string;
+  readonly state?: string;
+}
+
+export interface MergePullRequestOptions {
+  readonly prNumber: number;
+  readonly method: 'merge' | 'squash' | 'rebase';
+  readonly expectedHeadOid: string;
+  readonly repo?: string;
+  readonly cwd?: string;
+}
+
+export interface MergePullRequestResult {
+  readonly merged: true;
+  readonly mergeCommitSha: string;
+  readonly pullRequest: GitHubPullRequestData;
 }
 
 export interface GitHubGatewayOptions {
@@ -362,6 +390,29 @@ export interface GitHubGateway {
     issueNumber: number,
     options?: GitHubGatewayOptions
   ): Promise<readonly GitHubComment[]> | readonly GitHubComment[];
+
+  /** First-class phase orchestration capabilities (issue #593). */
+  listMilestoneSummaries?(
+    options?: GitHubGatewayOptions
+  ): Promise<readonly GitHubMilestoneSummary[]> | readonly GitHubMilestoneSummary[];
+
+  listMilestoneIssues?(
+    milestoneTitle: string,
+    options?: GitHubGatewayOptions
+  ): Promise<readonly GitHubIssueData[]> | readonly GitHubIssueData[];
+
+  listPullRequests?(
+    options: ListPullRequestsOptions
+  ): Promise<readonly GitHubPullRequestData[]> | readonly GitHubPullRequestData[];
+
+  fetchPullRequestByNumber?(
+    prNumber: number,
+    options?: GitHubGatewayOptions
+  ): Promise<GitHubPullRequestData | null> | GitHubPullRequestData | null;
+
+  mergePullRequest?(
+    options: MergePullRequestOptions
+  ): Promise<MergePullRequestResult> | MergePullRequestResult;
 }
 
 /**

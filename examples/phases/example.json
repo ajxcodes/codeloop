@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "id": "example",
+  "title": "Example Phase",
+  "collectorBranch": "phase/example",
+  "baseBranch": "main",
+  "milestone": { "title": "Phase 1 Example" },
+  "label": "phase:1",
+  "umbrellaIssue": 1,
+  "excludedIssues": [],
+  "issues": [
+    {
+      "number": 2,
+      "rationale": "First and only ordered example issue",
+      "mode": "auto",
+      "risks": []
+    }
+  ],
+  "mergePolicy": { "method": "merge", "allowNoChecks": false },
+  "waitPolicy": {
+    "checkTimeoutSeconds": 900,
+    "checkIntervalSeconds": 30,
+    "noChecksGraceSeconds": 30,
+    "commentGraceSeconds": 30,
+    "maxTriageRounds": 3,
+    "maxReviewRounds": 3
+  },
+  "release": {
+    "targetVersion": "0.2.0",
+    "baseBranch": "main",
+    "expectedSemVerLabel": "release:minor",
+    "tagPolicy": "optional",
+    "tagPrefix": "v",
+    "tagWaitTimeoutSeconds": 900,
+    "versionSource": { "kind": "json", "file": "package.json", "field": "version" }
+  },
+  "postRelease": {
+    "checks": [
+      {
+        "id": "post-release-smoke",
+        "title": "Post-release smoke command",
+        "type": "command",
+        "command": "echo post-release-smoke-ok",
+        "timeoutSeconds": 60,
+        "readOnly": true
+      },
+      {
+        "id": "post-release-checklist",
+        "title": "Post-release operational checklist",
+        "type": "checklist",
+        "items": ["Confirm the released version is healthy in production"],
+        "readOnly": true
+      }
+    ]
+  },
+  "standingRules": ["Keep the working tree clean between issues."],
+  "stopConditions": ["Stop on ambiguous GitHub or git state."],
+  "reporting": { "updateUmbrella": true, "redactPatterns": [] }
+}

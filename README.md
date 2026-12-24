@@ -211,12 +211,25 @@ codeloop commit --issue 320 --create-pr
 | `codeloop sync [--dry-run]` | Fast-forward collector branch and reconcile/auto-close issues for merged collector PRs |
 | `codeloop migrate-issue -i <n[,n]> -d <owner/repo>` | Cross-repo issue migration: copies title/body/comments with attribution, maps/filters labels, assigns a destination milestone, and closes the source with a back-link (`--dry-run`, `--keep-source`) |
 | `codeloop release [branch] [--dry-run]` | Compile deliverable changelog and open a SemVer-labeled (`release:*`) PR to `main` |
+| `codeloop phase <subcommand> [...]` | First-class phase orchestration: `init`, `status`, `next`, `prompt`, `merge`, `sync`, `release`, `merge-release`, `verify-release`, `post-release`, `record-check`, `reset`, `resume`. `phase status`/`phase next` support `--json`; mutating subcommands support `--dry-run`; `phase prompt` renders one deterministic orchestrator prompt from the definition plus a shared invariant template and writes only with explicit `--out` (never in `--dry-run`) |
 | `codeloop worktree [list\|clean\|prune\|remove <id>]` | Manage isolated `.worktrees/<id>` checkouts (`--prune-stale`, `--subagents`, `--all`) |
 | `codeloop resume [--issue <n>]` | Clear a persisted gate pause (e.g. `CIRCUIT_BREAKER`) and bank human/quota wait duration |
 | `codeloop halt --reason quota [--issue <n>]` | Record an external HTTP `429` / quota exhaustion at `CIRCUIT_BREAKER` and exit with code `2` |
 | `codeloop abort [--issue <n>] [--quarantine]` | Emergency stop: terminate subagents, clear locks, and quarantine dirty task worktrees |
 | `codeloop reset [--issue <n> \| --all]` | Reset a specific task checkpoint or clear workspace checkpoints |
 | `codeloop config` / `codeloop models` / `codeloop prompt [role]` | Inspect resolved configuration, Gemini/OpenCode model mappings, and role tool whitelists |
+
+### Phase Orchestration
+
+`codeloop phase` lets an operator declare an entire milestone phase once in a tracked definition (`.codeloop/phases/<id>.json` or a `.json` path; see [`examples/phases/example.json`](examples/phases/example.json) and [`docs/phase-orchestration.md`](docs/phase-orchestration.md)) and lets codeloop own the invariant workflow, durable progress, deterministic prompt rendering, and mechanical commands:
+
+- `codeloop phase init <definition>` validates schema, collector/base branches, milestone, umbrella/ordered issues, branch inference and duplicate ordering before writing anything; any failure exits 1 with a named error and zero writes.
+- `codeloop phase status <phaseId> [--json]` is read-only and reports the phase step, ordered issues, PR/check state, release/tag verification, post-release results, stop/human-gate state and planned next action.
+- `codeloop phase next <phaseId> [--json] [--dry-run]` re-reads live GitHub/git state and emits a single truthful, resumable directive (`start_issue`, `resume_issue`, `await_checks`, `merge_pr`, `sync_issue`, `release`, `merge_release`, `verify_release`, `await_tag`, `post_release`, `complete`, `blocked`, `human_gate`). For active issues it embeds the exact per-issue `codeloop next --issue <n> --json` directive through the same use-case wiring, so gates, review, approval and triage are never bypassed. `--dry-run` performs zero writes and lists suppressed writes in `wouldWrite`.
+- `codeloop phase prompt <definition> [--out <path>]` renders one deterministic orchestrator prompt: phase-specific sections come from the definition and all invariant rules come from one shared template (host-driven subagent dispatch, per-issue lifecycle, PR policy, sync/closure, release, post-release hooks, stop conditions and secrets hygiene). Nothing is written unless an explicit `--out` path is supplied, and `--out` is refused on every other command; `--dry-run` writes no file.
+- Mechanical commands (`merge`, `sync`, `release`, `merge-release`, `verify-release`, `post-release`, `record-check`, `reset`, `resume`) are idempotent, honor `--dry-run`, fail closed on ambiguity, and never move/delete published tags or use admin/force merge options.
+- Phase checkpoints live in the git-ignored `.agyloop/phases/<workspaceHash12>-<phaseId>.json`, separate from per-issue checkpoints; corrupt state fails closed naming `codeloop phase reset <phaseId>`.
+- Operator-owned: credentials, branch protections, auto-tag workflow, real deploy/smoke commands (declare them in `postRelease.checks`), human approvals, and resolving blocked stops. Do not put secrets in a phase definition; generated prompts, reports and checkpoints redact tokens, credentials, URL secrets and configured `redactPatterns`.
 
 ### Cross-Repo Issue Migration
 
@@ -310,10 +323,12 @@ Running `codeloop init` scaffolds `.codeloop/config.json` (and seamlessly migrat
 ```text
 <project-root>/
 ├── .codeloop/
-│   └── config.json                         # Tracked project & verification profile (from `codeloop init`)
+│   ├── config.json                         # Tracked project & verification profile (from `codeloop init`)
+│   └── phases/<id>.json                    # Tracked phase orchestration definitions (issue #593)
 ├── .agyloop/                               # Gitignored runtime checkpoints (symlinked safely in worktrees)
 │   ├── state.json                          # Root workspace checkpoint
-│   └── tasks/<issue>.json                  # Isolated per-issue state machine checkpoints
+│   ├── tasks/<issue>.json                  # Isolated per-issue state machine checkpoints
+│   └── phases/<hash12>-<phaseId>.json      # Phase-level checkpoints (gitignored; workspace + phase keyed)
 ├── .worktrees/
 │   └── <issue>/                            # Isolated task branch checkout (`task/<id>-*` or `fix/<id>-*`)
 └── artifacts/plans/<issue>-<slug>/         # Gitignored persistent task specifications & telemetry

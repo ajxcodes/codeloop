@@ -36,6 +36,11 @@ export interface MilestoneReleaseParams {
   readonly dryRun?: boolean;
   readonly refresh?: boolean;
   readonly configPath?: string | null;
+  /**
+   * Phase orchestration's expected SemVer label (issue #593). Validated
+   * BEFORE any release label or PR write; a mismatch throws named.
+   */
+  readonly expectedReleaseLabel?: string | null;
 }
 
 /**
@@ -166,6 +171,21 @@ export class MilestoneReleaseUseCase {
       trackerRepo,
       milestoneTitle
     });
+
+    // 5a. Phase orchestration's expected release label (issue #593): validate
+    // BEFORE any label creation or PR write, so a mismatch leaves no writes.
+    if (
+      params.expectedReleaseLabel &&
+      evaluation.releaseLabel !== params.expectedReleaseLabel
+    ) {
+      throw new MilestoneReleaseError(
+        `Expected release label '${params.expectedReleaseLabel}', but the computed SemVer label is '${evaluation.releaseLabel}'. No release label or pull request was created.`,
+        {
+          expected: params.expectedReleaseLabel,
+          computed: evaluation.releaseLabel
+        }
+      );
+    }
 
     // 5b. Resolve the release-label precondition (issue #502, AC1/AC2).
     //

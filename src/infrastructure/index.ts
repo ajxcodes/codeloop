@@ -27,6 +27,11 @@ export * from './file-workspace-mutation-probe';
 export * from './file-source-reader';
 export * from './file-issue-migration-workspace';
 export * from './file-event-ledger';
+export * from './state-isolation-guard';
+export * from './file-phase-definition-repository';
+export * from './file-phase-checkpoint-repository';
+export * from './git-phase-gateway';
+export * from './phase-prompt-writer';
 
 
 

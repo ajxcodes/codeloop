@@ -50,6 +50,12 @@ Operational Modes:
   commit             Draft Conventional Commit and prompt for interactive human approval
   release [branch]   Generate Milestone Release PR from phase collector to main with SemVer label (creates the release:<bump> label when missing; --dry-run validates it)
   sync               Fast-forward collector branch and process EVERY merged PR to auto-close issues
+  phase [subcommand] First-class phase orchestration (issue #593): init | status | next | prompt | merge | sync | release | merge-release | verify-release | post-release | record-check | reset | resume
+                       init <definition> validates a tracked phase definition (.codeloop/phases/<id>.json or .json path) and collector/base/milestone/order, then creates a phase checkpoint.
+                       status <phaseId> reports phase step/issues/PR/release/smoke/stop state (--json emits one document; read-only).
+                       next <phaseId> [--json] [--dry-run] returns a truthful, resumable phase directive (start/resume issue, await checks, merge, sync, release, verify, post-release, complete, blocked/human_gate).
+                       prompt <definition> renders one deterministic orchestrator prompt from the definition plus the shared invariant template; --out <path> is the only way to write it (--out + --dry-run writes nothing).
+                       Mechanical commands are idempotent and honor --dry-run: merge, sync, release, merge-release, verify-release, post-release, record-check, reset, resume.
   migrate-issue      Migrate issues across repositories: copy title/body/comments with attribution, map/filter labels, assign a destination milestone, and close the source with a back-link. Idempotent: a re-run skips an issue whose marker already exists in the destination. --dry-run prints the plan and writes nothing.
 
 Pipeline Management:
@@ -126,7 +132,8 @@ Operational Flags:
       --subagents    Prune external Antigravity subagent worktrees (used with worktree prune/clean)
       --all          Include/prune all worktrees (used with worktree list/prune/clean)
       --prune-stale  Clear the checkpoint descriptor of a worktree whose directory no longer exists (used with worktree remove <id>)
-      --json         Machine-readable JSON (supported by: init, next, branch-info, status, resume, halt, critique status, triage, review, gate-report, deviation)
+      --json         Machine-readable JSON (supported by: init, next, branch-info, status, resume, halt, critique status, triage, review, gate-report, deviation, phase status, phase next)
+      --out <path>   Explicit output file path (only supported by phase prompt; without it the prompt goes to stdout; --dry-run writes nothing)
       --simple       Concise status output (Step / Flag; status command only)
       --base-branch <branch> Override base branch for worktree or milestone release
       --refresh      Force refresh of discovered Gemini models or milestone release PR
@@ -276,7 +283,11 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     action: null,
     actionRequested: false,
     notes: null,
-    notesRequested: false
+    notesRequested: false,
+    outPath: null,
+    outPathRequested: false,
+    phaseSubcommand: null,
+    phaseArgs: []
   };
 
   const positional: string[] = [];
@@ -425,6 +436,16 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     } else if (arg.startsWith('--notes=')) {
       options.notesRequested = true;
       options.notes = arg.slice('--notes='.length) || null;
+    } else if (arg === '--out') {
+      options.outPathRequested = true;
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.outPath = args[++i];
+      } else {
+        options.outPath = null;
+      }
+    } else if (arg.startsWith('--out=')) {
+      options.outPathRequested = true;
+      options.outPath = arg.slice('--out='.length) || null;
     } else if (arg === FLAG_PLAN_PATH) {
       // Issue #267: implemented, never silently discarded. A missing value is
       // recorded as requested-but-null so runCli can fail loudly (mirrors the
@@ -774,6 +795,11 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
         options.opencodeSubcommand = cmdIndex + 1 < positional.length ? positional[cmdIndex + 1].toLowerCase() : 'install';
       } else if (command === 'triage') {
         options.triageAction = cmdIndex + 1 < positional.length ? positional[cmdIndex + 1].toLowerCase() : null;
+      } else if (command === 'phase') {
+        options.phaseSubcommand =
+          cmdIndex + 1 < positional.length ? positional[cmdIndex + 1].toLowerCase() : null;
+        options.phaseArgs =
+          cmdIndex + 2 < positional.length ? positional.slice(cmdIndex + 2) : [];
       } else if (cmdIndex + 1 < positional.length) {
         const matchNext = positional[cmdIndex + 1].match(REGEX_POSITIONAL_ISSUE_ID);
         if (matchNext) {

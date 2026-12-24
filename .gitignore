@@ -21,6 +21,7 @@ artifacts/plans/
 .agyloop/locks/
 .agyloop/logs/
 .agyloop/critique-update-cache.json
+.agyloop/phases/
 .agyloop/*.bak
 .worktrees/
 /config.json

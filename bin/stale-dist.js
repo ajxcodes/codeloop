@@ -37,7 +37,7 @@ const RELEASE_PATH_COMMANDS = Object.freeze(['sync', 'release', 'commit', 'migra
  * delivery path (issue #497). `triage` and `worktree` are only writing for some
  * sub-actions, so the sets below decide that — the family alone is not enough.
  */
-const STALE_UNSAFE_WRITE_COMMANDS = Object.freeze(['abort', 'triage', 'worktree']);
+const STALE_UNSAFE_WRITE_COMMANDS = Object.freeze(['abort', 'triage', 'worktree', 'phase']);
 
 /** `triage` actions that route the lifecycle and write to GitHub (issue #497). */
 const TRIAGE_WRITE_ACTIONS = Object.freeze([
@@ -83,8 +83,13 @@ const VALUE_FLAGS = new Set([
   // Issue #557: the `migrate-issue` value flags (mirrors parseArguments).
   '--issues', '-i', '--dest', '-d', '--source', '--milestone', '--add-label',
   '--map-label', '--rewrite-ref', '--plans-dir',
+  // Issue #593: phase orchestration writes checkpoints/branches/PRs except the
+  // read-only status and prompt subcommands (bare `phase` prints usage only).
+  'phase',
   // Issue #574: triage proposal and operator feedback value flags.
-  '--feedback', '--action', '--notes'
+  '--feedback', '--action', '--notes',
+  // Issue #593: explicit prompt output path.
+  '--out'
 ]);
 
 /**
@@ -388,6 +393,9 @@ function subcommandFromArgv(argv) {
   if (command === 'worktree') {
     return raw === undefined ? 'list' : raw.toLowerCase();
   }
+  if (command === 'phase') {
+    return raw === undefined ? null : raw.toLowerCase();
+  }
   return null;
 }
 
@@ -460,6 +468,9 @@ function isUnsafeWriteInvocation(command, subcommand, hasFeedback = false) {
   }
   if (command === 'worktree') {
     return WORKTREE_WRITE_SUBCOMMANDS.includes(subcommand);
+  }
+  if (command === 'phase') {
+    return subcommand !== null && subcommand !== 'status' && subcommand !== 'prompt';
   }
   // `abort` always halts subagents, clears locks and quarantines worktrees.
   return true;

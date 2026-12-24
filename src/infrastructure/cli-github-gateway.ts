@@ -25,6 +25,10 @@ import {
   CreateLabelOptions,
   GitHubCheckStatus,
   GitHubCheckStatusOptions,
+  GitHubMilestoneSummary,
+  ListPullRequestsOptions,
+  MergePullRequestOptions,
+  MergePullRequestResult,
   formatIssueForPrompt
 } from '../ports';
 import {
@@ -1262,6 +1266,253 @@ export class CliGitHubGateway implements GitHubGateway {
       { prNumber, cwd: options.cwd },
       new Error(detail)
     );
+  }
+
+  /** Lists milestone summaries (number + title) for phase orchestration (issue #593). */
+  public listMilestoneSummaries(
+    options: GitHubGatewayOptions = {}
+  ): readonly GitHubMilestoneSummary[] {
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('listMilestoneSummaries: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+    const raw = this.runGhArgs(
+      ['api', `repos/${repo}/milestones?state=all&per_page=100`, '--paginate'],
+      { cwd: options.cwd }
+    );
+    const entries = parsePaginatedJsonArray(raw) as Array<{ number?: number; title?: string }>;
+    return entries
+      .filter(
+        (entry) =>
+          entry &&
+          typeof entry.number === 'number' &&
+          typeof entry.title === 'string' &&
+          entry.title.length > 0
+      )
+      .map((entry) => ({ number: entry.number as number, title: entry.title as string }));
+  }
+
+  /** Lists every issue in a milestone (issue #593). */
+  public listMilestoneIssues(
+    milestoneTitle: string,
+    options: GitHubGatewayOptions = {}
+  ): readonly GitHubIssueData[] {
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('listMilestoneIssues: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+    const raw = this.runGhArgs(
+      [
+        'issue',
+        'list',
+        '--repo',
+        repo,
+        '--milestone',
+        milestoneTitle,
+        '--state',
+        'all',
+        '--limit',
+        '1000',
+        '--json',
+        'number,title,body,state,labels,milestone,comments'
+      ],
+      { cwd: options.cwd }
+    );
+    const parsed = JSON.parse(raw) as Array<{
+      number?: number;
+      title?: string;
+      body?: string;
+      state?: string;
+      labels?: Array<{ name?: string } | string>;
+      milestone?: { title?: string } | null;
+      comments?: Array<{ author?: { login?: string }; body?: string; createdAt?: string }>;
+    }>;
+    if (!Array.isArray(parsed)) {
+      throw new GitHubContextError('listMilestoneIssues: gh issue list did not return a JSON array', {
+        cwd: options.cwd
+      });
+    }
+    return parsed.map((entry) => ({
+      repo,
+      number: typeof entry.number === 'number' ? entry.number : 0,
+      title: entry.title || '',
+      body: entry.body || '',
+      ...(typeof entry.state === 'string' && entry.state.trim().length > 0
+        ? { state: entry.state.trim().toUpperCase() }
+        : {}),
+      labels: (entry.labels || [])
+        .map((label) => (typeof label === 'string' ? label : label.name || ''))
+        .filter((label) => label.length > 0),
+      comments: (entry.comments || []).map((comment) => ({
+        author: (comment.author && comment.author.login) || 'unknown',
+        body: comment.body || '',
+        createdAt: comment.createdAt
+      })),
+      ...(entry.milestone?.title ? { milestone: { title: entry.milestone.title } } : {})
+    }));
+  }
+
+  private mapRawPullRequest(pr: {
+    number?: number;
+    title?: string;
+    body?: string;
+    state?: string;
+    baseRefName?: string;
+    headRefName?: string;
+    headRefOid?: string;
+    url?: string;
+    mergedAt?: string | null;
+    labels?: Array<{ name?: string } | string>;
+    mergeStateStatus?: string;
+    mergeable?: string;
+    mergeCommit?: { oid?: string } | null;
+  }): GitHubPullRequestData {
+    const labels = (pr.labels || []).map((l) => (typeof l === 'string' ? l : l.name || ''));
+    const isMerged = Boolean(pr.mergedAt || (pr.state || '').toUpperCase() === 'MERGED');
+    const mergeCommitSha =
+      pr.mergeCommit && typeof pr.mergeCommit.oid === 'string' && pr.mergeCommit.oid.trim().length > 0
+        ? pr.mergeCommit.oid.trim()
+        : undefined;
+    return {
+      number: pr.number || 0,
+      title: pr.title || '',
+      body: pr.body || '',
+      state: isMerged ? 'MERGED' : (pr.state || 'OPEN').toUpperCase(),
+      baseRefName: pr.baseRefName || '',
+      headRefName: pr.headRefName || '',
+      ...(pr.headRefOid ? { headRefOid: pr.headRefOid } : {}),
+      url: pr.url || '',
+      merged: isMerged,
+      labels,
+      ...(pr.mergeStateStatus ? { mergeStateStatus: pr.mergeStateStatus } : {}),
+      ...(pr.mergeable ? { mergeable: pr.mergeable } : {}),
+      ...(mergeCommitSha ? { mergeCommitSha } : {})
+    };
+  }
+
+  /** Lists PR candidates, preserving ambiguity for the caller to refuse (issue #593). */
+  public listPullRequests(
+    options: ListPullRequestsOptions
+  ): readonly GitHubPullRequestData[] {
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('listPullRequests: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+    const args: string[] = [
+      'pr',
+      'list',
+      '--repo',
+      repo,
+      '--state',
+      options.state || 'all',
+      '--limit',
+      '100',
+      '--json',
+      'number,title,body,state,baseRefName,headRefName,headRefOid,url,mergedAt,labels,mergeStateStatus,mergeable,mergeCommit'
+    ];
+    if (options.headBranch) args.push('--head', options.headBranch);
+    const raw = this.runGhArgs(args, { cwd: options.cwd });
+    const parsed = JSON.parse(raw) as Array<Parameters<CliGitHubGateway['mapRawPullRequest']>[0]>;
+    if (!Array.isArray(parsed)) {
+      throw new GitHubContextError('listPullRequests: gh pr list did not return a JSON array', {
+        cwd: options.cwd
+      });
+    }
+    const mapped = parsed.map((pr) => this.mapRawPullRequest(pr));
+    return options.baseBranch
+      ? mapped.filter((pr) => pr.baseRefName === options.baseBranch)
+      : mapped;
+  }
+
+  /** Fetches one PR by number including its merge commit SHA (issue #593). */
+  public fetchPullRequestByNumber(
+    prNumber: number,
+    options: GitHubGatewayOptions = {}
+  ): GitHubPullRequestData | null {
+    if (!Number.isInteger(prNumber) || prNumber <= 0) return null;
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('fetchPullRequestByNumber: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+    const raw = this.runGhArgs(
+      [
+        'pr',
+        'view',
+        String(prNumber),
+        '--repo',
+        repo,
+        '--json',
+        'number,title,body,state,baseRefName,headRefName,headRefOid,url,mergedAt,labels,mergeStateStatus,mergeable,mergeCommit'
+      ],
+      { cwd: options.cwd }
+    );
+    const parsed = JSON.parse(raw) as Parameters<CliGitHubGateway['mapRawPullRequest']>[0] | null;
+    if (!parsed) return null;
+    return this.mapRawPullRequest(parsed);
+  }
+
+  /** Merges a PR at the expected head SHA with the configured method (issue #593). */
+  public mergePullRequest(options: MergePullRequestOptions): MergePullRequestResult {
+    if (!options || !Number.isInteger(options.prNumber) || options.prNumber <= 0) {
+      throw new GitHubContextError('mergePullRequest: invalid prNumber', { options });
+    }
+    if (!['merge', 'squash', 'rebase'].includes(options.method)) {
+      throw new GitHubContextError('mergePullRequest: invalid merge method', { options });
+    }
+    if (typeof options.expectedHeadOid !== 'string' || options.expectedHeadOid.trim().length === 0) {
+      throw new GitHubContextError('mergePullRequest: expectedHeadOid is required', { options });
+    }
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('mergePullRequest: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+    const methodFlag =
+      options.method === 'squash' ? '--squash' : options.method === 'rebase' ? '--rebase' : '--merge';
+    this.runGhArgs(
+      [
+        'pr',
+        'merge',
+        String(options.prNumber),
+        '--repo',
+        repo,
+        methodFlag,
+        '--match-head-commit',
+        options.expectedHeadOid
+      ],
+      { cwd: options.cwd }
+    );
+    const pullRequest = this.fetchPullRequestByNumber(options.prNumber, { cwd: options.cwd, repo });
+    if (!pullRequest) {
+      throw new GitHubContextError('mergePullRequest: merged PR could not be re-read', {
+        prNumber: options.prNumber
+      });
+    }
+    const mergeCommitSha =
+      pullRequest.mergeCommitSha && pullRequest.mergeCommitSha.length > 0
+        ? pullRequest.mergeCommitSha
+        : null;
+    if (!mergeCommitSha) {
+      throw new GitHubContextError('mergePullRequest: merge commit SHA was not reported by gh', {
+        prNumber: options.prNumber
+      });
+    }
+    if (pullRequest.state !== 'MERGED') {
+      throw new GitHubContextError(
+        `mergePullRequest: PR #${options.prNumber} reported state '${pullRequest.state}' after merge`,
+        { prNumber: options.prNumber }
+      );
+    }
+    return { merged: true, mergeCommitSha, pullRequest };
   }
 
   public static formatIssueForPrompt(issueData: GitHubIssueData | null): string {

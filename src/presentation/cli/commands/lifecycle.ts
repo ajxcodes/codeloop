@@ -4,8 +4,9 @@ import { describeWorktreeTruth, formatStaleWorktreeNote, redactStaleWorktreeArti
 import { RESUME_COMMAND } from '../parsing';
 import { formatStageBadge } from '../formatting';
 import { persistedHaltExitCode, lifecycleHaltExitCode } from '../runtime-guards';
-import { InitProjectUseCase, GetNextActionUseCase, DetectImplementationDiffUseCase, ResetPipelineUseCase, ResumePipelineUseCase, HaltPipelineUseCase, AbortPipelineUseCase, TransitionStageUseCase } from '../../../application';
-import { FileProjectScaffolder, FileGateReportRepository, FileWorkspaceMutationProbe, FileSourceReader } from '../../../infrastructure';
+import { InitProjectUseCase, ResetPipelineUseCase, ResumePipelineUseCase, HaltPipelineUseCase, AbortPipelineUseCase, TransitionStageUseCase } from '../../../application';
+import { FileProjectScaffolder, FileGateReportRepository, FileSourceReader } from '../../../infrastructure';
+import { buildGetNextActionUseCase } from '../next-action-factory';
 import { EXIT_CODE_SUCCESS, GATE_CIRCUIT_BREAKER, EXIT_CODE_FAILURE, EXIT_CODE_QUOTA_EXHAUSTED, QUOTA_RESUME_COMMAND, STAGES, StageName, MODE_STANDARD, GATE_APPROVAL, STAGE_APPROVAL, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_GATES_VACUOUS_STANDARD, VERDICT_SKIPPED, GATE_COMMIT, STAGE_COMMIT, STAGE_COMPLETED, MilestoneSealedError } from '../../../domain';
 import { paint } from '../../color-policy';
 import type { CliCommandContext } from '../context';
@@ -64,7 +65,7 @@ export async function runInitCommand(cliContext: CliCommandContext): Promise<num
 }
 
 export async function runNextCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, configRepo, planGenerator, githubGateway, worktreeManager, buildDetector, makeInferBaseBranchUseCase, critique, commandExecutor, options, lifecycleWorkspaceDir } = cliContext;
+  const { stateRepo, issueValue, options, lifecycleWorkspaceDir } = cliContext;
 
   // Issue #251 AC-251.4: a corrupt NAMED checkpoint is a rendered failure,
   // not a raw stack out of `runCli`.
@@ -74,21 +75,7 @@ export async function runNextCommand(cliContext: CliCommandContext): Promise<num
   // contradict `status` about which checkpoint is live, and the context
   // write lands in the resolved checkpoint instead of the root (#250).
   const ctx = await resolveCommandContext(stateRepo, issueValue);
-  const getNextActionUseCase = new GetNextActionUseCase(
-    ctx.repo,
-    configRepo,
-    planGenerator,
-    githubGateway,
-    undefined,
-    worktreeManager,
-    buildDetector,
-    makeInferBaseBranchUseCase(ctx.repo),
-    critique,
-    new DetectImplementationDiffUseCase(commandExecutor),
-    new FileGateReportRepository({ workspaceDir: options.workspaceDir || process.cwd() }),
-    // Issue #389: DISCOVERY's scoped-write boundary is measured, not prose.
-    new FileWorkspaceMutationProbe(commandExecutor)
-  );
+  const getNextActionUseCase = buildGetNextActionUseCase(cliContext, ctx.repo, issueValue);
   const res = await getNextActionUseCase.execute({
     configPath: options.configPath,
     issue: issueValue,

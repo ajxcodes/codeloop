@@ -232,6 +232,9 @@ export const COMMAND_TRIAGE = 'triage' as const;
 
 export const COMMAND_SYNC = 'sync' as const;
 
+/** First-class phase orchestration (issue #593). */
+export const COMMAND_PHASE = 'phase' as const;
+
 /** Event ledger integrity + cache rebuild commands (issue #595). */
 export const COMMAND_VERIFY = 'verify' as const;
 
@@ -383,6 +386,7 @@ export const CLI_COMMANDS = Object.freeze({
   OPENCODE: COMMAND_OPENCODE,
   TRIAGE: COMMAND_TRIAGE,
   SYNC: COMMAND_SYNC,
+  PHASE: COMMAND_PHASE,
   VERIFY: COMMAND_VERIFY,
   REBUILD_STATE: COMMAND_REBUILD_STATE,
   MIGRATE_ISSUE: COMMAND_MIGRATE_ISSUE,
