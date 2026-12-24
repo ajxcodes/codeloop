@@ -203,6 +203,13 @@ export interface CliOptions {
   outPath: string | null;
   /** True when `--out` was PRESENT, whether or not it carried a value. */
   outPathRequested: boolean;
+  /**
+   * The path of a per-stage token-usage JSON payload for `codeloop usage`
+   * (issue #604), or the literal `-` for stdin.
+   */
+  usageFile: string | null;
+  /** True when `--usage-file` was PRESENT, whether or not it carried a value. */
+  usageFileRequested: boolean;
   /** First-class phase orchestration subcommand and arguments (issue #593). */
   phaseSubcommand: string | null;
   phaseArgs: readonly string[];

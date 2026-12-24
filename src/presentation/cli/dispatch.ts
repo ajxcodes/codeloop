@@ -1,4 +1,4 @@
-import { COMMAND_INIT, COMMAND_RESUME, COMMAND_HALT, COMMAND_GATE_REPORT, COMMAND_DEVIATION, COMMAND_REVIEW, COMMAND_SYNC, COMMAND_VERIFY, COMMAND_REBUILD_STATE, COMMAND_MIGRATE_ISSUE, COMMAND_OPENCODE, COMMAND_PHASE, EXIT_CODE_FAILURE } from '../../domain';
+import { COMMAND_INIT, COMMAND_RESUME, COMMAND_HALT, COMMAND_GATE_REPORT, COMMAND_DEVIATION, COMMAND_REVIEW, COMMAND_SYNC, COMMAND_VERIFY, COMMAND_REBUILD_STATE, COMMAND_USAGE, COMMAND_MIGRATE_ISSUE, COMMAND_OPENCODE, COMMAND_PHASE, EXIT_CODE_FAILURE } from '../../domain';
 import type { CliCommandContext } from './context';
 import { runInitCommand, runNextCommand, runResetCommand, runResumeCommand, runHaltCommand, runAbortCommand, runTransitionCommand, runDefaultCommand } from './commands/lifecycle';
 import { runBranchInfoCommand, runStatusCommand, runConfigCommand, runModelsCommand } from './commands/inspection';
@@ -6,6 +6,7 @@ import { runWorktreeCommand } from './commands/worktree';
 import { runCritiqueCommand, runTriageCommand } from './commands/triage';
 import { runGateReportCommand, runDeviationCommand } from './commands/evidence';
 import { runVerifyCommand, runRebuildStateCommand } from './commands/ledger';
+import { runUsageCommand } from './commands/usage';
 import { runReviewCommand } from './commands/review';
 import { runPromptCommand, runReleaseCommand, runCommitCommand } from './commands/delivery';
 import { runPlanCommand, runImplementCommand } from './commands/planning';
@@ -125,6 +126,10 @@ export async function dispatch(ctx: CliCommandContext): Promise<number> {
 
     case COMMAND_REBUILD_STATE: {
       return await runRebuildStateCommand(ctx);
+    }
+
+    case COMMAND_USAGE: {
+      return await runUsageCommand(ctx);
     }
 
     case COMMAND_MIGRATE_ISSUE: {

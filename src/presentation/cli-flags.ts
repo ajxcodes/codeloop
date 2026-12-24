@@ -16,6 +16,7 @@
 import {
   COMMAND_IMPLEMENT,
   COMMAND_TRIAGE,
+  COMMAND_USAGE,
   COMMAND_MIGRATE_ISSUE,
   COMMAND_PLAN,
   COMMAND_REVIEW,
@@ -51,6 +52,7 @@ import {
   FLAG_STAGED_SHORT,
   FLAG_TITLE,
   FLAG_TYPE,
+  FLAG_USAGE_FILE,
   FLAG_VERDICT_FILE,
   FLAG_VERDICT_STDIN,
   FLAG_VERSION,
@@ -62,7 +64,7 @@ import {
 } from '../domain';
 
 /**
- * Every long flag this build recognises (65 entries).
+ * Every long flag this build recognises (67 entries).
  *
  * The verdict flags come from their domain constants (issue #269) rather than
  * being re-typed here; `--critique-report` is the hermetic Tier 1 evidence
@@ -132,6 +134,7 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   '--subagents',
   FLAG_TITLE,
   FLAG_TYPE,
+  FLAG_USAGE_FILE,
   FLAG_VERDICT_FILE,
   FLAG_VERDICT_STDIN,
   FLAG_VERSION,
@@ -154,7 +157,7 @@ export const KNOWN_SHORT_FLAGS: readonly string[] = Object.freeze([
   '-d'
 ]);
 
-/** The union, frozen: 65 long + 8 short = 73. */
+/** The union, frozen: 67 long + 8 short = 75. */
 export const KNOWN_CLI_FLAGS: readonly string[] = Object.freeze([
   ...KNOWN_LONG_FLAGS,
   ...KNOWN_SHORT_FLAGS
@@ -280,6 +283,23 @@ export function validateSimpleFlagScope(subject: {
   return [`✗ '--simple' is only supported by status. Remove the flag from '${key}'.`];
 }
 
+/** Refuses `--usage-file` on any command other than `usage` (issue #604). */
+export function validateUsageFileScope(subject: {
+  readonly command: string | null;
+  readonly usageFileRequested: boolean;
+}): readonly string[] {
+  if (!subject.usageFileRequested) {
+    return [];
+  }
+  const key = subject.command === null ? '(default)' : subject.command;
+  if (key === COMMAND_USAGE) {
+    return [];
+  }
+  return [
+    `✗ '${FLAG_USAGE_FILE}' is only supported by ${COMMAND_USAGE}. Remove the flag from '${key}'.`
+  ];
+}
+
 /** Refuses `--out` anywhere except `phase prompt` (issue #593). */
 export function validateOutFlagScope(subject: {
   readonly command: string | null;
@@ -348,6 +368,9 @@ export const COMMAND_CAPABILITIES: Readonly<Record<string, CommandCapability>> =
   'branch-info': { dryRun: 'refused', json: 'supported' },
   status: { dryRun: 'refused', json: 'supported' },
   config: { dryRun: 'refused', json: 'refused' },
+  // `usage` records measured per-stage token usage, so it has a real dry-run
+  // preview and a machine-readable payload for dispatch hosts (issue #604).
+  usage: { dryRun: 'supported', json: 'supported' },
   models: { dryRun: 'refused', json: 'refused' },
   prompt: { dryRun: 'refused', json: 'refused' },
   reset: { dryRun: 'supported', json: 'refused' },

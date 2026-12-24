@@ -254,6 +254,10 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
             triageEvidence: triageEvidence.map((evidence) => evidence.toJSON()),
             ciWatch: ciWatch ? ciWatch.toJSON() : null,
             triageEntry: triageEntry ? triageEntry.toJSON() : null,
+            // Issue #604: additive token ledger and context-isolation savings
+            // for CodeDeck; always present (legacy checkpoints report []/zeros).
+            tokenLedger: result.status.tokenLedger,
+            tokenSavings: result.status.tokenSavings,
             ...(options.simple ? { simple: { step: simpleStep, flag: simpleFlag } } : {}),
             pendingProposal,
             lastTriageApproval,
@@ -279,7 +283,9 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
               currentStage: task.status.currentStage,
               mode: task.status.mode,
               updatedAt: task.status.updatedAt,
-              stateFilePath: task.stateFilePath ?? null
+              stateFilePath: task.stateFilePath ?? null,
+              tokenLedger: task.status.tokenLedger,
+              tokenSavings: task.status.tokenSavings
             })),
             skippedCorrupt: result.skippedCorrupt.map((skipped) => ({
               issue: skipped.issue,
@@ -408,6 +414,22 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
     if (planIntegrity.expectedDigest) {
       console.log(
         `Plan Record   : ${planIntegrity.status.toUpperCase()}${planIntegrity.reason ? ` — ${planIntegrity.reason}` : ''}`
+      );
+    }
+
+    // Issue #604: token usage and context-isolation savings. Legacy/empty
+    // ledgers print nothing new, preserving existing text output byte-for-byte.
+    if (result.status.tokenLedger.length > 0) {
+      console.log(
+        `Token Usage   : ${result.status.tokenSavings.observedTokens} tokens (estimated cost: $${result.status.tokenSavings.estimatedCostUsd.toFixed(6)})`
+      );
+      for (const entry of result.status.tokenLedger) {
+        console.log(
+          `  - ${entry.stage} | ${entry.tier} | ${entry.model} | ${entry.provider} | in=${entry.inputTokens} out=${entry.outputTokens} cached=${entry.cachedTokens} | est=$${entry.estimatedCostUsd.toFixed(6)}`
+        );
+      }
+      console.log(
+        `Context-Isolation Savings: ${result.status.tokenSavings.contextIsolationSavedTokens} tokens (estimated saved: $${result.status.tokenSavings.estimatedSavedUsd.toFixed(6)})`
       );
     }
 

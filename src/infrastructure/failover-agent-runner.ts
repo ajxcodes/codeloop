@@ -10,7 +10,7 @@
  */
 
 import { CB_ACTION_FAILOVER, QuotaExhaustedError } from '../domain';
-import { AgentRunnerPort, RunnerSubagentPayload } from '../ports';
+import { AgentRunUsageReport, AgentRunnerPort, RunnerSubagentPayload } from '../ports';
 
 /** Emitted once, immediately before the fallback invocation. */
 export interface FailoverEvent {
@@ -51,14 +51,17 @@ export class FailoverAgentRunner implements AgentRunnerPort {
     this.onFailover = options.onFailover;
   }
 
-  public async invokeSubagent(payload: RunnerSubagentPayload): Promise<void> {
+  public async invokeSubagent(
+    payload: RunnerSubagentPayload
+  ): Promise<AgentRunUsageReport | void | undefined> {
     // No-arg construction (architecture fitness test) yields an inert adapter.
     if (!this.primary) {
       return;
     }
 
     try {
-      await this.primary.invokeSubagent(payload);
+      const usage = await this.primary.invokeSubagent(payload);
+      return usage;
     } catch (err: unknown) {
       // Non-quota failures are genuine: fail fast, never mask them.
       if (!(err instanceof QuotaExhaustedError)) {
@@ -82,7 +85,8 @@ export class FailoverAgentRunner implements AgentRunnerPort {
 
       try {
         // Exactly ONE failover attempt. Never recurse, never loop.
-        await this.fallback.invokeSubagent(payload);
+        const usage = await this.fallback.invokeSubagent(payload);
+        return usage;
       } catch (fallbackErr: unknown) {
         // The quota diagnostic must survive the failed failover: re-wrap using the
         // fallback's signal (newer provider/reset metadata) while annotating both

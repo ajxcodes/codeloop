@@ -329,3 +329,87 @@ describe('FilePlanGenerator - #383 residuals', () => {
     assert.strictEqual(fs.readdirSync(path.join(tempDir, 'artifacts', 'plans')).length, 2);
   });
 });
+
+describe('FilePlanGenerator - token usage ledger summary (issue #604)', () => {
+  let tempDir: string;
+  let generator: any;
+  let summaryPath: string;
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codeloop-plan-token-'));
+    generator = new FilePlanGenerator();
+    summaryPath = generator.generateSummaryLog({
+      targetDir: tempDir,
+      projectName: 'TestApp',
+      issueNumber: 604
+    }).summaryPath;
+  });
+
+  afterEach(() => {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test('updateSummaryLog renders and removes token ledger and context-isolation savings', () => {
+    const entries = [
+      {
+        stage: 'DISCOVERY',
+        provider: 'opencode',
+        model: 'gemini-2.5-pro',
+        tier: 'pro',
+        inputTokens: 1000,
+        outputTokens: 500,
+        cachedTokens: 0,
+        estimatedCostUsd: 0.01
+      },
+      {
+        stage: 'QUALITY_GATE',
+        provider: 'opencode',
+        model: 'gemini-3.5-flash-lite',
+        tier: 'flash_lite',
+        inputTokens: 2000,
+        outputTokens: 1000,
+        cachedTokens: 0,
+        estimatedCostUsd: 0.001
+      }
+    ];
+
+    assert.strictEqual(generator.updateSummaryLog(summaryPath, { tokenLedger: entries }), true);
+    let content = fs.readFileSync(summaryPath, 'utf8');
+    assert.ok(content.includes('## Token Usage Ledger'), content);
+    assert.ok(
+      content.includes('| DISCOVERY | opencode | gemini-2.5-pro | pro | 1000 | 500 | 0 | $0.010000 |'),
+      content
+    );
+    assert.ok(
+      content.includes('| QUALITY_GATE | opencode | gemini-3.5-flash-lite | flash_lite | 2000 | 1000 | 0 | $0.001000 |'),
+      content
+    );
+    assert.ok(content.includes('### Context-Isolation Savings'), content);
+    assert.ok(content.includes('- **Cumulative Tokens:** 4500'), content);
+    assert.ok(content.includes('1500 tokens'), content);
+
+    // A call without token fields leaves the existing section byte-identical.
+    const sectionBefore = content.match(/## Token Usage Ledger[\s\S]*?(?=\n## |$)/)?.[0];
+    assert.ok(sectionBefore);
+    assert.strictEqual(generator.updateSummaryLog(summaryPath, { buildStatus: 'PASSED' }), true);
+    content = fs.readFileSync(summaryPath, 'utf8');
+    const sectionAfter = content.match(/## Token Usage Ledger[\s\S]*?(?=\n## |$)/)?.[0];
+    assert.strictEqual(sectionAfter, sectionBefore);
+
+    // Removing the ledger removes the section.
+    assert.strictEqual(generator.updateSummaryLog(summaryPath, { tokenLedger: [] }), true);
+    content = fs.readFileSync(summaryPath, 'utf8');
+    assert.ok(!content.includes('## Token Usage Ledger'), content);
+
+    // Malformed entries never throw.
+    assert.doesNotThrow(() => {
+      const ok = generator.updateSummaryLog(summaryPath, {
+        tokenLedger: [{ stage: 'DISCOVERY' }, null, entries[0]]
+      });
+      assert.strictEqual(ok, true);
+    });
+    content = fs.readFileSync(summaryPath, 'utf8');
+    assert.ok(content.includes('## Token Usage Ledger'), content);
+    assert.ok(content.includes('| DISCOVERY |'), content);
+  });
+});

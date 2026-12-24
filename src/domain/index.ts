@@ -35,6 +35,7 @@ export * from './value-objects/plan-directory';
 export * from './value-objects/plan-document-kind';
 export * from './value-objects/issue-kind';
 export * from './value-objects/model-tier';
+export * from './value-objects/token-usage';
 export * from './value-objects/runner-type';
 export * from './value-objects/subagent-role';
 export * from './value-objects/tool-whitelist';

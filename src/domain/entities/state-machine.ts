@@ -40,6 +40,13 @@ import {
   planDeviationIdentity,
   PlanDeviationProps
 } from '../value-objects/plan-deviation';
+import {
+  StageTokenUsage,
+  StageTokenUsageProps,
+  StageTokenUsageSerialized,
+  TaskTokenLedger,
+  TokenSavingsSummary
+} from '../value-objects/token-usage';
 import { InvalidTransitionError, ValidationError } from '../errors';
 
 export interface StateHistoryEntry {
@@ -191,6 +198,12 @@ export interface StateMachineSnapshot {
    * approved serializes byte-identically to the pre-#525 checkpoint.
    */
   readonly approvedPlanSnapshot?: ApprovedPlanSnapshot | null;
+  /**
+   * Per-stage provider token usage (issue #604). OPTIONAL and written ONLY
+   * when non-empty, so a run with no recorded usage serializes byte-identically
+   * to the pre-#604 checkpoint.
+   */
+  readonly tokenLedger?: readonly StageTokenUsageSerialized[] | null;
 }
 
 export interface StateStatusSummary {
@@ -220,6 +233,8 @@ export interface StateStatusSummary {
   readonly planDispatchCount: number;
   readonly implementationDispatchCount: number;
   readonly planEmptyParkCount: number;
+  readonly tokenLedger: readonly StageTokenUsageSerialized[];
+  readonly tokenSavings: TokenSavingsSummary;
 }
 
 export class StateMachine {
@@ -258,6 +273,7 @@ export class StateMachine {
   private _planDeviations: RecordedPlanDeviation[];
   private _planBaselineSnapshot: PlanBaselineSnapshot | null;
   private _approvedPlanSnapshot: ApprovedPlanSnapshot | null;
+  private _tokenLedger: TaskTokenLedger;
 
   constructor(options: {
     stage?: Stage;
@@ -295,6 +311,7 @@ export class StateMachine {
     planDeviations?: readonly RecordedPlanDeviation[];
     planBaselineSnapshot?: PlanBaselineSnapshot | null;
     approvedPlanSnapshot?: ApprovedPlanSnapshot | null;
+    tokenLedger?: TaskTokenLedger | readonly (StageTokenUsage | StageTokenUsageSerialized | unknown)[] | null;
   } = {}) {
     this._stage = options.stage || new Stage(STAGE_INITIALIZED);
     this._mode = options.mode || MODE_STANDARD;
@@ -374,6 +391,10 @@ export class StateMachine {
       options.approvedPlanSnapshot && isApprovedPlanSnapshot(options.approvedPlanSnapshot)
         ? options.approvedPlanSnapshot
         : null;
+    this._tokenLedger =
+      options.tokenLedger instanceof TaskTokenLedger
+        ? new TaskTokenLedger(options.tokenLedger.entries)
+        : new TaskTokenLedger(options.tokenLedger ?? null);
 
     if (options.history && options.history.length > 0) {
       this._history = [...options.history];
@@ -480,6 +501,38 @@ export class StateMachine {
   /** The approved plan's durable bytes, or `null` when none was recorded. */
   public get approvedPlanSnapshot(): ApprovedPlanSnapshot | null {
     return this._approvedPlanSnapshot;
+  }
+
+  /** The recorded per-stage token usage entries (issue #604). */
+  public get tokenLedger(): readonly StageTokenUsage[] {
+    return this._tokenLedger.entries;
+  }
+
+  /** Cumulative measured tokens (`Σ inputTokens + outputTokens`). */
+  public get cumulativeTokens(): number {
+    return this._tokenLedger.cumulativeTokens;
+  }
+
+  /** Deterministic context-isolation savings summary for the current ledger. */
+  public get tokenSavings(): TokenSavingsSummary {
+    return this._tokenLedger.savings;
+  }
+
+  /**
+   * Records one measured stage token usage entry (issue #604).
+   *
+   * A context field, like the dispatch counters: it never changes
+   * `currentStage`. A genuinely invalid live input throws `ValidationError`.
+   */
+  public recordTokenUsage(usage: StageTokenUsage | StageTokenUsageSerialized): StageTokenUsage {
+    if (!usage || typeof usage !== 'object' || Array.isArray(usage)) {
+      throw new ValidationError('usage', usage, 'Token usage must be a usage record.');
+    }
+    const entry =
+      usage instanceof StageTokenUsage ? usage : new StageTokenUsage(usage as StageTokenUsageProps);
+    const stored = this._tokenLedger.add(entry);
+    this._updatedAt = new Date().toISOString();
+    return stored;
   }
 
   /**
@@ -1131,6 +1184,7 @@ export class StateMachine {
     this._planDeviations = [];
     this._planBaselineSnapshot = null;
     this._approvedPlanSnapshot = null;
+    this._tokenLedger = new TaskTokenLedger();
     this._updatedAt = now;
     this._history = [
       {
@@ -1167,7 +1221,9 @@ export class StateMachine {
       discoveryDispatchCount: this._discoveryDispatchCount,
       planDispatchCount: this._planDispatchCount,
       implementationDispatchCount: this._implementationDispatchCount,
-      planEmptyParkCount: this._planEmptyParkCount
+      planEmptyParkCount: this._planEmptyParkCount,
+      tokenLedger: this._tokenLedger.toJSON(),
+      tokenSavings: this._tokenLedger.savings
     };
   }
 
@@ -1224,6 +1280,11 @@ export class StateMachine {
       // keeps a run with no deviation byte-identical to the pre-#432 snapshot.
       ...(this._planDeviations.length > 0
         ? { planDeviations: Object.freeze([...this._planDeviations]) }
+        : {}),
+      // Issue #604: written ONLY when non-empty, so a run with no recorded
+      // token usage serializes byte-identically to the pre-#604 checkpoint.
+      ...(this._tokenLedger.size > 0
+        ? { tokenLedger: Object.freeze(this._tokenLedger.toJSON()) }
         : {})
     };
   }
@@ -1333,7 +1394,10 @@ export class StateMachine {
       approvedPlanSnapshot:
         snapshot.approvedPlanSnapshot && isApprovedPlanSnapshot(snapshot.approvedPlanSnapshot)
           ? snapshot.approvedPlanSnapshot
-          : null
+          : null,
+      // A legacy checkpoint has no `tokenLedger` key: it loads as an empty
+      // ledger; malformed entries are dropped by the ledger hydrator (#604).
+      tokenLedger: snapshot.tokenLedger ?? null
     });
   }
 

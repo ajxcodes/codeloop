@@ -63,6 +63,9 @@ export {
 } from './triage-feedback';
 export type { PrFeedbackClassification, PrFeedbackLike } from './triage-feedback';
 export * from './sync';
+export * from './token-budget-breaker';
+export * from './record-token-usage';
+export * from './summary-token-fields';
 export * from './abort-pipeline';
 export * from './signal-policy';
 export * from './init-project';

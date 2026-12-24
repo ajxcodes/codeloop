@@ -1,5 +1,6 @@
 import { RunLifecycleDependencies, RunLifecycleParams, RunLifecycleResult } from './types';
 import { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGateway, CommandExecutorPort, BuildDetectorPort, StandardsRepository, CritiquePort, ConfirmationPromptPort, WorktreeManagerPort } from '../../ports';
+import type { CodeLoopConfig } from '../../ports';
 import { StartPlanningUseCase } from '../start-planning';
 import { StartImplementationUseCase, StartImplementationResult } from '../start-implementation';
 import { RunQualityGateUseCase, QualityGateRunResult } from '../run-quality-gate';
@@ -27,6 +28,7 @@ import { runYoloMode } from './modes/yolo-mode';
 import { runStandardMode } from './modes/standard-mode';
 import { rollbackRefusedNewCheckpoint } from './checkpoint-writes';
 import { persistCheckpoint } from './checkpoint-writes';
+import { assessTokenBudget, CB_BREAKER_TOKEN_BUDGET } from '../token-budget-breaker';
 
 export class RunLifecycleUseCase {
   readonly stateRepo: StateRepository;
@@ -320,6 +322,14 @@ export class RunLifecycleUseCase {
     const persistedPauseAdvisory = buildPersistedPauseAdvisory(this, sm);
     const withAdvisory = (result: RunLifecycleResult): RunLifecycleResult =>
       persistedPauseAdvisory ? { ...result, persistedPauseAdvisory } : result;
+
+    // Issue #604: token-budget circuit breaker at lifecycle entry, reading the
+    // ledger already persisted in the checkpoint. Under-budget / ledger-free
+    // runs return null and every existing mode path is untouched.
+    const tokenBudgetTrip = await this.maybeTripTokenBudgetBreaker(sm, config, params);
+    if (tokenBudgetTrip) {
+      return withAdvisory(tokenBudgetTrip);
+    }
 
     // If preflight check detected resume mode with PR review comments, route to STAGE_TRIAGE.
     // The predicate lives in the one lifecycle re-entry policy so this rule and
@@ -746,6 +756,34 @@ export class RunLifecycleUseCase {
    * Returns `null` when the counter is under the limit; each mode then keeps
    * assembling its own fail-return, unchanged.
    */
+  /**
+   * Token-budget enforcement shared with `RecordTokenUsageUseCase` (issue #604).
+   *
+   * Reads cumulative measured tokens from the checkpoint ledger; strictly
+   * greater than `circuitBreakers.tokenBudgetThreshold` trips. Delegates to
+   * `handleCircuitBreakerTrip` so `abort` throws, `warn` returns a `[WARNING]`
+   * result and `pause_for_human` persists `GATE_CIRCUIT_BREAKER`.
+   */
+  async maybeTripTokenBudgetBreaker(
+    sm: StateMachine,
+    config: CodeLoopConfig,
+    params: RunLifecycleParams
+  ): Promise<RunLifecycleResult | null> {
+    const assessment = assessTokenBudget(sm.cumulativeTokens, config.circuitBreakers);
+    if (!assessment.exceeded) {
+      return null;
+    }
+    return this.handleCircuitBreakerTrip(
+      sm,
+      CB_BREAKER_TOKEN_BUDGET,
+      assessment.threshold,
+      assessment.cumulativeTokens,
+      assessment.actionOnTrip,
+      assessment.message,
+      params.dryRun
+    );
+  }
+
   async maybeTripGateBreaker(
     sm: StateMachine,
     params: RunLifecycleParams,

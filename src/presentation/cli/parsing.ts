@@ -1,5 +1,5 @@
 import { ParsedCliArgs, CliOptions } from './types';
-import { CLI_VERSION, ROOT_BUILD_PROHIBITION_SENTENCE, BASELINE_COMMAND_CWD_CONTRACT, formatTriageActionList, formatTriageActionSideEffects, FLAG_REFUTE, PLAN_DEVIATION_EXAMPLE, PLAN_DEVIATION_PROSE_LABELS, TOKEN_TEST_METRICS, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_VERDICT_FILE, FLAG_REVIEW_OUTPUT, FLAG_VERDICT_STDIN, FLAG_CRITIQUE_REPORT, CRITIQUE_REPORT_STDIN, FLAG_REPORT_FILE, FLAG_REPORT_STDIN, FLAG_DEVIATION_FILE, FLAG_DEVIATION_STDIN, FLAG_ACK, FLAG_REASON, REGEX_POSITIONAL_ISSUE_ID } from '../../domain';
+import { CLI_VERSION, ROOT_BUILD_PROHIBITION_SENTENCE, BASELINE_COMMAND_CWD_CONTRACT, formatTriageActionList, formatTriageActionSideEffects, FLAG_REFUTE, PLAN_DEVIATION_EXAMPLE, PLAN_DEVIATION_PROSE_LABELS, TOKEN_TEST_METRICS, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_VERDICT_FILE, FLAG_REVIEW_OUTPUT, FLAG_VERDICT_STDIN, FLAG_CRITIQUE_REPORT, CRITIQUE_REPORT_STDIN, FLAG_REPORT_FILE, FLAG_REPORT_STDIN, FLAG_DEVIATION_FILE, FLAG_DEVIATION_STDIN, FLAG_ACK, FLAG_REASON, FLAG_USAGE_FILE, REGEX_POSITIONAL_ISSUE_ID } from '../../domain';
 
 /**
  * Command that clears a persisted gate pause (issue #218 AC4).
@@ -87,6 +87,7 @@ Pipeline Management:
   review            Record an AI Reviewer Subagent's verdict (--verdict-file <path> | --review-output <text> | --verdict-stdin | --critique-report <path|-> | ${FLAG_REFUTE} <path>:<line>[#<severity>]=<reason>); with no verdict it runs the critique-based review
   gate-report       File a dispatched Quality Gate Subagent's GATE_REPORT_JSON evidence block (--report-file <path|-> | --report-stdin); 'transition REVIEW' ingests it
   deviation         File a dispatched implementer's PLAN_DEVIATION block (--deviation-file <path|-> | --deviation-stdin), acknowledge one (--ack <id> --reason <text>), or list them; 'transition REVIEW' refuses while one is unacknowledged
+  usage             Record per-stage provider token usage (--usage-file <path|->) into the task checkpoint and Summary.md, and enforce the token-budget circuit breaker; supports --json and --dry-run
         Accepted shape for --deviation-file / --deviation-stdin (one block per changed literal):
 ${PLAN_DEVIATION_EXAMPLE}
         ${PLAN_DEVIATION_PROSE_LABELS} are also accepted. Filing is legal at IMPLEMENT, QUALITY_GATE, REVIEW and COMMIT; 'transition REVIEW' and \`codeloop commit\` refuse while one is unacknowledged.
@@ -132,8 +133,9 @@ Operational Flags:
       --subagents    Prune external Antigravity subagent worktrees (used with worktree prune/clean)
       --all          Include/prune all worktrees (used with worktree list/prune/clean)
       --prune-stale  Clear the checkpoint descriptor of a worktree whose directory no longer exists (used with worktree remove <id>)
-      --json         Machine-readable JSON (supported by: init, next, branch-info, status, resume, halt, critique status, triage, review, gate-report, deviation, phase status, phase next)
+      --json         Machine-readable JSON (supported by: init, next, branch-info, status, resume, halt, usage, critique status, triage, review, gate-report, deviation, phase status, phase next)
       --out <path>   Explicit output file path (only supported by phase prompt; without it the prompt goes to stdout; --dry-run writes nothing)
+      --usage-file <path|->  Read a per-stage token usage JSON payload from a file (or '-' for stdin) (codeloop usage)
       --simple       Concise status output (Step / Flag; status command only)
       --base-branch <branch> Override base branch for worktree or milestone release
       --refresh      Force refresh of discovered Gemini models or milestone release PR
@@ -286,6 +288,8 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     notesRequested: false,
     outPath: null,
     outPathRequested: false,
+    usageFile: null,
+    usageFileRequested: false,
     phaseSubcommand: null,
     phaseArgs: []
   };
@@ -446,6 +450,17 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     } else if (arg.startsWith('--out=')) {
       options.outPathRequested = true;
       options.outPath = arg.slice('--out='.length) || null;
+    } else if (arg === FLAG_USAGE_FILE) {
+      // Issue #604: a literal `-` is a VALUE (stdin), never a missing value.
+      options.usageFileRequested = true;
+      if (i + 1 < args.length && (args[i + 1] === '-' || !args[i + 1].startsWith('-'))) {
+        options.usageFile = args[++i];
+      } else {
+        options.usageFile = null;
+      }
+    } else if (arg.startsWith(`${FLAG_USAGE_FILE}=`)) {
+      options.usageFileRequested = true;
+      options.usageFile = arg.split('=')[1] || null;
     } else if (arg === FLAG_PLAN_PATH) {
       // Issue #267: implemented, never silently discarded. A missing value is
       // recorded as requested-but-null so runCli can fail loudly (mirrors the

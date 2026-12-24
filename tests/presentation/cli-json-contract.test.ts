@@ -191,6 +191,26 @@ const CASES: Record<string, { args: string[]; seed?: (dir: string) => void }> = 
   },
   // Issue #432: the deviation channel's read-only listing surface.
   deviation: { args: ['deviation', '--json'], seed: (dir) => seedRoot(dir) },
+  // Issue #604: token usage ingestion surface (valid small payload, no trip).
+  usage: {
+    args: ['usage', '--issue', '907', '--usage-file', 'usage.json', '--json'],
+    seed: (dir) => {
+      seedTaskAt(dir, 907, { currentStage: 'DISCOVERY' });
+      fs.writeFileSync(
+        path.join(dir, 'usage.json'),
+        JSON.stringify({
+          stage: 'DISCOVERY',
+          provider: 'opencode',
+          model: 'gemini-2.5-pro',
+          tier: 'pro',
+          inputTokens: 100,
+          outputTokens: 50,
+          cachedTokens: 0,
+          estimatedCostUsd: 0.001
+        })
+      );
+    }
+  },
   // Issue #557: the migration command has no JSON surface.
   'migrate-issue': { args: ['migrate-issue', '--json'] },
   // Issue #595: neither ledger command has a JSON surface.
