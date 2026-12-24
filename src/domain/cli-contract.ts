@@ -374,6 +374,18 @@ export const FLAG_ACK = '--ack' as const;
 export const FLAG_REASON = '--reason' as const;
 
 
+/**
+ * The stdio Model Context Protocol server (issue #607).
+ *
+ * `codeloop mcp` serves the control surface as seven tools that spawn the
+ * worktree's own CLI with inherited environment. The server itself never
+ * mutates state, so it is deliberately absent from `STATE_MUTATING_COMMANDS`;
+ * each child command keeps its own `AGY_SUBAGENT=1` guard (`gate-report`,
+ * `review` and `deviation` all refuse in a dispatched subagent session).
+ */
+export const COMMAND_MCP = 'mcp' as const;
+
+
 export const CLI_COMMANDS = Object.freeze({
   INIT: COMMAND_INIT,
   PLAN: COMMAND_PLAN,
@@ -405,7 +417,10 @@ export const CLI_COMMANDS = Object.freeze({
   HALT: COMMAND_HALT,
   REVIEW: COMMAND_REVIEW,
   GATE_REPORT: COMMAND_GATE_REPORT,
-  DEVIATION: COMMAND_DEVIATION
+  DEVIATION: COMMAND_DEVIATION,
+  // Issue #607: a protocol server whose child CLI invokes enforce the
+  // per-command guard; the server itself does not mutate state.
+  MCP: COMMAND_MCP
 });
 
 

@@ -89,6 +89,7 @@ Pipeline Management:
   deviation         File a dispatched implementer's PLAN_DEVIATION block (--deviation-file <path|-> | --deviation-stdin), acknowledge one (--ack <id> --reason <text>), or list them; 'transition REVIEW' refuses while one is unacknowledged
   usage             Record per-stage provider token usage (--usage-file <path|->) into the task checkpoint and Summary.md, and enforce the token-budget circuit breaker; supports --json and --dry-run
   lease [cmd]       Inspect or renew the active stage dispatch lease (status | heartbeat); status is read-only, heartbeat renews an unexpired lease (never an expired one)
+  mcp                Serve the stdio MCP server (codeloop mcp; newline-delimited JSON-RPC 2.0 on stdin/stdout; tools: next, status, branch-info, triage-list, gate-report, review, deviation; the child CLI inherits AGY_SUBAGENT guardrails)
         Accepted shape for --deviation-file / --deviation-stdin (one block per changed literal):
 ${PLAN_DEVIATION_EXAMPLE}
         ${PLAN_DEVIATION_PROSE_LABELS} are also accepted. Filing is legal at IMPLEMENT, QUALITY_GATE, REVIEW and COMMIT; 'transition REVIEW' and \`codeloop commit\` refuse while one is unacknowledged.

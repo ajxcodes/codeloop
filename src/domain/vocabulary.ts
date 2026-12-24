@@ -189,6 +189,9 @@ export const STATE_MUTATING_COMMANDS = Object.freeze([
   // Phase orchestration mutates phase checkpoints, branches, PRs and tags
   // (issue #593); it is root/operator-only like the other lifecycle commands.
   'phase',
+  // `mcp` (issue #607) is deliberately absent: the stdio server never mutates
+  // state itself and spawns the CLI with inherited env, so each child command
+  // (`gate-report`/`review`/`deviation` included) enforces its own subagent ban.
   null
 ] as const);
 

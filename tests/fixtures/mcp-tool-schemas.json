@@ -1,0 +1,442 @@
+{
+  "serverName": "codeloop",
+  "protocolVersion": "2024-11-05",
+  "tools": [
+    {
+      "name": "next",
+      "description": "Inspect state and return the next CodeLoop directive (same JSON as `codeloop next --json`).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "issue": {
+            "type": "integer",
+            "description": "Positive GitHub issue number associated with the task.",
+            "x-cli-flag": "--issue"
+          },
+          "workspace": {
+            "type": "string",
+            "description": "Workspace directory to bind the CLI invocation to.",
+            "x-cli-flag": "--workspace"
+          },
+          "config": {
+            "type": "string",
+            "description": "Path to a custom .agyloop.json configuration file.",
+            "x-cli-flag": "--config"
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "Simulate the command and report suppressed writes without changing state.",
+            "x-cli-flag": "--dry-run"
+          },
+          "restart": {
+            "type": "boolean",
+            "description": "Reset a COMPLETED checkpoint and re-open it at DISCOVERY or TRIAGE.",
+            "x-cli-flag": "--restart"
+          },
+          "skipDiscovery": {
+            "type": "boolean",
+            "description": "Explicitly bypass the DISCOVERY RCA park.",
+            "x-cli-flag": "--skip-discovery"
+          }
+        }
+      },
+      "cliArgs": [
+        "next"
+      ],
+      "readOnly": false
+    },
+    {
+      "name": "status",
+      "description": "Read pipeline status, active tasks, and checkpoint history (`codeloop status --json`).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "issue": {
+            "type": "integer",
+            "description": "Positive GitHub issue number associated with the task.",
+            "x-cli-flag": "--issue"
+          },
+          "workspace": {
+            "type": "string",
+            "description": "Workspace directory to bind the CLI invocation to.",
+            "x-cli-flag": "--workspace"
+          },
+          "config": {
+            "type": "string",
+            "description": "Path to a custom .agyloop.json configuration file.",
+            "x-cli-flag": "--config"
+          },
+          "simple": {
+            "type": "boolean",
+            "description": "Use the concise status surface.",
+            "x-cli-flag": "--simple"
+          }
+        }
+      },
+      "cliArgs": [
+        "status"
+      ],
+      "readOnly": true
+    },
+    {
+      "name": "branch-info",
+      "description": "Read base collector branch, active task branch, and PR target (`codeloop branch-info --json`).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "issue": {
+            "type": "integer",
+            "description": "Positive GitHub issue number associated with the task.",
+            "x-cli-flag": "--issue"
+          },
+          "workspace": {
+            "type": "string",
+            "description": "Workspace directory to bind the CLI invocation to.",
+            "x-cli-flag": "--workspace"
+          },
+          "config": {
+            "type": "string",
+            "description": "Path to a custom .agyloop.json configuration file.",
+            "x-cli-flag": "--config"
+          }
+        }
+      },
+      "cliArgs": [
+        "branch-info"
+      ],
+      "readOnly": true
+    },
+    {
+      "name": "triage-list",
+      "description": "Read-only PR comment triage listing using bare `codeloop triage` list mode (never `triage list`).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "issue": {
+            "type": "integer",
+            "description": "Positive GitHub issue number associated with the task.",
+            "x-cli-flag": "--issue"
+          },
+          "workspace": {
+            "type": "string",
+            "description": "Workspace directory to bind the CLI invocation to.",
+            "x-cli-flag": "--workspace"
+          },
+          "config": {
+            "type": "string",
+            "description": "Path to a custom .agyloop.json configuration file.",
+            "x-cli-flag": "--config"
+          }
+        }
+      },
+      "cliArgs": [
+        "triage"
+      ],
+      "readOnly": true
+    },
+    {
+      "name": "gate-report",
+      "description": "File a dispatched Quality Gate subagent GATE_REPORT_JSON evidence block (`codeloop gate-report --json`).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "issue": {
+            "type": "integer",
+            "description": "Positive GitHub issue number associated with the task.",
+            "x-cli-flag": "--issue"
+          },
+          "workspace": {
+            "type": "string",
+            "description": "Workspace directory to bind the CLI invocation to.",
+            "x-cli-flag": "--workspace"
+          },
+          "config": {
+            "type": "string",
+            "description": "Path to a custom .agyloop.json configuration file.",
+            "x-cli-flag": "--config"
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "Simulate the command and report suppressed writes without changing state.",
+            "x-cli-flag": "--dry-run"
+          },
+          "report": {
+            "type": "string",
+            "description": "GATE_REPORT_JSON block passed inline via child stdin (--report-stdin).",
+            "x-cli-flag": "--report-stdin"
+          },
+          "reportFile": {
+            "type": "string",
+            "description": "Path to a file containing the GATE_REPORT_JSON block (or \"-\" for stdin).",
+            "x-cli-flag": "--report-file"
+          }
+        }
+      },
+      "cliArgs": [
+        "gate-report"
+      ],
+      "readOnly": false
+    },
+    {
+      "name": "review",
+      "description": "Record an AI Reviewer verdict and run the review gate (`codeloop review --json`).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "issue": {
+            "type": "integer",
+            "description": "Positive GitHub issue number associated with the task.",
+            "x-cli-flag": "--issue"
+          },
+          "workspace": {
+            "type": "string",
+            "description": "Workspace directory to bind the CLI invocation to.",
+            "x-cli-flag": "--workspace"
+          },
+          "config": {
+            "type": "string",
+            "description": "Path to a custom .agyloop.json configuration file.",
+            "x-cli-flag": "--config"
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "Simulate the command and report suppressed writes without changing state.",
+            "x-cli-flag": "--dry-run"
+          },
+          "reviewOutput": {
+            "type": "string",
+            "description": "Reviewer verdict block supplied inline (--review-output).",
+            "x-cli-flag": "--review-output"
+          },
+          "verdictFile": {
+            "type": "string",
+            "description": "Path to a file containing the reviewer verdict block (or \"-\" for stdin).",
+            "x-cli-flag": "--verdict-file"
+          },
+          "critiqueReport": {
+            "type": "string",
+            "description": "Path to a critique CLI JSON report to cross-check the verdict against.",
+            "x-cli-flag": "--critique-report"
+          },
+          "baseBranch": {
+            "type": "string",
+            "description": "Explicit base branch for the review diff.",
+            "x-cli-flag": "--base-branch"
+          },
+          "refute": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Repeatable FindingRefutation specs (<path>:<line>[#<severity>]=<reason>).",
+            "x-cli-flag": "--refute"
+          }
+        }
+      },
+      "cliArgs": [
+        "review"
+      ],
+      "readOnly": false
+    },
+    {
+      "name": "deviation",
+      "description": "File, list, or acknowledge plan deviations (`codeloop deviation --json`).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "issue": {
+            "type": "integer",
+            "description": "Positive GitHub issue number associated with the task.",
+            "x-cli-flag": "--issue"
+          },
+          "workspace": {
+            "type": "string",
+            "description": "Workspace directory to bind the CLI invocation to.",
+            "x-cli-flag": "--workspace"
+          },
+          "config": {
+            "type": "string",
+            "description": "Path to a custom .agyloop.json configuration file.",
+            "x-cli-flag": "--config"
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "Simulate the command and report suppressed writes without changing state.",
+            "x-cli-flag": "--dry-run"
+          },
+          "deviation": {
+            "type": "string",
+            "description": "PLAN_DEVIATION block passed inline via child stdin (--deviation-stdin).",
+            "x-cli-flag": "--deviation-stdin"
+          },
+          "deviationFile": {
+            "type": "string",
+            "description": "Path to a file containing a PLAN_DEVIATION block (or \"-\" for stdin).",
+            "x-cli-flag": "--deviation-file"
+          },
+          "ack": {
+            "type": "string",
+            "description": "Recorded deviation id to acknowledge.",
+            "x-cli-flag": "--ack"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Mandatory reason when acknowledging a deviation.",
+            "x-cli-flag": "--reason"
+          }
+        }
+      },
+      "cliArgs": [
+        "deviation"
+      ],
+      "readOnly": false
+    }
+  ],
+  "knownLongFlags": [
+    "--add-label",
+    "--action",
+    "--all",
+    "--base-branch",
+    "--commit-after",
+    "--config",
+    "--create-plan-dir",
+    "--create-pr",
+    "--critique-report",
+    "--dest",
+    "--dry-run",
+    "--feedback",
+    "--force",
+    "--help",
+    "--issue",
+    "--issues",
+    "--json",
+    "--keep-source",
+    "--keep-worktree",
+    "--keep-worktrees",
+    "--map-label",
+    "--message",
+    "--message-file",
+    "--milestone",
+    "--model",
+    "--no-comments",
+    "--no-quarantine",
+    "--no-signal-abort",
+    "--no-sync",
+    "--no-worktree",
+    "--notes",
+    "--out",
+    "--plan-dir",
+    "--plan-path",
+    "--plans-dir",
+    "--prune-stale",
+    "--quarantine",
+    "--reason",
+    "--refute",
+    "--refresh",
+    "--report-file",
+    "--report-stdin",
+    "--deviation-file",
+    "--deviation-stdin",
+    "--ack",
+    "--restart",
+    "--retry-after",
+    "--review-output",
+    "--rewrite-ref",
+    "--signal-abort",
+    "--simple",
+    "--skip-discovery",
+    "--source",
+    "--staged",
+    "--step",
+    "--subagents",
+    "--title",
+    "--type",
+    "--usage-file",
+    "--verdict-file",
+    "--verdict-stdin",
+    "--version",
+    "--workspace",
+    "--workspace-dir",
+    "--worktree",
+    "--yes",
+    "--yolo"
+  ],
+  "knownShortFlags": [
+    "-h",
+    "-v",
+    "-y",
+    "-s",
+    "-f",
+    "-m",
+    "-i",
+    "-d"
+  ],
+  "unexposedCliFlags": [
+    "--add-label",
+    "--action",
+    "--all",
+    "--commit-after",
+    "--create-plan-dir",
+    "--create-pr",
+    "--dest",
+    "--feedback",
+    "--force",
+    "--help",
+    "--issues",
+    "--json",
+    "--keep-source",
+    "--keep-worktree",
+    "--keep-worktrees",
+    "--map-label",
+    "--message",
+    "--message-file",
+    "--milestone",
+    "--model",
+    "--no-comments",
+    "--no-quarantine",
+    "--no-signal-abort",
+    "--no-sync",
+    "--no-worktree",
+    "--notes",
+    "--out",
+    "--plan-dir",
+    "--plan-path",
+    "--plans-dir",
+    "--prune-stale",
+    "--quarantine",
+    "--refresh",
+    "--retry-after",
+    "--rewrite-ref",
+    "--signal-abort",
+    "--source",
+    "--staged",
+    "--step",
+    "--subagents",
+    "--title",
+    "--type",
+    "--usage-file",
+    "--verdict-stdin",
+    "--version",
+    "--workspace-dir",
+    "--worktree",
+    "--yes",
+    "--yolo"
+  ],
+  "unexposedShortFlags": [
+    "-h",
+    "-v",
+    "-y",
+    "-s",
+    "-f",
+    "-m",
+    "-i",
+    "-d"
+  ]
+}
