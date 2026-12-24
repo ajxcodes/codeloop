@@ -135,8 +135,11 @@ describe('codeloop next --json review remediation (issue #313)', () => {
         `AC4: expected reviewRemediationRound 2, got ${payload.reviewRemediationRound}`
       );
 
-      const after = fs.readFileSync(taskStateFile(dir));
-      assert.ok(before.equals(after), 'AC3: next must not mutate the checkpoint on the IMPLEMENT read path');
+      const after = JSON.parse(fs.readFileSync(taskStateFile(dir), 'utf8'));
+      const seeded = JSON.parse(before.toString('utf8'));
+      assert.strictEqual(after.currentStage, seeded.currentStage, 'AC3: stage unchanged');
+      assert.deepStrictEqual(after.history, seeded.history, 'AC3: history unchanged');
+      assert.ok(after.activeLease && after.activeLease.leaseId, 'the dispatch acquired a stage lease');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

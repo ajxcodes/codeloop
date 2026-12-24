@@ -7,6 +7,7 @@
 export { GetNextActionUseCase } from './use-case';
 export type {
   GetNextActionParams,
+  StageLeaseView,
   SubagentInvocationItem,
   SubagentInvocationPayload,
   NextActionResult

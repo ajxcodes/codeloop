@@ -33,6 +33,8 @@ import {
   DEFAULT_CB_MAX_CONCURRENT_SUBAGENTS,
   DEFAULT_CB_MAX_WALL_CLOCK_DURATION_SECONDS,
   DEFAULT_CB_TOKEN_BUDGET_THRESHOLD,
+  DEFAULT_CB_LEASE_TTL_SECONDS,
+  DEFAULT_CB_MAX_LEASE_ABANDONS,
   CB_ACTION_PAUSE_FOR_HUMAN,
   CB_ACTIONS,
   ValidationError,
@@ -74,6 +76,8 @@ export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
     maxConcurrentSubagents: DEFAULT_CB_MAX_CONCURRENT_SUBAGENTS,
     maxWallClockDurationSeconds: DEFAULT_CB_MAX_WALL_CLOCK_DURATION_SECONDS,
     tokenBudgetThreshold: DEFAULT_CB_TOKEN_BUDGET_THRESHOLD,
+    leaseTtlSeconds: DEFAULT_CB_LEASE_TTL_SECONDS,
+    maxLeaseAbandons: DEFAULT_CB_MAX_LEASE_ABANDONS,
     actionOnTrip: CB_ACTION_PAUSE_FOR_HUMAN
   }),
   triage: Object.freeze({ requireApproval: TRIAGE_REQUIRE_APPROVAL_DEFAULT }),
@@ -393,6 +397,22 @@ export class FileConfigRepository implements ConfigRepository {
     }
     if (cb.tokenBudgetThreshold !== undefined && (typeof cb.tokenBudgetThreshold !== 'number' || cb.tokenBudgetThreshold <= 0)) {
       throw new ValidationError('circuitBreakers.tokenBudgetThreshold', cb.tokenBudgetThreshold, 'Must be a positive number');
+    }
+    if (
+      cb.leaseTtlSeconds !== undefined &&
+      (typeof cb.leaseTtlSeconds !== 'number' ||
+        !Number.isFinite(cb.leaseTtlSeconds) ||
+        cb.leaseTtlSeconds <= 0)
+    ) {
+      throw new ValidationError('circuitBreakers.leaseTtlSeconds', cb.leaseTtlSeconds, 'Must be a positive number');
+    }
+    if (
+      cb.maxLeaseAbandons !== undefined &&
+      (typeof cb.maxLeaseAbandons !== 'number' ||
+        !Number.isFinite(cb.maxLeaseAbandons) ||
+        cb.maxLeaseAbandons <= 0)
+    ) {
+      throw new ValidationError('circuitBreakers.maxLeaseAbandons', cb.maxLeaseAbandons, 'Must be a positive number');
     }
     if (cb.actionOnTrip !== undefined) {
       const allowedActions = Object.values(CB_ACTIONS);

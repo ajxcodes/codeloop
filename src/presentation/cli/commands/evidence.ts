@@ -215,6 +215,37 @@ export async function runGateReportCommand(cliContext: CliCommandContext): Promi
       workspaceDir: options.workspaceDir || process.cwd(),
       issue: issueForEvidence
     });
+    // Issue #606: a repeated filing for the SAME gate round is idempotent —
+    // leave the evidence file and ledger untouched and report a deduplicated
+    // success. A different round keeps the existing overwrite behaviour.
+    const existingReport = gateReportRepo.load(issueForEvidence);
+    if (existingReport && existingReport.gateRound === report.gateRound) {
+      const existingPath = gateReportRepo.getEvidencePath(issueForEvidence);
+      if (options.json) {
+        console.log(
+          JSON.stringify(
+            {
+              dryRun: false,
+              recorded: false,
+              alreadyRecorded: true,
+              deduped: true,
+              verdict: existingReport.verdict,
+              testsStatus: existingReport.testsStatus,
+              durationMs: existingReport.durationMs,
+              evidencePath: existingPath
+            },
+            null,
+            2
+          )
+        );
+        return EXIT_CODE_SUCCESS;
+      }
+      console.log(
+        `✓ Gate evidence already recorded for round ${report.gateRound} (deduplicated): ${existingReport.formatConfirmation()}`
+      );
+      console.log(`  Evidence: ${existingPath}`);
+      return EXIT_CODE_SUCCESS;
+    }
     const evidencePath = gateReportRepo.save(issueForEvidence, report);
 
     // Issue #595: append the audit-only GATE_REPORT event (best-effort; never

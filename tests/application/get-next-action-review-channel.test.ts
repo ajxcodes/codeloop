@@ -275,11 +275,15 @@ describe('REVIEW read degrades on an unwritable counter save (issue #291 F1)', (
     assert.match(result.description, /codeloop review --issue 241 --verdict-file/);
     assert.match(result.humanSummary, /codeloop review --issue 241 --verdict-file/);
     assert.strictEqual(result.reviewDispatchCount, 1, 'the in-memory count is reported');
-    assert.strictEqual(repo.saveCalls, 1, 'the save was attempted once and threw');
-    assert.strictEqual(warnings.length, 1, `exactly one warning expected, got: ${warnings.join(' | ')}`);
+    assert.strictEqual(repo.saveCalls, 2, 'the counter and lease saves were attempted and threw');
+    assert.strictEqual(warnings.length, 2, `exactly two warnings expected, got: ${warnings.join(' | ')}`);
     assert.ok(
       warnings[0].includes('could not record the review dispatch counter'),
       `the warning must name what was not persisted, got: ${warnings[0]}`
+    );
+    assert.ok(
+      warnings[1].includes('could not persist stage lease'),
+      `the lease warning must name what was not persisted, got: ${warnings[1]}`
     );
   });
 
@@ -312,8 +316,8 @@ describe('REVIEW read degrades on an unwritable counter save (issue #291 F1)', (
     }
 
     assert.deepStrictEqual(secondWarnings, []);
-    assert.strictEqual(repo.snapshot.reviewDispatchCount, 1, 'the counter is persisted again');
-    assert.strictEqual(repo.saveCalls, 2);
+    assert.strictEqual(repo.snapshot.reviewDispatchCount, 2, 'the counter is persisted again');
+    assert.strictEqual(repo.saveCalls, 3);
   });
 });
 

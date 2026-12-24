@@ -14,6 +14,7 @@ import {
   StateMachine,
   STAGE_COMMIT,
   STAGE_REVIEW,
+  STAGE_COMPLETED,
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   MODE_STANDARD,
   CommitMessage,
@@ -97,7 +98,15 @@ export class DraftCommitUseCase {
     const sm = snapshot ? StateMachine.fromSnapshot(snapshot) : StateMachine.createInitial();
     const cwd = sm.worktree?.worktreePath || initialDir;
 
-    if (sm.currentStage !== STAGE_COMMIT && sm.currentStage !== STAGE_REVIEW) {
+    const completedRetryCandidate =
+      sm.currentStage === STAGE_COMPLETED &&
+      typeof params.userMessage === 'string' &&
+      params.userMessage.trim().length > 0;
+    if (
+      sm.currentStage !== STAGE_COMMIT &&
+      sm.currentStage !== STAGE_REVIEW &&
+      !completedRetryCandidate
+    ) {
       throw new InvalidTransitionError(
         sm.currentStage,
         STAGE_COMMIT,

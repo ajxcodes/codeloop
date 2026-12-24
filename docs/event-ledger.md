@@ -56,6 +56,10 @@ unsupported version (naming the first bad `seq`) rather than guess.
 | `FAILOVER` | no (audit) | `{ from, to, attempt, trigger, breaker, action, retryAfterSeconds, provider, model? }` | Runner handoff decision (quota or token budget). |
 | `RESET` | yes | `{ scope, issue, snapshot: null }` | Explicit reset; derived state becomes `null`. History is never truncated. |
 | `REFUSED` | no (audit) | `{ subject, argv, message }` | Stale-build refusal logged by the launcher before exit 1. |
+| `LEASE_ACQUIRED` | yes | `{ snapshot, lease }` | A stage dispatch lease was acquired or replaced. |
+| `LEASE_HEARTBEAT` | yes | `{ snapshot, lease }` | A live stage lease was renewed (same `leaseId`, new expiry). |
+| `LEASE_RECLAIMED` | yes | `{ snapshot, reclaimedLease, leaseAbandonCount }` | An expired stage lease was reclaimed automatically. |
+| `LEASE_RELEASED` | yes | `{ snapshot, releasedLease }` | A stage lease was cleared because the directive is no longer dispatchable or the stage advanced. |
 
 Audit-only events (`GATE_REPORT`, `REFUTATION`, `FAILOVER`, `REFUSED`) never change
 replayed state, even if a payload unexpectedly carries a `snapshot`.

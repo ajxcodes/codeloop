@@ -40,6 +40,7 @@ export * from './milestone-release';
 export * from './manage-issue-migration';
 export * from './migrate-issue';
 export * from './get-next-action';
+export * from './lease-service';
 export * from './lifecycle-reentry-policy';
 export * from './triage-pr-comments';
 export * from './ci-evidence';

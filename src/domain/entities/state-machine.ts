@@ -47,6 +47,7 @@ import {
   TaskTokenLedger,
   TokenSavingsSummary
 } from '../value-objects/token-usage';
+import { StageLease, StageLeaseSerialized } from '../value-objects/stage-lease';
 import { InvalidTransitionError, ValidationError } from '../errors';
 
 export interface StateHistoryEntry {
@@ -204,6 +205,16 @@ export interface StateMachineSnapshot {
    * to the pre-#604 checkpoint.
    */
   readonly tokenLedger?: readonly StageTokenUsageSerialized[] | null;
+  /**
+   * The currently active stage dispatch lease (issue #606). OPTIONAL and
+   * omitted when absent so legacy checkpoints serialize byte-identically.
+   */
+  readonly activeLease?: StageLeaseSerialized | null;
+  /**
+   * How many times the current stage round's lease has been abandoned
+   * (issue #606). OPTIONAL and omitted while zero.
+   */
+  readonly leaseAbandonCount?: number;
 }
 
 export interface StateStatusSummary {
@@ -274,6 +285,8 @@ export class StateMachine {
   private _planBaselineSnapshot: PlanBaselineSnapshot | null;
   private _approvedPlanSnapshot: ApprovedPlanSnapshot | null;
   private _tokenLedger: TaskTokenLedger;
+  private _activeLease: StageLease | null;
+  private _leaseAbandonCount = 0;
 
   constructor(options: {
     stage?: Stage;
@@ -312,6 +325,8 @@ export class StateMachine {
     planBaselineSnapshot?: PlanBaselineSnapshot | null;
     approvedPlanSnapshot?: ApprovedPlanSnapshot | null;
     tokenLedger?: TaskTokenLedger | readonly (StageTokenUsage | StageTokenUsageSerialized | unknown)[] | null;
+    activeLease?: StageLease | StageLeaseSerialized | null;
+    leaseAbandonCount?: number;
   } = {}) {
     this._stage = options.stage || new Stage(STAGE_INITIALIZED);
     this._mode = options.mode || MODE_STANDARD;
@@ -395,6 +410,14 @@ export class StateMachine {
       options.tokenLedger instanceof TaskTokenLedger
         ? new TaskTokenLedger(options.tokenLedger.entries)
         : new TaskTokenLedger(options.tokenLedger ?? null);
+    // Malformed persisted leases hydrate as null (fail-safe legacy behaviour).
+    this._activeLease = StageLease.fromJSON(options.activeLease ?? null);
+    this._leaseAbandonCount =
+      typeof options.leaseAbandonCount === 'number' &&
+      Number.isFinite(options.leaseAbandonCount) &&
+      options.leaseAbandonCount >= 0
+        ? Math.floor(options.leaseAbandonCount)
+        : 0;
 
     if (options.history && options.history.length > 0) {
       this._history = [...options.history];
@@ -501,6 +524,31 @@ export class StateMachine {
   /** The approved plan's durable bytes, or `null` when none was recorded. */
   public get approvedPlanSnapshot(): ApprovedPlanSnapshot | null {
     return this._approvedPlanSnapshot;
+  }
+
+  /** The currently active stage lease, or null when none is held (issue #606). */
+  public get activeLease(): StageLease | null {
+    return this._activeLease;
+  }
+
+  /** How many leases the current stage round has abandoned (issue #606). */
+  public get leaseAbandonCount(): number {
+    return this._leaseAbandonCount;
+  }
+
+  public setActiveLease(lease: StageLease | StageLeaseSerialized | null | undefined): void {
+    this._activeLease = lease ? StageLease.fromJSON(lease) : null;
+    this._updatedAt = new Date().toISOString();
+  }
+
+  public clearActiveLease(): void {
+    this._activeLease = null;
+    this._updatedAt = new Date().toISOString();
+  }
+
+  public incrementLeaseAbandonCount(): void {
+    this._leaseAbandonCount += 1;
+    this._updatedAt = new Date().toISOString();
   }
 
   /** The recorded per-stage token usage entries (issue #604). */
@@ -1065,6 +1113,9 @@ export class StateMachine {
     const now = new Date().toISOString();
     this._stage = target;
     this._updatedAt = now;
+    // A new stage round resets the stage lease and its abandonment record (#606).
+    this._activeLease = null;
+    this._leaseAbandonCount = 0;
     // #339 (item 11): `plan` mode describes the PLAN phase. The first
     // transition past APPROVAL is real implementation work, so the CHECKPOINT
     // FIELD itself must change — `status` prints the raw field, and the field
@@ -1185,6 +1236,8 @@ export class StateMachine {
     this._planBaselineSnapshot = null;
     this._approvedPlanSnapshot = null;
     this._tokenLedger = new TaskTokenLedger();
+    this._activeLease = null;
+    this._leaseAbandonCount = 0;
     this._updatedAt = now;
     this._history = [
       {
@@ -1285,7 +1338,11 @@ export class StateMachine {
       // token usage serializes byte-identically to the pre-#604 checkpoint.
       ...(this._tokenLedger.size > 0
         ? { tokenLedger: Object.freeze(this._tokenLedger.toJSON()) }
-        : {})
+        : {}),
+      // Issue #606: written ONLY when present/non-zero, so legacy checkpoints
+      // serialize byte-identically until a lease is actually acquired.
+      ...(this._activeLease ? { activeLease: this._activeLease.toJSON() } : {}),
+      ...(this._leaseAbandonCount > 0 ? { leaseAbandonCount: this._leaseAbandonCount } : {})
     };
   }
 
@@ -1397,7 +1454,11 @@ export class StateMachine {
           : null,
       // A legacy checkpoint has no `tokenLedger` key: it loads as an empty
       // ledger; malformed entries are dropped by the ledger hydrator (#604).
-      tokenLedger: snapshot.tokenLedger ?? null
+      tokenLedger: snapshot.tokenLedger ?? null,
+      // Legacy checkpoints load as no lease / zero abandonments (#606).
+      activeLease: snapshot.activeLease ?? null,
+      leaseAbandonCount:
+        typeof snapshot.leaseAbandonCount === 'number' ? snapshot.leaseAbandonCount : 0
     });
   }
 

@@ -243,6 +243,9 @@ export const COMMAND_REBUILD_STATE = 'rebuild-state' as const;
 /** Per-stage token usage ingestion for task checkpoints (issue #604). */
 export const COMMAND_USAGE = 'usage' as const;
 
+/** Stage lease inspection and heartbeat renewal (issue #606). */
+export const COMMAND_LEASE = 'lease' as const;
+
 /** The file/stdin payload flag for `codeloop usage` (issue #604). */
 export const FLAG_USAGE_FILE = '--usage-file' as const;
 
@@ -396,6 +399,7 @@ export const CLI_COMMANDS = Object.freeze({
   VERIFY: COMMAND_VERIFY,
   REBUILD_STATE: COMMAND_REBUILD_STATE,
   USAGE: COMMAND_USAGE,
+  LEASE: COMMAND_LEASE,
   MIGRATE_ISSUE: COMMAND_MIGRATE_ISSUE,
   ABORT: COMMAND_ABORT,
   HALT: COMMAND_HALT,

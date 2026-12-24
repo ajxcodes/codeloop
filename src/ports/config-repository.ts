@@ -52,6 +52,8 @@ export interface CircuitBreakersConfig {
   readonly maxConcurrentSubagents?: number;
   readonly maxWallClockDurationSeconds?: number;
   readonly tokenBudgetThreshold?: number;
+  readonly leaseTtlSeconds?: number;
+  readonly maxLeaseAbandons?: number;
   readonly actionOnTrip?: 'pause_for_human' | 'abort' | 'warn' | string;
 }
 

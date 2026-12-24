@@ -41,6 +41,8 @@ export interface CliOptions {
   all: boolean;
   critiqueSubcommand: string | null;
   opencodeSubcommand: string | null;
+  /** `lease` subcommand (`status` default, or `heartbeat`; issue #606). */
+  leaseSubcommand: string | null;
   model: string | null;
   force: boolean;
   triageAction: string | null;

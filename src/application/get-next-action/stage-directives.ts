@@ -350,13 +350,13 @@ export async function buildPlanDirective(runner: GetNextActionRunner, ctx: Stage
 }
 
 export async function buildApprovalDirective(runner: GetNextActionRunner, ctx: StageDirectiveContext): Promise<DirectiveResult> {
-  const { sm, config, cwd, writesEnabled, wouldWrite, activeIssue, baseBranch, taskBranch, worktreePath } = ctx;
+  const { sm, config, cwd, writesEnabled, wouldWrite, activeIssue, baseBranch, taskBranch, worktreePath, leaseRecoveryPayload } = ctx;
 
   if (sm.mode === MODE_YOLO) {
     // The YOLO advancing command is `codeloop implement`, not
     // `transition QUALITY_GATE`, so the probe and the counter are NOT
     // touched here (issue #327): this directive is unchanged.
-    return await buildImplementAction(runner, sm, config, cwd, writesEnabled, wouldWrite);
+    return await buildImplementAction(runner, sm, config, cwd, writesEnabled, wouldWrite, leaseRecoveryPayload);
   }
 
   const planRecovery = buildBlankPlanDiagnosis(runner, sm, cwd, activeIssue);
@@ -374,7 +374,7 @@ export async function buildApprovalDirective(runner: GetNextActionRunner, ctx: S
 }
 
 export async function buildImplementDirective(runner: GetNextActionRunner, ctx: StageDirectiveContext): Promise<DirectiveResult> {
-  const { sm, baseBranch, taskBranch, worktreePath, config, cwd, writesEnabled, wouldWrite } = ctx;
+  const { sm, baseBranch, taskBranch, worktreePath, config, cwd, writesEnabled, wouldWrite, leaseRecoveryPayload } = ctx;
 
   if (sm.implementToGateLoops >= MAX_IMPLEMENT_GATE_LOOPS) {
     return {
@@ -389,5 +389,5 @@ export async function buildImplementDirective(runner: GetNextActionRunner, ctx: 
       humanSummary: `Too many consecutive failures (${sm.implementToGateLoops}). Please inspect the workspace manually and fix the issue before running "codeloop transition QUALITY_GATE" or "codeloop implement".`
     };
   }
-  return await buildImplementAction(runner, sm, config, cwd, writesEnabled, wouldWrite);
+  return await buildImplementAction(runner, sm, config, cwd, writesEnabled, wouldWrite, leaseRecoveryPayload);
 }

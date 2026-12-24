@@ -27,6 +27,20 @@ export interface GetNextActionParams {
    * checkpoint is never touched.
    */
   readonly dryRun?: boolean;
+  /** Deterministic clock override for lease acquisition/expiry (issue #606). */
+  readonly now?: string;
+}
+
+/** Additive lease metadata projected on `next --json` (issue #606). */
+export interface StageLeaseView {
+  readonly leaseId: string;
+  readonly stage: string;
+  readonly role: string;
+  readonly attempt: number;
+  readonly acquiredAt: string;
+  readonly expiresAt: string;
+  readonly ttlSeconds: number;
+  readonly expiresInSeconds: number;
 }
 
 /**
@@ -200,6 +214,14 @@ export interface NextActionResult {
   readonly triageEvidence?: readonly TriageEvidenceSerialized[];
   /** Pending unapproved triage proposal, when one awaits human approval (#574). */
   readonly pendingProposal?: TriageProposalSerialized | null;
+  /** The currently held stage lease for this directive (issue #606). */
+  readonly lease?: StageLeaseView | null;
+  /** True when an expired lease was reclaimed during this read (issue #606). */
+  readonly leaseReclaimed?: boolean;
+  /** Recovery diagnostics carried on lease reclaim (issue #606). */
+  readonly selfCorrectionPayload?: string | null;
+  /** Abandonment count for the current stage round (issue #606). */
+  readonly leaseAbandonCount?: number;
 }
 
 /**
@@ -225,6 +247,8 @@ export interface StageDirectiveContext {
   readonly worktreePath: string | null;
   readonly writesEnabled: boolean;
   readonly wouldWrite: string[];
+  /** Lease-recovery diagnostics appended when a lease is reclaimed (#606). */
+  readonly leaseRecoveryPayload?: string | null;
 }
 
 /**
