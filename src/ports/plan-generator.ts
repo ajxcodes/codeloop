@@ -5,6 +5,8 @@
  * and execution log maintenance.
  */
 
+import type { StageTokenUsageSerialized, TokenSavingsSummary } from '../domain';
+
 export interface ScaffoldParams {
   readonly projectRoot?: string;
   readonly issue?: number | string | null;
@@ -209,6 +211,13 @@ export interface SummaryUpdateData {
     readonly teardownMetrics?: Record<string, unknown> | string;
     readonly reason?: string;
   };
+  /**
+   * Per-stage token usage (issue #604). Tri-state: `undefined` leaves the
+   * token sections untouched, `[]` (or `tokenSavings: null`) removes them, and
+   * a non-empty list replaces them.
+   */
+  readonly tokenLedger?: readonly StageTokenUsageSerialized[];
+  readonly tokenSavings?: TokenSavingsSummary | null;
 }
 
 export interface GeneratePlanOptions {
@@ -318,6 +327,12 @@ export interface PlanGeneratorPort {
    * Resolves the target plan directory and plan specification file.
    */
   resolvePlanFile(options: ResolvePlanOptions): ResolvedPlanLocation | null;
+
+  /**
+   * Resolves the existing summary log path for a task's plan directory
+   * (issue #604). Optional so existing doubles stay source-compatible.
+   */
+  resolveSummaryPath?(options: ResolvePlanOptions): string | null;
 
   /**
    * Reads the plan document content from disk.

@@ -65,6 +65,9 @@ export const EXIT_CODE_SUCCESS = 0 as const;
 
 export const EXIT_CODE_FAILURE = 1 as const;
 
+/** Recoverable token-budget circuit-breaker pause (issue #604). */
+export const EXIT_CODE_CIRCUIT_BREAKER_PAUSE = 2 as const;
+
 export const MAX_IMPLEMENT_GATE_LOOPS = 3 as const;
 
 /**
@@ -178,6 +181,9 @@ export const STATE_MUTATING_COMMANDS = Object.freeze([
   // `rebuild-state` writes the checkpoint cache from the event ledger
   // (issue #595); `verify` stays read-only and is deliberately absent.
   'rebuild-state',
+  // `usage` records per-stage token usage in the task checkpoint and Summary.md
+  // (issue #604); root/operator-only so a subagent cannot self-report usage.
+  'usage',
   // Phase orchestration mutates phase checkpoints, branches, PRs and tags
   // (issue #593); it is root/operator-only like the other lifecycle commands.
   'phase',

@@ -240,6 +240,12 @@ export const COMMAND_VERIFY = 'verify' as const;
 
 export const COMMAND_REBUILD_STATE = 'rebuild-state' as const;
 
+/** Per-stage token usage ingestion for task checkpoints (issue #604). */
+export const COMMAND_USAGE = 'usage' as const;
+
+/** The file/stdin payload flag for `codeloop usage` (issue #604). */
+export const FLAG_USAGE_FILE = '--usage-file' as const;
+
 
 /**
  * The first-class cross-repo issue migration command (issue #557).
@@ -389,6 +395,7 @@ export const CLI_COMMANDS = Object.freeze({
   PHASE: COMMAND_PHASE,
   VERIFY: COMMAND_VERIFY,
   REBUILD_STATE: COMMAND_REBUILD_STATE,
+  USAGE: COMMAND_USAGE,
   MIGRATE_ISSUE: COMMAND_MIGRATE_ISSUE,
   ABORT: COMMAND_ABORT,
   HALT: COMMAND_HALT,

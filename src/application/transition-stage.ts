@@ -90,6 +90,7 @@ import {
   resolveTestRegisterBaseRef
 } from './plan-test-register-contract';
 import { assertPlanEvidenceContract as enforcePlanEvidenceContract } from './plan-evidence-contract';
+import { summaryTokenFields } from './summary-token-fields';
 
 /** A mutable holder for the pre-state evidence measured in this transition. */
 interface BaselineSink {
@@ -664,6 +665,7 @@ export class TransitionStageUseCase {
           planDir: sm.planDir
         });
         if (resolvedPlan && resolvedPlan.summaryPath) {
+          const tokenFields = summaryTokenFields(sm);
           const stageMap: Record<string, string> = {
             [STAGE_DISCOVERY]: SUMMARY_STAGE_DISCOVERY,
             [STAGE_PLAN]: SUMMARY_STAGE_PLAN_REVIEW,
@@ -788,7 +790,8 @@ export class TransitionStageUseCase {
                 smokeProtocol: gateEvidence
                   ? (gateEvidence.smokeProtocol ?? SMOKE_PROTOCOL_NOT_REPORTED)
                   : null,
-                notRun: gateNotRun
+                notRun: gateNotRun,
+                ...tokenFields
               });
             } else {
               // Issue #376 (AC15): the APPROVAL row carries only the wait THIS
@@ -807,7 +810,8 @@ export class TransitionStageUseCase {
                 ...(exitDispatch
                   ? { subagent: exitDispatch.role, model: exitDispatch.model }
                   : {}),
-                ...(approvalDuration !== undefined ? { duration: approvalDuration } : {})
+                ...(approvalDuration !== undefined ? { duration: approvalDuration } : {}),
+                ...tokenFields
               });
             }
           } else if (prevMappedStage && exitRowAllowed && prevDurationStr !== undefined) {
@@ -817,7 +821,8 @@ export class TransitionStageUseCase {
               round: prevRound,
               ...(exitDispatch
                 ? { subagent: exitDispatch.role, model: exitDispatch.model }
-                : {})
+                : {}),
+              ...tokenFields
             });
           }
 
@@ -838,7 +843,8 @@ export class TransitionStageUseCase {
               stage: mappedStage,
               status: statusMap[targetStageStr] || SUMMARY_STATUS_IN_PROGRESS,
               round: targetRound,
-              notes: (params.metadata?.note as string) || undefined
+              notes: (params.metadata?.note as string) || undefined,
+              ...tokenFields
             });
           }
 
@@ -861,7 +867,8 @@ export class TransitionStageUseCase {
               stage: SUMMARY_STAGE_AWAIT_CI,
               status: ciStatus,
               ciStatus: watch ? watch.status : null,
-              ...(targetStageStr === STAGE_COMPLETED ? { finalize: true } : {})
+              ...(targetStageStr === STAGE_COMPLETED ? { finalize: true } : {}),
+              ...tokenFields
             });
           }
 
@@ -871,7 +878,8 @@ export class TransitionStageUseCase {
           if (sm.planRevisionCount > 0) {
             this.planGenerator.updateSummaryLog(resolvedPlan.summaryPath, {
               planRevisionCount: sm.planRevisionCount,
-              planRevisions: collectPlanRevisions(sm.history)
+              planRevisions: collectPlanRevisions(sm.history),
+              ...tokenFields
             });
           }
 
@@ -879,7 +887,8 @@ export class TransitionStageUseCase {
           // its acknowledgement state. Tri-state: absent records leave the
           // section untouched; an empty list removes it.
           this.planGenerator.updateSummaryLog(resolvedPlan.summaryPath, {
-            planDeviations: sm.planDeviations
+            planDeviations: sm.planDeviations,
+            ...tokenFields
           });
         }
       }

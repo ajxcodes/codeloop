@@ -216,4 +216,35 @@ describe('OpenCodeAgentRunner', () => {
       /OpenCode execution failed with exit code 2: network unreachable/
     );
   });
+
+  test('OpenCodeAgentRunner returns parsed usage when stdout carries usage JSON and undefined otherwise', async () => {
+    const mockExecutor = new CommandExecutorDouble();
+    mockExecutor.mockStdout =
+      '{"usage":{"input_tokens":100,"output_tokens":50,"cached_tokens":10}}';
+    const runner = new OpenCodeAgentRunner({
+      commandExecutor: mockExecutor,
+      defaultModel: 'ollama/ornith:9b-128k'
+    });
+
+    const usage = await runner.invokeSubagent({
+      subagentName: 'gate',
+      prompt: 'Verify tests'
+    });
+    assert.deepStrictEqual(usage, {
+      provider: 'opencode',
+      model: 'ollama/ornith:9b-128k',
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedTokens: 10
+    });
+
+    const plainExecutor = new CommandExecutorDouble();
+    plainExecutor.mockStdout = 'plain non-JSON stdout';
+    const plainRunner = new OpenCodeAgentRunner({ commandExecutor: plainExecutor });
+    const plainUsage = await plainRunner.invokeSubagent({
+      subagentName: 'gate',
+      prompt: 'Verify tests'
+    });
+    assert.strictEqual(plainUsage, undefined);
+  });
 });

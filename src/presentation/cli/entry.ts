@@ -4,10 +4,10 @@ import { renderAbortDryRun, renderAbortQuarantine } from './renderers';
 import { installStreamErrorGuards } from './runtime-guards';
 import { decideSignalDisposition, AbortPipelineUseCase, recordedWorktreePath, resolveSignalAbortMode, SIGNAL_ABORT_ENV } from '../../application';
 import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePlanGenerator } from '../../infrastructure';
-import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS } from '../../domain';
+import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_USAGE_FILE, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS } from '../../domain';
 import * as fs from 'fs';
 import { formatPreservedTermination } from '../signal-termination';
-import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope, validateSimpleFlagScope, validateOutFlagScope } from '../cli-flags';
+import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope, validateSimpleFlagScope, validateOutFlagScope, validateUsageFileScope } from '../cli-flags';
 import * as path from 'path';
 import { createCommandContext } from './context';
 import { dispatch } from './dispatch';
@@ -391,6 +391,25 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
   });
   if (outViolations.length > 0) {
     for (const line of outViolations) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #604: `--usage-file` is scoped to `usage` and a present-but-valueless
+  // flag is a loud refusal before any adapter is constructed.
+  const usageFileViolations = validateUsageFileScope({
+    command: effectiveCommand,
+    usageFileRequested: options.usageFileRequested
+  });
+  const usageFileMissing: string[] = [];
+  if (usageFileViolations.length === 0 && options.usageFileRequested && options.usageFile === null) {
+    usageFileMissing.push(
+      `✗ '${FLAG_USAGE_FILE}' was provided without a value. Nothing was changed; supply a usage file path (or '-').`
+    );
+  }
+  if (usageFileViolations.length > 0 || usageFileMissing.length > 0) {
+    for (const line of [...usageFileViolations, ...usageFileMissing]) {
       console.error(line);
     }
     return EXIT_CODE_FAILURE;

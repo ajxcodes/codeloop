@@ -100,6 +100,8 @@ describe('ledger-derived status and next (issue #595)', () => {
       'skippedCorrupt',
       'stateFileExists',
       'stateFilePath',
+      'tokenLedger',
+      'tokenSavings',
       'triageDisposition',
       'triageEntry',
       'triageEvidence',
@@ -132,6 +134,8 @@ describe('ledger-derived status and next (issue #595)', () => {
       'planEmptyParkCount',
       'planIntegrity',
       'skippedCorrupt',
+      'tokenLedger',
+      'tokenSavings',
       'history'
     ]) {
       assert.deepStrictEqual(derivedJson[key], seededJson[key], `status --json field '${key}' drifted`);

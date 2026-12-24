@@ -5,6 +5,19 @@
  * across Google Antigravity, OpenCode, and future agent runtimes.
  */
 
+import type { ModelTierName } from '../domain';
+
+/** Optional structured usage reported by an agent runner (issue #604). */
+export interface AgentRunUsageReport {
+  readonly provider: string;
+  readonly model: string;
+  readonly tier?: ModelTierName;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedTokens: number;
+  readonly estimatedCostUsd?: number;
+}
+
 export interface RunnerSubagentPayload {
   readonly subagentName: string;
   readonly role?: string;
@@ -21,5 +34,5 @@ export interface AgentRunnerPort {
   /**
    * Dispatches a subagent invocation payload to the underlying agent platform.
    */
-  invokeSubagent(payload: RunnerSubagentPayload): Promise<void>;
+  invokeSubagent(payload: RunnerSubagentPayload): Promise<AgentRunUsageReport | void | undefined>;
 }
