@@ -3,7 +3,23 @@
  */
 
 export * from './state-repository';
-export * from './github-gateway';
+export * from './vcs-platform-gateway';
+export type {
+  VcsPlatformGateway as GitHubGateway,
+  VcsGatewayOptions as GitHubGatewayOptions,
+  VcsComment as GitHubComment,
+  VcsIssueMilestone as GitHubIssueMilestone,
+  VcsIssueData as GitHubIssueData,
+  VcsPullRequestData as GitHubPullRequestData,
+  VcsPullRequestComment as PullRequestReviewComment,
+  VcsReviewThread as ReviewThread,
+  VcsReviewThread as UnresolvedReviewThread,
+  VcsCommentCategory as PRCommentCategory,
+  VcsCommentSurface as PRCommentSurface,
+  VcsMilestoneSummary as GitHubMilestoneSummary,
+  VcsCheckStatus as GitHubCheckStatus,
+  VcsCheckStatusOptions as GitHubCheckStatusOptions
+} from './vcs-platform-gateway';
 export * from './config-repository';
 export * from './model-catalog';
 export * from './plan-generator';
@@ -25,6 +41,3 @@ export * from './event-ledger';
 export * from './phase-definition-repository';
 export * from './phase-checkpoint-repository';
 export * from './phase-git-gateway';
-
-
-

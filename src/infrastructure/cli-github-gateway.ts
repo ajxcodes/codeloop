@@ -9,7 +9,7 @@ import { execSync, execFileSync, spawnSync } from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
 import {
-  GitHubGateway,
+  VcsPlatformGateway,
   GitHubGatewayOptions,
   GitHubIssueData,
   GitHubComment,
@@ -374,7 +374,9 @@ export function parsePaginatedJsonArray(raw: string): unknown[] {
 }
 
 
-export class CliGitHubGateway implements GitHubGateway {
+export class CliGitHubGateway implements VcsPlatformGateway {
+  public readonly platform = 'github' as const;
+
   /**
    * Executes a `gh` command prefixed with `env GITHUB_TOKEN=''`.
    */

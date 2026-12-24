@@ -66,7 +66,7 @@ const MAPPING = [
   { fake: 'state-repository.ts', ifaceFile: 'src/ports/state-repository.ts', iface: 'StateRepository', className: 'FakeStateRepository', extra: STATE_REPOSITORY_TR8 },
   { fake: 'config-repository.ts', ifaceFile: 'src/ports/config-repository.ts', iface: 'ConfigRepository', className: 'FakeConfigRepository' },
   { fake: 'plan-generator.ts', ifaceFile: 'src/ports/plan-generator.ts', iface: 'PlanGeneratorPort', className: 'FakePlanGenerator' },
-  { fake: 'github-gateway.ts', ifaceFile: 'src/ports/github-gateway.ts', iface: 'GitHubGateway', className: 'FakeGitHubGateway' },
+  { fake: 'github-gateway.ts', ifaceFile: 'src/ports/vcs-platform-gateway.ts', iface: 'VcsPlatformGateway', className: 'FakeGitHubGateway' },
   { fake: 'command-executor.ts', ifaceFile: 'src/ports/command-executor.ts', iface: 'CommandExecutorPort', className: 'FakeCommandExecutor' },
   { fake: 'worktree-manager.ts', ifaceFile: 'src/ports/worktree-manager.ts', iface: 'WorktreeManagerPort', className: 'FakeWorktreeManager' },
   { fake: 'standards-repository.ts', ifaceFile: 'src/ports/standards-repository.ts', iface: 'StandardsRepository', className: 'FakeStandardsRepository' },

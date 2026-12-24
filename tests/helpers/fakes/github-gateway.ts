@@ -15,9 +15,9 @@
  */
 
 import type {
-  GitHubGateway,
-  GitHubGatewayOptions,
-  GitHubComment,
+  VcsPlatformGateway,
+  VcsGatewayOptions,
+  VcsComment,
   CreateIssueOptions,
   CreatedIssue
 } from '../../../src/ports';
@@ -31,7 +31,7 @@ interface CreatedIssueRecord {
   milestone: string | null;
 }
 
-interface FakeGitHubGatewayOptions {
+interface FakeVcsGatewayOptions {
   /** `getCurrentRepo()` body. Default 'ajxcodes/agyloop'. */
   currentRepo?: string | null;
   /** `fetchIssue()`/`fetchIssueStrict()` body. Default a minimal OPEN issue. */
@@ -78,7 +78,7 @@ interface FakeGitHubGatewayOptions {
   /** `migrate-issue` destination issues found by marker (issue #557). */
   destinationIssues?: Array<{ number: number; body: string }>;
   /** Per-issue comments used as a fallback source (issue #557). */
-  issueComments?: Record<string, GitHubComment[]>;
+  issueComments?: Record<string, VcsComment[]>;
   /** Number assigned to the first created issue. Default 101. */
   createdIssueNumber?: number;
   /** URL of a created issue; computed from the repo when omitted. */
@@ -99,7 +99,7 @@ interface FakeGitHubGatewayOptions {
 
 const { GitHubContextError } = require('../../../dist/domain');
 
-class FakeGitHubGateway implements GitHubGateway {
+class FakeGitHubGateway implements VcsPlatformGateway {
   public calls: Record<string, unknown[]> = {
     getCurrentRepo: [],
     fetchIssue: [],
@@ -159,7 +159,7 @@ class FakeGitHubGateway implements GitHubGateway {
   /** Destination issues found by body marker (issue #557). */
   public destinationIssues: Array<{ number: number; body: string }> = [];
   /** Fallback per-issue comments, keyed by issue number (issue #557). */
-  public issueComments: Record<string, GitHubComment[]> = {};
+  public issueComments: Record<string, VcsComment[]> = {};
   /** The next number a created issue receives (issue #557). */
   public createdIssueNumber: number;
   /** The URL a created issue reports; computed when omitted (issue #557). */
@@ -173,10 +173,10 @@ class FakeGitHubGateway implements GitHubGateway {
     Record<'createIssue' | 'commentOnIssue' | 'closeIssue', number>
   >;
   private readonly writeAttempts: Record<string, number> = {};
-  private readonly commentsByRepo: Record<string, GitHubComment[]> = {};
+  private readonly commentsByRepo: Record<string, VcsComment[]> = {};
   private readonly issueStates: Record<string, string> = {};
 
-  constructor(options: FakeGitHubGatewayOptions = {}) {
+  constructor(options: FakeVcsGatewayOptions = {}) {
     this.currentRepo = options.currentRepo === undefined ? 'ajxcodes/agyloop' : options.currentRepo;
     this.issueData =
       options.issue === undefined
@@ -245,7 +245,7 @@ class FakeGitHubGateway implements GitHubGateway {
     return { ...this.issueData, number: issueNumber } as never;
   }
 
-  public async fetchIssueStrict(issueNumber: number, options?: GitHubGatewayOptions): Promise<never> {
+  public async fetchIssueStrict(issueNumber: number, options?: VcsGatewayOptions): Promise<never> {
     this.calls.fetchIssueStrict.push([issueNumber, options]);
     if (this.strictFails || this.strictFailsFor.includes(issueNumber)) {
       const error = this.strictFails instanceof Error ? this.strictFails : new Error('gh issue view failed');
@@ -305,7 +305,7 @@ class FakeGitHubGateway implements GitHubGateway {
     this.createdLabels.push(name);
   }
 
-  public async commentOnIssue(issueNumber: number, comment: string, options?: GitHubGatewayOptions): Promise<void> {
+  public async commentOnIssue(issueNumber: number, comment: string, options?: VcsGatewayOptions): Promise<void> {
     this.calls.commentOnIssue.push([issueNumber, comment, options]);
     if (this.throwsOnWrite) throw this.throwsOnWrite;
     this.maybeFailWrite('commentOnIssue');
@@ -315,7 +315,7 @@ class FakeGitHubGateway implements GitHubGateway {
     list.push({ author: 'codeloop', body: comment, createdAt: '2026-12-01T00:00:00Z' });
   }
 
-  public async closeIssue(issueNumber: number, options?: GitHubGatewayOptions): Promise<void> {
+  public async closeIssue(issueNumber: number, options?: VcsGatewayOptions): Promise<void> {
     this.calls.closeIssue.push([issueNumber, options]);
     if (this.throwsOnWrite) throw this.throwsOnWrite;
     this.maybeFailWrite('closeIssue');
@@ -364,7 +364,7 @@ class FakeGitHubGateway implements GitHubGateway {
     return { number, url };
   }
 
-  public async findIssueByBodyMarker(marker: string, options?: GitHubGatewayOptions): Promise<number | null> {
+  public async findIssueByBodyMarker(marker: string, options?: VcsGatewayOptions): Promise<number | null> {
     this.calls.findIssueByBodyMarker.push([marker, options]);
     for (const issue of [...this.destinationIssues, ...this.createdIssues]) {
       // Anchored to the first line, matching the real adapter (#557 review):
@@ -379,20 +379,20 @@ class FakeGitHubGateway implements GitHubGateway {
     return null;
   }
 
-  public async listLabels(_options?: GitHubGatewayOptions): Promise<readonly string[]> {
+  public async listLabels(_options?: VcsGatewayOptions): Promise<readonly string[]> {
     this.calls.listLabels.push([_options]);
     return [...this.labels];
   }
 
-  public async listMilestones(_options?: GitHubGatewayOptions): Promise<readonly string[]> {
+  public async listMilestones(_options?: VcsGatewayOptions): Promise<readonly string[]> {
     this.calls.listMilestones.push([_options]);
     return [...this.milestones];
   }
 
   public async listIssueComments(
     issueNumber: number,
-    options?: GitHubGatewayOptions
-  ): Promise<readonly GitHubComment[]> {
+    options?: VcsGatewayOptions
+  ): Promise<readonly VcsComment[]> {
     this.calls.listIssueComments.push([issueNumber, options]);
     const key = this.repoIssueKey(options && options.repo, issueNumber);
     if (this.commentsByRepo[key]) return [...this.commentsByRepo[key]];
@@ -401,7 +401,7 @@ class FakeGitHubGateway implements GitHubGateway {
   }
 
   public async listMilestoneSummaries(
-    _options?: GitHubGatewayOptions
+    _options?: VcsGatewayOptions
   ): Promise<readonly { number: number; title: string }[]> {
     this.calls.listMilestoneSummaries.push([_options]);
     return [...this.milestoneSummaries];
@@ -409,7 +409,7 @@ class FakeGitHubGateway implements GitHubGateway {
 
   public async listMilestoneIssues(
     milestoneTitle: string,
-    _options?: GitHubGatewayOptions
+    _options?: VcsGatewayOptions
   ): Promise<readonly any[]> {
     this.calls.listMilestoneIssues.push([milestoneTitle, _options]);
     return [...(this.listMilestoneIssuesMap[milestoneTitle] ?? [])];
@@ -420,7 +420,7 @@ class FakeGitHubGateway implements GitHubGateway {
     return [...this.pullRequestList];
   }
 
-  public async fetchPullRequestByNumber(prNumber: number, options?: GitHubGatewayOptions): Promise<any> {
+  public async fetchPullRequestByNumber(prNumber: number, options?: VcsGatewayOptions): Promise<any> {
     this.calls.fetchPullRequestByNumber.push([prNumber, options]);
     const fromMap = this.pullRequestsByNumber[prNumber];
     if (fromMap) return { ...fromMap };
@@ -458,7 +458,7 @@ class FakeGitHubGateway implements GitHubGateway {
   }
 }
 
-function createFakeGitHubGateway(options?: FakeGitHubGatewayOptions): FakeGitHubGateway {
+function createFakeGitHubGateway(options?: FakeVcsGatewayOptions): FakeGitHubGateway {
   return new FakeGitHubGateway(options ?? {});
 }
 

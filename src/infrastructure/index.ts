@@ -4,6 +4,8 @@
 
 export * from './file-state-repository';
 export * from './cli-github-gateway';
+export * from './cli-tea-gateway';
+export * from './vcs-gateway-factory';
 export * from './file-config-repository';
 export * from './gemini-model-catalog';
 export * from './file-plan-generator';

@@ -63,6 +63,20 @@ export class GitHubContextError extends CodeLoopError {
   }
 }
 
+export class VcsContextError extends CodeLoopError {
+  public readonly code = ERR_VCS_CONTEXT;
+  public readonly operation: string;
+
+  constructor(operation: string, details?: Record<string, unknown>, cause?: unknown) {
+    const causeMsg = cause instanceof Error ? `: ${cause.message}` : '';
+    super(`VCS context error during '${operation}'${causeMsg}`, details);
+    this.operation = operation;
+    if (cause) {
+      this.cause = cause;
+    }
+  }
+}
+
 export class ConfigResolutionError extends CodeLoopError {
   public readonly code = ERR_CONFIG_RESOLUTION;
   public readonly target: string;
@@ -479,6 +493,8 @@ export const ERR_PHYSICAL_WRITE_VIOLATION = 'ERR_PHYSICAL_WRITE_VIOLATION' as co
 
 export const ERR_GITHUB_CONTEXT = 'ERR_GITHUB_CONTEXT' as const;
 
+export const ERR_VCS_CONTEXT = 'ERR_VCS_CONTEXT' as const;
+
 export const ERR_CONFIG_RESOLUTION = 'ERR_CONFIG_RESOLUTION' as const;
 
 export const ERR_STATE_STORAGE = 'ERR_STATE_STORAGE' as const;
@@ -532,6 +548,7 @@ export const ERROR_CODES = Object.freeze({
   INVALID_TRANSITION: ERR_INVALID_TRANSITION,
   PHYSICAL_WRITE_VIOLATION: ERR_PHYSICAL_WRITE_VIOLATION,
   GITHUB_CONTEXT: ERR_GITHUB_CONTEXT,
+  VCS_CONTEXT: ERR_VCS_CONTEXT,
   CONFIG_RESOLUTION: ERR_CONFIG_RESOLUTION,
   STATE_STORAGE: ERR_STATE_STORAGE,
   VALIDATION: ERR_VALIDATION,

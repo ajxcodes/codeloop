@@ -18,6 +18,7 @@ import {
 import {
   FORGE_GITHUB,
   FORGE_GITLAB,
+  FORGE_GITEA,
   FORGE_GENERIC,
   INIT_GITIGNORE_RULES,
   ROLE_PLANNER,
@@ -271,6 +272,7 @@ export class InitProjectUseCase {
       const url = await run(`git remote get-url ${remote}`);
       if (url.includes('github.com')) forge = FORGE_GITHUB;
       else if (url.includes('gitlab')) forge = FORGE_GITLAB;
+      else if (url.includes('gitea')) forge = FORGE_GITEA;
     }
 
     return { remote, baseBranch, forge };
