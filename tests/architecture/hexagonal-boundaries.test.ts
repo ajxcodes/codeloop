@@ -264,7 +264,7 @@ describe('Hexagonal Architecture Boundaries & Dependency Inversion Fitness Tests
       {
         adapterFile: 'cli-github-gateway.ts',
         className: 'CliGitHubGateway',
-        portName: 'GitHubGateway',
+        portName: 'VcsPlatformGateway',
         requiredMethods: [
           'getCurrentRepo',
           'fetchIssue',
@@ -275,6 +275,30 @@ describe('Hexagonal Architecture Boundaries & Dependency Inversion Fitness Tests
           'createLabel',
           'commentOnIssue',
           'closeIssue'
+        ]
+      },
+      {
+        adapterFile: 'cli-tea-gateway.ts',
+        className: 'CliTeaGateway',
+        portName: 'VcsPlatformGateway',
+        requiredMethods: [
+          'getCurrentRepo',
+          'fetchIssue',
+          'fetchIssueStrict',
+          'findPullRequest',
+          'createPullRequest',
+          'applyLabels',
+          'labelExists',
+          'createLabel',
+          'commentOnIssue',
+          'closeIssue',
+          'createIssue',
+          'findIssueByBodyMarker',
+          'listLabels',
+          'listMilestones',
+          'listIssueComments',
+          'listPullRequests',
+          'fetchPullRequestByNumber'
         ]
       },
       {

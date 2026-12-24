@@ -1,8 +1,8 @@
 import { CliOptions } from './types';
 import { computePromptsAllowed } from './runtime-guards';
 import { FindingRefutation, resolveHostToolVocabulary } from '../../domain';
-import { FileStateRepository, CliGitHubGateway, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace } from '../../infrastructure';
-import type { StateRepository } from '../../ports';
+import { FileStateRepository, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace, VcsGatewayFactory } from '../../infrastructure';
+import type { StateRepository, VcsPlatformGateway } from '../../ports';
 import { RunLifecycleUseCase, InferBaseBranchUseCase, ManageCritiqueUseCase, ManageIssueMigrationUseCase } from '../../application';
 import type { AgentRunnerPort, CodeLoopConfig } from '../../ports';
 import type { HostToolVocabulary } from '../../domain';
@@ -23,7 +23,7 @@ export interface CliCommandContext {
   readonly lifecycleWorkspaceDir: string;
   readonly promptsAllowed: boolean;
   readonly stateRepo: FileStateRepository;
-  readonly githubGateway: CliGitHubGateway;
+  readonly githubGateway: VcsPlatformGateway;
   readonly configRepo: FileConfigRepository;
   readonly modelCatalog: GeminiModelCatalog;
   readonly planGenerator: FilePlanGenerator;
@@ -66,7 +66,6 @@ export interface CliCommandContextParams {
 export function createCommandContext(params: CliCommandContextParams): CliCommandContext {
   const { command, options, issueValue, effectiveCommand, refutations, lifecycleWorkspaceDir } = params;
   const stateRepo = new FileStateRepository({ workspaceDir: options.workspaceDir, issue: issueValue });
-  const githubGateway = new CliGitHubGateway();
   const configRepo = new FileConfigRepository();
   const modelCatalog = new GeminiModelCatalog({ configRepo });
   const planGenerator = new FilePlanGenerator();
@@ -90,6 +89,11 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
   const config = configRepo.loadConfig({
     customPath: options.configPath,
     model: options.model || undefined,
+    cwd: lifecycleWorkspaceDir
+  });
+  const githubGateway = VcsGatewayFactory.create({
+    config,
+    env: process.env,
     cwd: lifecycleWorkspaceDir
   });
 

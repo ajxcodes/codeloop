@@ -1904,6 +1904,8 @@ export const FORGE_GITHUB = 'github' as const;
 
 export const FORGE_GITLAB = 'gitlab' as const;
 
+export const FORGE_GITEA = 'gitea' as const;
+
 export const FORGE_GENERIC = 'generic' as const;
 
 
