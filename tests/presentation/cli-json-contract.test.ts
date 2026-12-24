@@ -192,6 +192,9 @@ const CASES: Record<string, { args: string[]; seed?: (dir: string) => void }> = 
   },
   // Issue #432: the deviation channel's read-only listing surface.
   deviation: { args: ['deviation', '--json'], seed: (dir) => seedRoot(dir) },
+  // Issue #607: the stdio MCP server refuses --json on its own command (its
+  // stdout carries JSON-RPC frames, not a single command document).
+  mcp: { args: ['mcp', '--json'] },
   // Issue #606: lease inspection and heartbeat renewal surfaces.
   'lease:status': {
     args: ['lease', 'status', '--issue', '908', '--json'],

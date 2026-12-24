@@ -9,6 +9,7 @@ export * from './subagent-roles';
 export * from './model-tiers';
 export * from './tools';
 export * from './cli-contract';
+export * from './mcp-contract';
 export * from './messages';
 export * from './regexes';
 export * from './defaults';

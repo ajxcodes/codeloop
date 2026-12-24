@@ -219,6 +219,10 @@ codeloop commit --issue 320 --create-pr
 | `codeloop reset [--issue <n> \| --all]` | Reset a specific task checkpoint or clear workspace checkpoints |
 | `codeloop config` / `codeloop models` / `codeloop prompt [role]` | Inspect resolved configuration, Gemini/OpenCode model mappings, and role tool whitelists |
 
+### MCP Server (`codeloop mcp`)
+
+`codeloop mcp` runs a stdio Model Context Protocol server exposing seven CodeLoop control-surface tools: `next`, `status`, `branch-info`, `triage-list`, `gate-report`, `review`, and `deviation`. It spawns the worktree's own CLI per call, inherits `AGY_SUBAGENT` guardrails, and serves generated JSON-schema tool definitions. See [`docs/mcp-server.md`](docs/mcp-server.md) for the launch options, stdio transport, tool mapping, result/error semantics, guardrails, and the CodeDeck `AgentAdapter` contract.
+
 ### Phase Orchestration
 
 `codeloop phase` lets an operator declare an entire milestone phase once in a tracked definition (`.codeloop/phases/<id>.json` or a `.json` path; see [`examples/phases/example.json`](examples/phases/example.json) and [`docs/phase-orchestration.md`](docs/phase-orchestration.md)) and lets codeloop own the invariant workflow, durable progress, deterministic prompt rendering, and mechanical commands:

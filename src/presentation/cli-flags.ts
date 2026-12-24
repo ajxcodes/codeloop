@@ -410,6 +410,10 @@ export const COMMAND_CAPABILITIES: Readonly<Record<string, CommandCapability>> =
   // a real read-only simulation path (`--dry-run`). Neither has a JSON surface.
   verify: { dryRun: 'refused', json: 'refused' },
   'rebuild-state': { dryRun: 'supported', json: 'refused' },
+  // Issue #607: `mcp` is a stdio JSON-RPC protocol server, not a normal
+  // command with a JSON or dry-run surface — its frames are JSON-RPC on
+  // stdout, and each tool forwards its own `--dry-run` to the child CLI.
+  mcp: { dryRun: 'refused', json: 'refused' },
   // Issue #606: `lease status` is read-only, `lease heartbeat` renews a lease.
   'lease:status': { dryRun: 'refused', json: 'supported' },
   'lease:heartbeat': { dryRun: 'supported', json: 'supported' },
