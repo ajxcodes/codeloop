@@ -410,6 +410,9 @@ export const COMMAND_CAPABILITIES: Readonly<Record<string, CommandCapability>> =
   // a real read-only simulation path (`--dry-run`). Neither has a JSON surface.
   verify: { dryRun: 'refused', json: 'refused' },
   'rebuild-state': { dryRun: 'supported', json: 'refused' },
+  // Issue #606: `lease status` is read-only, `lease heartbeat` renews a lease.
+  'lease:status': { dryRun: 'refused', json: 'supported' },
+  'lease:heartbeat': { dryRun: 'supported', json: 'supported' },
   // `migrate-issue` (issue #557) writes GitHub (create/comment/close), so it
   // has a real read-only simulation path (`--dry-run`) and no JSON surface.
   'migrate-issue': { dryRun: 'supported', json: 'refused' },
@@ -437,6 +440,7 @@ export interface CapabilitySubject {
   readonly critiqueSubcommand: string | null;
   readonly opencodeSubcommand: string | null;
   readonly phaseSubcommand?: string | null;
+  readonly leaseSubcommand?: string | null;
 }
 
 /** The capability-table key for an invocation. */
@@ -457,6 +461,9 @@ export function capabilityKey(subject: CapabilitySubject): string {
   }
   if (command === 'phase') {
     return `phase:${subject.phaseSubcommand ?? 'status'}`;
+  }
+  if (command === 'lease') {
+    return `lease:${subject.leaseSubcommand ?? 'status'}`;
   }
   return command;
 }

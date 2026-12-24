@@ -23,6 +23,8 @@
     "maxConcurrentSubagents": 4,
     "maxWallClockDurationSeconds": 900,
     "tokenBudgetThreshold": 150000,
+    "leaseTtlSeconds": 120,
+    "maxLeaseAbandons": 3,
     "actionOnTrip": "pause_for_human"
   },
   "triage": {

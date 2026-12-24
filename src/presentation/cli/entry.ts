@@ -297,6 +297,7 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
     critiqueSubcommand: options.critiqueSubcommand,
     opencodeSubcommand: options.opencodeSubcommand,
     phaseSubcommand: options.phaseSubcommand,
+    leaseSubcommand: options.leaseSubcommand,
     dryRun: options.dryRun,
     json: options.json
   });

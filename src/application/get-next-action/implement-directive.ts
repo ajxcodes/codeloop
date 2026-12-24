@@ -16,7 +16,8 @@ export async function buildImplementAction(runner: GetNextActionRunner,
   config: any,
   cwd: string,
   writesEnabled: boolean,
-  wouldWrite: string[]
+  wouldWrite: string[],
+  leaseRecoveryPayload?: string | null
 ): Promise<DirectiveResult> {
   const activeIssue = sm.issue;
   const worktreePath = sm.worktree?.worktreePath || null;
@@ -145,7 +146,11 @@ export async function buildImplementAction(runner: GetNextActionRunner,
   // failures must reach the implementer. Both ride the EXISTING self-correction
   // channel — the same one `codeloop implement` already hydrates from the last
   // history entry.
-  const selfCorrectionBlocks = [remediation?.payload, gateFailure?.payload].filter(
+  const selfCorrectionBlocks = [
+    leaseRecoveryPayload,
+    remediation?.payload,
+    gateFailure?.payload
+  ].filter(
     (block): block is string => typeof block === 'string' && block.length > 0
   );
 

@@ -28,7 +28,11 @@ export const LEDGER_EVENT_TYPES = Object.freeze([
   'TRIAGE_DISPOSITION',
   LEDGER_EVENT_FAILOVER,
   'RESET',
-  'REFUSED'
+  'REFUSED',
+  'LEASE_ACQUIRED',
+  'LEASE_HEARTBEAT',
+  'LEASE_RECLAIMED',
+  'LEASE_RELEASED'
 ] as const);
 
 export type LedgerEventType = typeof LEDGER_EVENT_TYPES[number];

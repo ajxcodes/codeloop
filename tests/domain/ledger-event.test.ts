@@ -6,6 +6,7 @@ const {
   LEDGER_SCHEMA_VERSION,
   LEDGER_GENESIS_HASH,
   LEDGER_EVENT_TYPES,
+  LEDGER_AUDIT_ONLY_TYPES,
   canonicalLedgerJson,
   ledgerEventHashInput,
   deriveSnapshotFromLedger,
@@ -91,5 +92,35 @@ describe('ledger event domain value objects (issue #595)', () => {
     const text = formatLedgerChainError(2, 'hash mismatch', '/tmp/ledger.jsonl');
     assert.ok(text.includes('seq 2'), text);
     assert.ok(text.includes('hash mismatch'), text);
+  });
+
+  test('lease event types are state-bearing and replay restores the latest lease snapshot', () => {
+    assert.ok(LEDGER_EVENT_TYPES.includes('LEASE_ACQUIRED'));
+    assert.strictEqual(LEDGER_AUDIT_ONLY_TYPES.includes('LEASE_RECLAIMED'), false);
+
+    const lease = {
+      leaseId: 'lease-1',
+      issue: 606,
+      stage: 'IMPLEMENT',
+      role: 'implementer',
+      attempt: 1,
+      acquiredAt: '2026-12-24T00:00:00.000Z',
+      heartbeatAt: '2026-12-24T00:00:00.000Z',
+      expiresAt: '2026-12-24T00:02:00.000Z',
+      ttlSeconds: 120
+    };
+    const baseSnapshot = {
+      currentStage: 'IMPLEMENT',
+      mode: 'standard',
+      issue: 606,
+      history: [{ stage: 'IMPLEMENT', timestamp: '2026-12-24T00:00:00.000Z' }]
+    };
+    const expectedSnapshot = { ...baseSnapshot, activeLease: lease, leaseAbandonCount: 1 };
+    const leaseEvents = [
+      { schema_version: 1, seq: 1, ts: '2026-12-24T00:00:00.000Z', actor: 'cli:state', stage: 'IMPLEMENT', type: 'INIT', payload: { snapshot: baseSnapshot }, prev_hash: '', hash: '' },
+      { schema_version: 1, seq: 2, ts: '2026-12-24T00:00:01.000Z', actor: 'cli:state', stage: 'IMPLEMENT', type: 'LEASE_ACQUIRED', payload: { snapshot: { ...baseSnapshot, activeLease: lease } }, prev_hash: '', hash: '' },
+      { schema_version: 1, seq: 3, ts: '2026-12-24T00:00:02.000Z', actor: 'cli:state', stage: 'IMPLEMENT', type: 'LEASE_HEARTBEAT', payload: { snapshot: expectedSnapshot }, prev_hash: '', hash: '' }
+    ];
+    assert.deepStrictEqual(deriveSnapshotFromLedger(leaseEvents as any), expectedSnapshot);
   });
 });

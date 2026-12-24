@@ -128,8 +128,8 @@ describe('pipeline dedupe (issue #441)', () => {
     );
     assert.strictEqual(
       countLiteral(source, 'resolveCommandContext(stateRepo, issueValue'),
-      16,
-      'all 15 strict branch sites (including usage) plus the tolerant abort site must route through the resolver'
+      17,
+      'all 16 strict branch sites (including usage and lease) plus the tolerant abort site must route through the resolver'
     );
     assert.strictEqual(
       countLiteral(source, 'describeWorktreeTruth('),

@@ -31,7 +31,9 @@ import {
   ROLE_REVIEWER,
   SUMMARY_STAGE_AI_REVIEW,
   SUMMARY_STAGE_QUALITY_GATES,
+  VERDICT_APPROVED,
   VERDICT_CHANGES_REQUESTED,
+  VERDICT_SKIPPED,
   NOTE_EXECUTING_REVIEW,
   NOTE_REVIEW_APPROVED,
   NOTE_REVIEW_CHANGES_REQUESTED,
@@ -258,6 +260,11 @@ export interface RunReviewResult {
    * reviewer reported the block AND something failed verification — AC7).
    */
   readonly acEvidence: RunReviewAcEvidence;
+  /**
+   * True when this call matched a verdict already recorded for the same HEAD
+   * at COMMIT and therefore made no mutation (issue #606).
+   */
+  readonly idempotent?: boolean;
 }
 
 /** The review's per-AC evidence resolution against the delivered change set. */
@@ -677,6 +684,113 @@ export class RunReviewUseCase {
     }
 
     const sm = StateMachine.fromSnapshot(snapshot);
+
+    // Issue #606: a verdict already recorded for this exact HEAD at COMMIT is
+    // idempotent — return the recorded outcome without a second verdict,
+    // transition, summary write or ledger event.
+    if (sm.currentStage === STAGE_COMMIT && params.dryRun !== true) {
+      let recordedMetadata: Record<string, unknown> | null = null;
+      for (let index = sm.history.length - 1; index >= 0; index -= 1) {
+        const metadata = sm.history[index].metadata;
+        if (typeof metadata?.reviewVerdict === 'string' && metadata.reviewVerdict.length > 0) {
+          recordedMetadata = metadata;
+          break;
+        }
+      }
+      const recordedStatus = recordedMetadata?.reviewVerdict;
+      if (
+        recordedMetadata &&
+        (recordedStatus === VERDICT_APPROVED ||
+          recordedStatus === VERDICT_CHANGES_REQUESTED ||
+          recordedStatus === VERDICT_SKIPPED)
+      ) {
+        const recordedBaseCommit =
+          typeof recordedMetadata.reviewedBaseCommit === 'string'
+            ? recordedMetadata.reviewedBaseCommit
+            : null;
+        const currentHead = await this.readReviewedBaseCommit(sm.worktree?.worktreePath || workspace);
+        if (recordedBaseCommit !== null && currentHead !== null && recordedBaseCommit === currentHead) {
+          let recordedVerdict: ReviewVerdict;
+          if (recordedStatus === VERDICT_SKIPPED) {
+            recordedVerdict = ReviewVerdict.skipped();
+          } else {
+            const tokens =
+              typeof recordedMetadata.reviewTokens === 'string'
+                ? recordedMetadata.reviewTokens
+                : '';
+            try {
+              recordedVerdict = tokens.trim().length > 0
+                ? ReviewVerdict.parse(tokens)
+                : new ReviewVerdict({
+                    status: recordedStatus,
+                    summary: `Recorded review verdict: ${recordedStatus}`
+                  });
+            } catch {
+              recordedVerdict = new ReviewVerdict({
+                status: recordedStatus,
+                summary: `Recorded review verdict: ${recordedStatus}`
+              });
+            }
+          }
+          const idempotentConfig = this.configRepo.loadConfig({
+            customPath: params.configPath,
+            cwd: workspace
+          });
+          const idempotentReviewerDef = this.resolveSubagentUseCase.execute({
+            role: ROLE_REVIEWER,
+            customConfig: idempotentConfig,
+            workspaceDir: workspace
+          });
+          return {
+            passed: recordedVerdict.isApproved() || recordedVerdict.isSkipped(),
+            verdict: recordedVerdict,
+            reviewSource:
+              typeof recordedMetadata.reviewSource === 'string'
+                ? (recordedMetadata.reviewSource as ReviewSource)
+                : undefined,
+            critiqueVerified: recordedMetadata.critiqueVerified === true,
+            critiqueError:
+              typeof recordedMetadata.critiqueError === 'string'
+                ? recordedMetadata.critiqueError
+                : null,
+            currentStage: sm.currentStage,
+            previousStage: sm.currentStage,
+            dryRun: false,
+            stateMachine: sm,
+            reviewerDef: idempotentReviewerDef,
+            taskPrompt: '',
+            standardsContent: null,
+            acceptanceCriteria: Object.freeze([]),
+            durationMs: 0,
+            reviewerVerdict:
+              typeof recordedMetadata.reviewerVerdict === 'string'
+                ? recordedMetadata.reviewerVerdict
+                : null,
+            reviewedBaseCommit: recordedBaseCommit,
+            reviewRound:
+              typeof recordedMetadata.reviewRound === 'number'
+                ? recordedMetadata.reviewRound
+                : Math.max(1, sm.history.filter((entry) => entry.stage === STAGE_REVIEW).length),
+            critiqueReport: null,
+            updateNotification: null,
+            autoInstalled: false,
+            refutations: Object.freeze([]),
+            nonActionableFindings: Object.freeze([]),
+            acEvidence: {
+              reported: false,
+              measured: false,
+              baseRef: sm.baseBranch ?? null,
+              verified: Object.freeze([]),
+              unverifiable: Object.freeze([]),
+              outOfScope: Object.freeze([]),
+              issues: Object.freeze([])
+            },
+            idempotent: true
+          };
+        }
+      }
+    }
+
     // Captured BEFORE any transition below: on a dry run this is the stage that
     // stays on disk, so the report must never present the unwritten next stage
     // as the current one (#248 AC-248.7).

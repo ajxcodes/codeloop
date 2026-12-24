@@ -34,6 +34,11 @@ export const DEFAULT_CB_MAX_WALL_CLOCK_DURATION_SECONDS = 900 as const;
 
 export const DEFAULT_CB_TOKEN_BUDGET_THRESHOLD = 150000 as const;
 
+/** Stage lease defaults (issue #606). */
+export const DEFAULT_CB_LEASE_TTL_SECONDS = 120 as const;
+
+export const DEFAULT_CB_MAX_LEASE_ABANDONS = 3 as const;
+
 export const DEFAULT_CB_ACTION_ON_TRIP = CB_ACTION_PAUSE_FOR_HUMAN;
 
 

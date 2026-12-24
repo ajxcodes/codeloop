@@ -772,7 +772,13 @@ describe('#301: next is a declared, non-fabricating query', () => {
       .filter((key) => key !== 'discoveryMutationBaseline')
       .filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
       .sort();
-    assert.deepStrictEqual(changed, ['baseBranch', 'discoveryDispatchCount', 'updatedAt']);
+    assert.deepStrictEqual(changed, [
+      'activeLease',
+      'baseBranch',
+      'discoveryDispatchCount',
+      'updatedAt'
+    ]);
+    assert.ok(after.activeLease && after.activeLease.leaseId, 'the dispatch acquired a stage lease');
     assert.strictEqual(after.discoveryDispatchCount, 1);
     assert.strictEqual(after.implementationDispatchCount, 0);
     assert.strictEqual(after.pullRequest, null);

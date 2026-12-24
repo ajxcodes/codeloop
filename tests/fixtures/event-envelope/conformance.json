@@ -26,7 +26,11 @@
     "TRIAGE_DISPOSITION",
     "FAILOVER",
     "RESET",
-    "REFUSED"
+    "REFUSED",
+    "LEASE_ACQUIRED",
+    "LEASE_HEARTBEAT",
+    "LEASE_RECLAIMED",
+    "LEASE_RELEASED"
   ],
   "audit_only_types": [
     "GATE_REPORT",

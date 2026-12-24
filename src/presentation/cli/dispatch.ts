@@ -1,4 +1,4 @@
-import { COMMAND_INIT, COMMAND_RESUME, COMMAND_HALT, COMMAND_GATE_REPORT, COMMAND_DEVIATION, COMMAND_REVIEW, COMMAND_SYNC, COMMAND_VERIFY, COMMAND_REBUILD_STATE, COMMAND_USAGE, COMMAND_MIGRATE_ISSUE, COMMAND_OPENCODE, COMMAND_PHASE, EXIT_CODE_FAILURE } from '../../domain';
+import { COMMAND_INIT, COMMAND_RESUME, COMMAND_HALT, COMMAND_GATE_REPORT, COMMAND_DEVIATION, COMMAND_REVIEW, COMMAND_SYNC, COMMAND_VERIFY, COMMAND_REBUILD_STATE, COMMAND_USAGE, COMMAND_LEASE, COMMAND_MIGRATE_ISSUE, COMMAND_OPENCODE, COMMAND_PHASE, EXIT_CODE_FAILURE } from '../../domain';
 import type { CliCommandContext } from './context';
 import { runInitCommand, runNextCommand, runResetCommand, runResumeCommand, runHaltCommand, runAbortCommand, runTransitionCommand, runDefaultCommand } from './commands/lifecycle';
 import { runBranchInfoCommand, runStatusCommand, runConfigCommand, runModelsCommand } from './commands/inspection';
@@ -15,6 +15,7 @@ import { runMigrateIssueCommand } from './commands/migration';
 import { runYoloCommand } from './commands/yolo';
 import { runOpencodeCommand } from './commands/opencode';
 import { runPhaseCommand } from './commands/phase';
+import { runLeaseCommand } from './commands/lease';
 
 /**
  * The thin dispatcher: one branch per top-level subcommand (issue #547).
@@ -130,6 +131,10 @@ export async function dispatch(ctx: CliCommandContext): Promise<number> {
 
     case COMMAND_USAGE: {
       return await runUsageCommand(ctx);
+    }
+
+    case COMMAND_LEASE: {
+      return await runLeaseCommand(ctx);
     }
 
     case COMMAND_MIGRATE_ISSUE: {

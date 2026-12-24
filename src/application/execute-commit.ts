@@ -138,6 +138,8 @@ export interface ExecuteCommitResult {
   readonly worktreeMode: 'isolated' | 'root';
   /** True when the run moved to AWAIT_CI waiting on the delivery PR's checks. */
   readonly awaitingCi?: boolean;
+  /** True when HEAD already carried the exact drafted commit message (issue #606). */
+  readonly commitAlreadyPresent?: boolean;
 }
 
 export class ExecuteCommitUseCase {
@@ -176,7 +178,7 @@ export class ExecuteCommitUseCase {
     const cwd = descriptorPath ?? initialDir;
     const worktreeMode: 'isolated' | 'root' = descriptorPath ? 'isolated' : 'root';
 
-    if (sm.currentStage !== STAGE_COMMIT) {
+    if (sm.currentStage !== STAGE_COMMIT && sm.currentStage !== STAGE_COMPLETED) {
       throw new InvalidTransitionError(
         sm.currentStage,
         STAGE_COMPLETED,
@@ -318,79 +320,117 @@ export class ExecuteCommitUseCase {
     }
 
     // Check git status / uncommitted changes
+    let commitHash: string;
+    let commitAlreadyPresent = false;
     const statusRes = await this.commandExecutor.execute('git status --porcelain', { cwd });
-    if (!statusRes.stdout.trim()) {
-      throw new CommitExecutionError(
-        'git status',
-        'Working tree clean; no changes available to commit.'
-      );
-    }
-
-    // Stage changes if not already strictly staged
-    if (!params.staged) {
-      // Issue #301 (absorbing #319): refuse HONESTLY when the working tree
-      // contains nothing but the paths this gate excludes. Without this, the
-      // run printed a file list the commit then untracked and failed with git's
-      // "nothing added to commit but untracked files present".
-      const committable = parsePorcelainPaths(statusRes.stdout).filter(
-        (path) => !isCommitExcludedPath(path)
-      );
-      if (committable.length === 0) {
+    const statusText = statusRes.stdout || '';
+    const hasStatus = statusText.trim().length > 0;
+    const committable = params.staged
+      ? []
+      : parsePorcelainPaths(statusText).filter((path) => !isCommitExcludedPath(path));
+    const retryCandidate = !hasStatus || (!params.staged && committable.length === 0);
+    if (retryCandidate) {
+      // Issue #606: a commit retry after a completed `git commit` sees a clean
+      // tree (or only the excluded tool bookkeeping). When HEAD already carries
+      // the exact drafted message, treat the commit as present and advance
+      // without creating a second commit.
+      const expectedMessage = commitMessage.toFullMessage().trim();
+      const logRes = await this.commandExecutor.execute('git', {
+        cwd,
+        args: ['log', '-1', '--pretty=%B']
+      });
+      const headMessage = (logRes.stdout || '').trim();
+      if (logRes.exitCode === 0 && headMessage.length > 0 && headMessage === expectedMessage) {
+        const headRes = await this.commandExecutor.execute('git rev-parse HEAD', { cwd });
+        commitHash = headRes.stdout.trim() || 'unknown';
+        commitAlreadyPresent = true;
+      } else if (hasStatus && !params.staged && committable.length === 0) {
+        // Issue #301 (absorbing #319): refuse HONESTLY when the working tree
+        // contains nothing but the paths this gate excludes. Without this, the
+        // run printed a file list the commit then untracked and failed with git's
+        // "nothing added to commit but untracked files present".
         throw new CommitExecutionError(
           'git status',
           `Nothing to commit: the working tree contains only paths codeloop excludes from every commit (${COMMIT_EXCLUDED_PATHSPECS.join(', ')}). Stage or create a real change first.`
         );
-      }
-
-      const addRes = await this.commandExecutor.execute('git add -A', { cwd });
-      if (addRes.exitCode !== 0) {
+      } else {
         throw new CommitExecutionError(
-          'git add',
-          addRes.stderr || addRes.stdout || 'Failed to stage working changes.'
+          'git status',
+          'Working tree clean; no changes available to commit.'
         );
       }
-      // Defensive untrack: remove any accidentally staged symlinks (.agyloop, node_modules, artifacts).
-      //
-      // `--ignore-unmatch` is load-bearing (issue #102 regression): without it, `git rm --cached`
-      // aborts with "fatal: pathspec 'node_modules' did not match any files" as soon as ANY of the
-      // three pathspecs is untracked, which happens on a clean repo. The abort happens BEFORE the
-      // remaining pathspecs are processed, so `.agyloop` survived and got committed -- and because
-      // `.agyloop` is a symlink (mode 120000) rather than a directory, the granular `.gitignore`
-      // rules (`.agyloop/state.json`, `.agyloop/tasks/`, ...) never matched it either.
-      //
-      // Uses the argv form (no shell) so the command behaves identically on Windows and there is
-      // no `|| true` to swallow a genuine failure: exit status is checked and we fail closed.
-      const untrackRes = await this.commandExecutor.execute('git', {
-        cwd,
-        args: ['rm', '--cached', '-rf', '--ignore-unmatch', ...COMMIT_EXCLUDED_PATHSPECS]
+    } else {
+      // Stage changes if not already strictly staged
+      if (!params.staged) {
+        const addRes = await this.commandExecutor.execute('git add -A', { cwd });
+        if (addRes.exitCode !== 0) {
+          throw new CommitExecutionError(
+            'git add',
+            addRes.stderr || addRes.stdout || 'Failed to stage working changes.'
+          );
+        }
+        // Defensive untrack: remove any accidentally staged symlinks (.agyloop, node_modules, artifacts).
+        //
+        // `--ignore-unmatch` is load-bearing (issue #102 regression): without it, `git rm --cached`
+        // aborts with "fatal: pathspec 'node_modules' did not match any files" as soon as ANY of the
+        // three pathspecs is untracked, which happens on a clean repo. The abort happens BEFORE the
+        // remaining pathspecs are processed, so `.agyloop` survived and got committed -- and because
+        // `.agyloop` is a symlink (mode 120000) rather than a directory, the granular `.gitignore`
+        // rules (`.agyloop/state.json`, `.agyloop/tasks/`, ...) never matched it either.
+        //
+        // Uses the argv form (no shell) so the command behaves identically on Windows and there is
+        // no `|| true` to swallow a genuine failure: exit status is checked and we fail closed.
+        const untrackRes = await this.commandExecutor.execute('git', {
+          cwd,
+          args: ['rm', '--cached', '-rf', '--ignore-unmatch', ...COMMIT_EXCLUDED_PATHSPECS]
+        });
+        if (untrackRes.exitCode !== 0) {
+          throw new CommitExecutionError(
+            'git rm --cached',
+            untrackRes.stderr ||
+              untrackRes.stdout ||
+              `Failed to untrack ${COMMIT_EXCLUDED_PATHSPECS.join(' / ')}.`
+          );
+        }
+      }
+
+      // Execute git commit
+      const fullMsg = commitMessage.toFullMessage();
+      const commitRes = await this.commandExecutor.execute('git', { 
+        cwd, 
+        args: ['commit', '-m', fullMsg] 
       });
-      if (untrackRes.exitCode !== 0) {
+
+      if (commitRes.exitCode !== 0) {
         throw new CommitExecutionError(
-          'git rm --cached',
-          untrackRes.stderr ||
-            untrackRes.stdout ||
-            `Failed to untrack ${COMMIT_EXCLUDED_PATHSPECS.join(' / ')}.`
+          'git commit',
+          commitRes.stderr || commitRes.stdout || 'Git commit command failed.'
         );
       }
+
+      // Capture commit hash
+      const revRes = await this.commandExecutor.execute('git rev-parse HEAD', { cwd });
+      commitHash = revRes.stdout.trim() || 'unknown';
     }
 
-    // Execute git commit
-    const fullMsg = commitMessage.toFullMessage();
-    const commitRes = await this.commandExecutor.execute('git', { 
-      cwd, 
-      args: ['commit', '-m', fullMsg] 
-    });
-
-    if (commitRes.exitCode !== 0) {
-      throw new CommitExecutionError(
-        'git commit',
-        commitRes.stderr || commitRes.stdout || 'Git commit command failed.'
-      );
+    // A retry against an already-COMPLETED checkpoint (for example after a
+    // crash/restore race where the cache was reset) is a no-op success once
+    // the clean-tree HEAD proves the exact commit is already present.
+    if (commitAlreadyPresent && sm.currentStage === STAGE_COMPLETED) {
+      await this.stateRepo.save(sm.toSnapshot());
+      return {
+        success: true,
+        confirmed: true,
+        commitHash,
+        commitMessage,
+        currentStage: sm.currentStage,
+        stateMachine: sm,
+        summaryUpdated: false,
+        commitCwd: cwd,
+        worktreeMode,
+        commitAlreadyPresent: true
+      };
     }
-
-    // Capture commit hash
-    const revRes = await this.commandExecutor.execute('git rev-parse HEAD', { cwd });
-    const commitHash = revRes.stdout.trim() || 'unknown';
 
     // Resolve PR target base branch (inferred collector branch or main)
     const prBaseBranch = sm.baseBranch || 'main';
@@ -744,7 +784,8 @@ export class ExecuteCommitUseCase {
       fallbackUsed,
       commitCwd: cwd,
       worktreeMode,
-      awaitingCi
+      awaitingCi,
+      ...(commitAlreadyPresent ? { commitAlreadyPresent: true } : {})
     };
   }
 

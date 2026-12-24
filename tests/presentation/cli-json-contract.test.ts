@@ -36,6 +36,7 @@ const { stripAnsi } = require('../helpers/cli-harness.ts');
 const { seedTask: seedTaskCanonical } = require('../helpers/state-seed.ts');
 const { runCliInSandbox: runCliInSandboxCanonical } = require('../helpers/cli-harness.ts');
 const { makePhaseDefinition, seedPhaseDefinition, seedPhaseCheckpoint } = require('../helpers/phase-fixtures.ts');
+const { StageLease } = require('../../dist/domain');
 
 function seedPhaseJsonContract(dir: string, overrides: Record<string, unknown> = {}): void {
   const definition = makePhaseDefinition();
@@ -191,6 +192,41 @@ const CASES: Record<string, { args: string[]; seed?: (dir: string) => void }> = 
   },
   // Issue #432: the deviation channel's read-only listing surface.
   deviation: { args: ['deviation', '--json'], seed: (dir) => seedRoot(dir) },
+  // Issue #606: lease inspection and heartbeat renewal surfaces.
+  'lease:status': {
+    args: ['lease', 'status', '--issue', '908', '--json'],
+    seed: (dir) => {
+      const now = new Date().toISOString();
+      seedTaskAt(dir, 908, {
+        currentStage: 'IMPLEMENT',
+        activeLease: StageLease.acquire({
+          issue: 908,
+          stage: 'IMPLEMENT',
+          role: 'implementer',
+          attempt: 1,
+          now,
+          ttlSeconds: 120
+        }).toJSON()
+      });
+    }
+  },
+  'lease:heartbeat': {
+    args: ['lease', 'heartbeat', '--issue', '908', '--json'],
+    seed: (dir) => {
+      const now = new Date().toISOString();
+      seedTaskAt(dir, 908, {
+        currentStage: 'IMPLEMENT',
+        activeLease: StageLease.acquire({
+          issue: 908,
+          stage: 'IMPLEMENT',
+          role: 'implementer',
+          attempt: 1,
+          now,
+          ttlSeconds: 120
+        }).toJSON()
+      });
+    }
+  },
   // Issue #604: token usage ingestion surface (valid small payload, no trip).
   usage: {
     args: ['usage', '--issue', '907', '--usage-file', 'usage.json', '--json'],

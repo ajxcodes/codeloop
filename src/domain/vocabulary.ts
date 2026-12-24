@@ -7,7 +7,7 @@ import { ERROR_CODES, ERR_QUOTA_EXHAUSTED } from './errors';
 import { GATE_AWAIT_CI, GATE_APPROVAL, GATE_CIRCUIT_BREAKER, GATE_COMMIT, GATE_TRIAGE, VERDICT_APPROVED, VERDICT_CHANGES_REQUESTED, VERDICT_SKIPPED } from './gate-verdicts';
 import { MARKER_BUILD_GRADLE, MARKER_BUILD_GRADLE_KTS, MARKER_EXT_CSPROJ, MARKER_EXT_FSPROJ, MARKER_EXT_SLN, MARKER_PLAYWRIGHT_CONFIG_CJS, MARKER_PLAYWRIGHT_CONFIG_JS, MARKER_PLAYWRIGHT_CONFIG_MJS, MARKER_PLAYWRIGHT_CONFIG_TS, MARKER_PYPROJECT_TOML, MARKER_PYTEST_INI, MARKER_REQUIREMENTS_TXT, MARKER_SETTINGS_GRADLE, MARKER_SETTINGS_GRADLE_KTS, MARKER_SETUP_PY } from './output-labels';
 import { PLAN_DEVIATIONS_COMMIT_HEADER, PlanDeviationSummary, formatPlanDeviationsForCommitBody } from './plan-contract';
-import { COMMAND_NEXT, COMMAND_PLAN, COMMAND_RESUME, COMMAND_REVIEW, COMMAND_TRANSITION, FLAG_CRITIQUE_REPORT, FLAG_REVIEW_OUTPUT, FLAG_VERDICT_FILE, FLAG_VERDICT_STDIN } from './cli-contract';
+import { COMMAND_LEASE, COMMAND_NEXT, COMMAND_PLAN, COMMAND_RESUME, COMMAND_REVIEW, COMMAND_TRANSITION, FLAG_CRITIQUE_REPORT, FLAG_REVIEW_OUTPUT, FLAG_VERDICT_FILE, FLAG_VERDICT_STDIN } from './cli-contract';
 import { CRITIQUE_REPORT_RETURN_PREFIX } from './critique';
 
 
@@ -184,6 +184,8 @@ export const STATE_MUTATING_COMMANDS = Object.freeze([
   // `usage` records per-stage token usage in the task checkpoint and Summary.md
   // (issue #604); root/operator-only so a subagent cannot self-report usage.
   'usage',
+  // `lease` renews the stage dispatch lease (issue #606); root/operator-only.
+  COMMAND_LEASE,
   // Phase orchestration mutates phase checkpoints, branches, PRs and tags
   // (issue #593); it is root/operator-only like the other lifecycle commands.
   'phase',
@@ -1297,6 +1299,16 @@ export const WORKTREE_WRITE_SUBCOMMANDS: readonly string[] = Object.freeze([
   'prune',
   'remove',
   'rm'
+]);
+
+/** Stage lease subcommand vocabulary (issue #606). */
+export const LEASE_SUBCOMMAND_STATUS = 'status' as const;
+
+export const LEASE_SUBCOMMAND_HEARTBEAT = 'heartbeat' as const;
+
+export const LEASE_SUBCOMMANDS: readonly string[] = Object.freeze([
+  LEASE_SUBCOMMAND_STATUS,
+  LEASE_SUBCOMMAND_HEARTBEAT
 ]);
 
 

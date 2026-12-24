@@ -230,6 +230,35 @@ describe('Configuration & Model Routing Engine (TypeScript)', () => {
     );
   });
 
+  test('lease TTL and abandon limits default and reject non-positive values', () => {
+    const { DEFAULT_CB_LEASE_TTL_SECONDS } = require('../dist/domain');
+    assert.strictEqual(DEFAULT_CONFIG.circuitBreakers.leaseTtlSeconds, DEFAULT_CB_LEASE_TTL_SECONDS);
+    assert.strictEqual(loadConfig({ workspaceDir: tempDir }).circuitBreakers.leaseTtlSeconds, DEFAULT_CB_LEASE_TTL_SECONDS);
+    assert.strictEqual(loadConfig({ workspaceDir: tempDir }).circuitBreakers.maxLeaseAbandons, 3);
+
+    const invalidTtlPath = path.join(tempDir, 'invalid-lease-ttl.json');
+    fs.writeFileSync(
+      invalidTtlPath,
+      JSON.stringify({ circuitBreakers: { leaseTtlSeconds: 0 } }),
+      'utf8'
+    );
+    assert.throws(
+      () => loadConfig({ workspaceDir: tempDir, customPath: invalidTtlPath }),
+      /circuitBreakers\.leaseTtlSeconds/
+    );
+
+    const invalidAbandonsPath = path.join(tempDir, 'invalid-lease-abandons.json');
+    fs.writeFileSync(
+      invalidAbandonsPath,
+      JSON.stringify({ circuitBreakers: { maxLeaseAbandons: -1 } }),
+      'utf8'
+    );
+    assert.throws(
+      () => loadConfig({ workspaceDir: tempDir, customPath: invalidAbandonsPath }),
+      /circuitBreakers\.maxLeaseAbandons/
+    );
+  });
+
   test('CI ingester role defaults to flash tier in config and model routing', () => {
     assert.strictEqual(DEFAULT_CONFIG.models.ingester, 'flash');
     const shipped = JSON.parse(

@@ -1,9 +1,9 @@
-import { GetNextActionParams, NextActionResult, DirectiveResult } from './types';
+import { GetNextActionParams, NextActionResult, DirectiveResult, StageLeaseView } from './types';
 import { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGateway, WorktreeManagerPort, BuildDetectorPort, GateReportRepositoryPort, WorkspaceMutationProbePort, CritiquePort, CiLogDistillerPort } from '../../ports';
 import { ResolveSubagentUseCase } from '../resolve-subagent';
 import type { InferBaseBranchUseCase } from '../infer-base-branch';
 import type { ImplementationProbe } from '../detect-implementation-diff';
-import { StateMachine, parseIssueToken, ValidationError, IssueNumber, STAGE_COMPLETED, STAGE_TRIAGE, NOTE_PAUSED_TRIAGE_GATE, GATE_TRIAGE, STAGE_DISCOVERY, NOTE_RESTARTED_FROM_COMPLETED, formatTriageGateEndedNote, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, STAGE_INITIALIZED, STAGE_PLAN, STAGE_APPROVAL, STAGE_IMPLEMENT, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT, STAGE_AWAIT_CI, NOTE_AWAIT_CI_GATE_TITLE, NOTE_WAITING_FOR_CI_DIRECTIVE_TITLE } from '../../domain';
+import { StateMachine, parseIssueToken, ValidationError, IssueNumber, STAGE_COMPLETED, STAGE_TRIAGE, NOTE_PAUSED_TRIAGE_GATE, GATE_TRIAGE, STAGE_DISCOVERY, NOTE_RESTARTED_FROM_COMPLETED, formatTriageGateEndedNote, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, STAGE_INITIALIZED, STAGE_PLAN, STAGE_APPROVAL, STAGE_IMPLEMENT, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT, STAGE_AWAIT_CI, NOTE_AWAIT_CI_GATE_TITLE, NOTE_WAITING_FOR_CI_DIRECTIVE_TITLE, StageLease, GATE_CIRCUIT_BREAKER } from '../../domain';
 import { resolveCompletedReentry, resolveTriageReentry } from '../lifecycle-reentry-policy';
 import { findPullRequestOrNull } from './review-context';
 import { detectTriageEvidence } from './review-context';
@@ -21,6 +21,28 @@ import { buildCompletedDirective } from './gate-directives';
 import type { StageDirectiveContext } from './types';
 import { evaluateAwaitCiGate, recheckCompletedCi, type AwaitCiOutcome } from '../await-ci';
 import { createCiCheckFetchCache, enrichCiEvidenceForTriage } from '../ci-evidence';
+import {
+  resolveLeaseConfig,
+  evaluateActiveLease,
+  buildLeaseRecoveryPayload
+} from '../lease-service';
+
+function toLeaseView(lease: StageLease | null, now: string): StageLeaseView | null {
+  if (!lease) {
+    return null;
+  }
+  const remainingMs = Date.parse(lease.expiresAt) - Date.parse(now);
+  return {
+    leaseId: lease.leaseId,
+    stage: lease.stage,
+    role: lease.role,
+    attempt: lease.attempt,
+    acquiredAt: lease.acquiredAt,
+    expiresAt: lease.expiresAt,
+    ttlSeconds: lease.ttlSeconds,
+    expiresInSeconds: Math.max(0, Math.ceil(remainingMs / 1000))
+  };
+}
 
 export class GetNextActionUseCase {
   readonly stateRepo: StateRepository;
@@ -110,6 +132,10 @@ export class GetNextActionUseCase {
     wouldWrite: string[]
   ): Promise<DirectiveResult> {
     const cwd = params.workspaceDir || process.cwd();
+    const now =
+      typeof params.now === 'string' && params.now.trim().length > 0
+        ? params.now
+        : new Date().toISOString();
     const snapshot = await this.stateRepo.load();
     const sm = snapshot ? StateMachine.fromSnapshot(snapshot) : StateMachine.createInitial();
 
@@ -427,6 +453,65 @@ export class GetNextActionUseCase {
     const worktreePath = sm.worktree?.worktreePath || null;
     const taskBranch = sm.worktree?.branch || null;
     const baseBranch = sm.baseBranch || 'main';
+
+    // ---- Stage lease lifecycle (issue #606) --------------------------------
+    // Evaluate the active lease at the ONE chokepoint after context/issue
+    // resolution and before the stage switch. An expired lease is reclaimed,
+    // its abandonment counted, and either the breaker trips or the current
+    // stage is rebuilt with a recovery payload.
+    const leaseConfig = resolveLeaseConfig(config);
+    let leaseReclaimed = false;
+    let selfCorrectionPayload: string | null = null;
+    const saveLeaseContext = async (reason: string): Promise<void> => {
+      try {
+        await saveContext(this, sm, writesEnabled, reason, wouldWrite);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `[codeloop] Warning: could not persist stage lease at ${this.stateRepo.getStateFilePath()}: ${message}`
+        );
+      }
+    };
+    const leaseEvaluation = evaluateActiveLease(sm, now);
+    if (leaseEvaluation.expired && leaseEvaluation.activeLease) {
+      const reclaimed = leaseEvaluation.activeLease;
+      leaseReclaimed = true;
+      sm.clearActiveLease();
+      sm.incrementLeaseAbandonCount();
+      if (sm.leaseAbandonCount >= leaseConfig.maxLeaseAbandons) {
+        sm.pauseAtGate(GATE_CIRCUIT_BREAKER);
+        await saveLeaseContext('checkpoint: stage lease reclaimed (CIRCUIT_BREAKER)');
+        return {
+          currentStage: sm.currentStage,
+          nextStage: sm.currentStage,
+          actionType: 'human_gate',
+          title: 'Stage Lease Abandonment Circuit Breaker',
+          description: `Stage lease ${reclaimed.leaseId} expired and hit the abandonment limit (${sm.leaseAbandonCount}/${leaseConfig.maxLeaseAbandons}). The pipeline is paused at ${GATE_CIRCUIT_BREAKER}; run \`codeloop resume\` to clear the breaker.`,
+          humanSummary: `Stage lease ${reclaimed.leaseId} was abandoned ${sm.leaseAbandonCount} time(s), reaching the limit of ${leaseConfig.maxLeaseAbandons}. The pipeline is paused at ${GATE_CIRCUIT_BREAKER}; inspect the workspace and run \`codeloop resume\`.`,
+          baseBranch,
+          taskBranch,
+          worktreePath,
+          lease: null,
+          leaseReclaimed: true,
+          leaseAbandonCount: sm.leaseAbandonCount,
+          selfCorrectionPayload: null,
+          triageEvidence: sm.triageEvidence.map((evidence) => evidence.toJSON()),
+          pendingProposal:
+            sm.triageProposal && sm.triageProposal.approvedBy === null
+              ? sm.triageProposal.toJSON()
+              : null
+        };
+      }
+      await saveLeaseContext('checkpoint: stage lease reclaimed');
+      selfCorrectionPayload = buildLeaseRecoveryPayload(
+        sm,
+        reclaimed,
+        now,
+        sm.leaseAbandonCount + 1,
+        leaseConfig.maxLeaseAbandons
+      );
+    }
+
     const ctx: StageDirectiveContext = {
       sm,
       config,
@@ -436,7 +521,8 @@ export class GetNextActionUseCase {
       taskBranch,
       worktreePath,
       writesEnabled,
-      wouldWrite
+      wouldWrite,
+      leaseRecoveryPayload: selfCorrectionPayload
     };
 
     let directive: DirectiveResult;
@@ -609,8 +695,58 @@ export class GetNextActionUseCase {
       }
     }
 
+    let finalDirective = directive;
+    // A reclaimed lease's recovery payload travels with EVERY role's prompt.
+    if (selfCorrectionPayload && finalDirective.invocationPayload) {
+      const subagents = finalDirective.invocationPayload.Subagents.map((item) =>
+        item.Prompt.includes(selfCorrectionPayload)
+          ? item
+          : { ...item, Prompt: `${item.Prompt}\n\n${selfCorrectionPayload}` }
+      );
+      finalDirective = {
+        ...finalDirective,
+        invocationPayload: {
+          ...finalDirective.invocationPayload,
+          Subagents: subagents
+        }
+      };
+    }
+
+    let leaseForResult: StageLease | null = sm.activeLease;
+    if (finalDirective.actionType === 'subagent' && finalDirective.role) {
+      const current = sm.activeLease;
+      const reusable =
+        current !== null &&
+        !current.isExpired(now) &&
+        current.stage === sm.currentStage &&
+        current.role === finalDirective.role;
+      if (!reusable) {
+        const acquired = StageLease.acquire({
+          issue: sm.issue ?? activeIssue ?? null,
+          stage: sm.currentStage,
+          role: finalDirective.role,
+          attempt: sm.leaseAbandonCount + 1,
+          now,
+          ttlSeconds: leaseConfig.leaseTtlSeconds
+        });
+        sm.setActiveLease(acquired);
+        await saveLeaseContext('checkpoint: stage lease');
+        leaseForResult = acquired;
+      } else {
+        leaseForResult = current;
+      }
+    } else if (sm.activeLease) {
+      sm.clearActiveLease();
+      await saveLeaseContext('checkpoint: release stage lease');
+      leaseForResult = null;
+    }
+
     return {
-      ...directive,
+      ...finalDirective,
+      lease: toLeaseView(leaseForResult, now),
+      leaseReclaimed,
+      leaseAbandonCount: sm.leaseAbandonCount,
+      selfCorrectionPayload,
       triageEvidence: sm.triageEvidence.map((evidence) => evidence.toJSON()),
       pendingProposal:
         sm.triageProposal && sm.triageProposal.approvedBy === null

@@ -995,11 +995,17 @@ describe('worktree truth in read-only reporting (#282)', () => {
         taskBefore = fs.readFileSync(path.join(dir, '.agyloop', 'tasks', '42.json'), 'utf8');
       },
       (dir) => {
-        assert.strictEqual(
-          fs.readFileSync(path.join(dir, '.agyloop', 'tasks', '42.json'), 'utf8'),
-          taskBefore,
-          'next must not rewrite a stale descriptor'
+        const before = JSON.parse(taskBefore);
+        const after = JSON.parse(
+          fs.readFileSync(path.join(dir, '.agyloop', 'tasks', '42.json'), 'utf8')
         );
+        for (const key of ['taskId', 'worktreePath', 'branch', 'baseBranch']) {
+          assert.strictEqual(
+            after.worktree[key],
+            before.worktree[key],
+            `next must not rewrite a stale descriptor (${key})`
+          );
+        }
       }
     );
 

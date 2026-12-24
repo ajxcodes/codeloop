@@ -57,7 +57,9 @@ const CONTEXT_EXCLUDED_KEYS = new Set([
   'pausedAtTimestamp',
   'history',
   'planDeviations',
-  'triageDisposition'
+  'triageDisposition',
+  'activeLease',
+  'leaseAbandonCount'
 ]);
 
 function pickReviewMetadata(snapshot: StateMachineSnapshot | null): Record<string, unknown> {
@@ -85,11 +87,17 @@ function contextComparable(snapshot: StateMachineSnapshot): Record<string, unkno
   return comparable;
 }
 
-/** Derive the ordered semantic event types for one checkpoint save. */
-function deriveStateEventTypes(
+interface DerivedStateEvent {
+  readonly type: LedgerEventType;
+  readonly extraPayload?: Record<string, unknown>;
+}
+
+/** Derive the ordered semantic events (type + extra payload) for one save. */
+function deriveStateEventDetails(
   previous: StateMachineSnapshot,
   next: StateMachineSnapshot
-): LedgerEventType[] {
+): DerivedStateEvent[] {
+  const events: DerivedStateEvent[] = [];
   const types: LedgerEventType[] = [];
   const prevHistory = Array.isArray(previous.history) ? previous.history : [];
   const nextHistory = Array.isArray(next.history) ? next.history : [];
@@ -153,10 +161,50 @@ function deriveStateEventTypes(
     types.push('CONTEXT');
   }
 
-  if (types.length === 0) {
-    types.push('STATE');
+  for (const type of types) {
+    events.push({
+      type,
+      ...(type === 'TRANSITION'
+        ? { extraPayload: { from: previous.currentStage ?? null, to: next.currentStage ?? null } }
+        : {})
+    });
   }
-  return types;
+
+  // Lease lifecycle events (issue #606). They are additive and emitted after
+  // the non-lease categories so non-lease event ordering is unchanged.
+  const prevLease = previous.activeLease ?? null;
+  const nextLease = next.activeLease ?? null;
+  const prevAbandon =
+    typeof previous.leaseAbandonCount === 'number' ? previous.leaseAbandonCount : 0;
+  const nextAbandon = typeof next.leaseAbandonCount === 'number' ? next.leaseAbandonCount : 0;
+  const abandonIncreased = nextAbandon > prevAbandon;
+  if (abandonIncreased) {
+    events.push({
+      type: 'LEASE_RECLAIMED',
+      extraPayload: {
+        reclaimedLease: prevLease,
+        leaseAbandonCount: nextAbandon
+      }
+    });
+  }
+  if (nextLease && (!prevLease || prevLease.leaseId !== nextLease.leaseId)) {
+    events.push({ type: 'LEASE_ACQUIRED', extraPayload: { lease: nextLease } });
+  } else if (
+    prevLease &&
+    nextLease &&
+    prevLease.leaseId === nextLease.leaseId &&
+    (prevLease.heartbeatAt !== nextLease.heartbeatAt ||
+      prevLease.expiresAt !== nextLease.expiresAt)
+  ) {
+    events.push({ type: 'LEASE_HEARTBEAT', extraPayload: { lease: nextLease } });
+  } else if (prevLease && !nextLease && !abandonIncreased) {
+    events.push({ type: 'LEASE_RELEASED', extraPayload: { releasedLease: prevLease } });
+  }
+
+  if (events.length === 0) {
+    events.push({ type: 'STATE' });
+  }
+  return events;
 }
 
 export class FileStateRepository implements StateRepository {
@@ -666,17 +714,15 @@ export class FileStateRepository implements StateRepository {
           payload: { snapshot }
         });
       } else {
-        const eventTypes = deriveStateEventTypes(previous, snapshot);
-        for (const type of eventTypes) {
+        const events = deriveStateEventDetails(previous, snapshot);
+        for (const event of events) {
           ledger.append({
-            type,
+            type: event.type,
             actor: 'cli:state',
             stage: snapshot.currentStage || 'UNKNOWN',
             payload: {
               snapshot,
-              ...(type === 'TRANSITION'
-                ? { from: previous.currentStage ?? null, to: snapshot.currentStage ?? null }
-                : {})
+              ...(event.extraPayload ?? {})
             }
           });
         }

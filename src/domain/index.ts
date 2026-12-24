@@ -93,6 +93,7 @@ export * from './value-objects/workspace-mutation';
 export * from './value-objects/plan-baseline-snapshot';
 export * from './value-objects/approved-plan-snapshot';
 export * from './value-objects/ledger-event';
+export * from './value-objects/stage-lease';
 export * from './value-objects/phase-definition';
 export * from './value-objects/phase-constants';
 export * from './value-objects/phase-checkpoint';
