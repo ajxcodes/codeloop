@@ -56,7 +56,8 @@ import {
   TaskTokenLedger,
   calculateTokenSavings,
   StageTokenUsageSerialized,
-  TokenSavingsSummary
+  TokenSavingsSummary,
+  errorMessage
 } from '../domain';
 
 export const LEGACY_SUMMARY_FILENAME = 'AgyLoop Summary.md' as const;
@@ -261,11 +262,6 @@ function isNameTooLongError(error: unknown): boolean {
     error !== null &&
     (error as { code?: unknown }).code === 'ENAMETOOLONG'
   );
-}
-
-/** A human-readable one-line description of an unknown thrown value. */
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export class FilePlanGenerator implements PlanGeneratorPort {

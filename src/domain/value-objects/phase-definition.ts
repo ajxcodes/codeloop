@@ -6,6 +6,7 @@
  */
 
 import { PhaseOrchestrationError } from '../errors';
+import { isPlainObject } from './markdown';
 import { releaseLabelDefinition } from './release-label';
 import {
   PHASE_DEFAULT_BASE_BRANCH,
@@ -117,12 +118,6 @@ const DEFAULT_WAIT_POLICY: PhaseWaitPolicy = PHASE_DEFAULT_WAIT_POLICY;
 
 function malformed(path: string, reason: string): never {
   throw new PhaseOrchestrationError(PHASE_STOP_CODES.MALFORMED_DEFINITION, reason, { path });
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
 }
 
 function assertObject(value: unknown, path: string): Record<string, unknown> {

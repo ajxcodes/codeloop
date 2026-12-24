@@ -327,7 +327,9 @@ describe('CLI phase family', () => {
     raw.reporting = { updateUmbrella: true, redactPatterns: ['private\\.example\\.com'] };
     raw.standingRules = ['never print https://private.example.com/secret'];
     const dir = makePhaseDir();
+    const prevCwd = process.cwd();
     try {
+      process.chdir(dir);
       seedPhaseDefinition(dir, raw);
       const { buildDefaultGithub } = require('../helpers/phase-app.ts');
       const github = buildDefaultGithub(raw);
@@ -383,6 +385,7 @@ describe('CLI phase family', () => {
       assert.ok(!output.includes('private.example.com'), output);
       assert.ok(output.includes('phase-593'));
     } finally {
+      process.chdir(prevCwd);
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

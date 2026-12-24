@@ -163,7 +163,20 @@ and exits non-zero naming the first bad `seq`.
 ## 8. Adoption contract for Ether / swarm streams
 
 Ether (#121/#116) and swarm streams reuse this envelope without a second
-format:
+format. The shared executable conformance contract is
+`tests/fixtures/event-envelope/conformance.json`: it pins the ordered envelope
+fields, the event-type and audit-only catalogues, the §3 worked example, and a
+fixed-timestamp chain that every producer must serialize identically.
+
+Producer register:
+
+- **CodeLoop TypeScript adapter** — `FileEventLedger` (`src/infrastructure/file-event-ledger.ts`) over `src/domain/value-objects/ledger-event.ts`.
+- **CodeLoop standalone launcher writer** — `bin/ledger-append.js` (must run before `dist/` is loaded; pinned to the same fixture).
+- **swarm** — adopts the §1 envelope and the shared conformance fixture.
+- **Ether** (#121/#116) — adopts the §1 envelope and the shared conformance fixture.
+
+All four producers emit the §1 envelope and are held to the same conformance
+fixture:
 
 1. Emit the exact fields in §1 with `schema_version: 1`.
 2. Use `canonicalLedgerJson` / `ledgerEventHashInput` semantics (sorted keys,

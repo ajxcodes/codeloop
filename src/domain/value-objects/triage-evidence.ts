@@ -23,6 +23,7 @@ import {
   TriageEvidenceSource
 } from '../vocabulary';
 import { ValidationError } from '../errors';
+import { isPlainObject } from './markdown';
 
 export interface TriageEvidenceAnchor {
   readonly issue: number;
@@ -56,14 +57,6 @@ function isTriageEvidenceSource(value: unknown): value is TriageEvidenceSource {
     typeof value === 'string' &&
     (TRIAGE_EVIDENCE_SOURCES as readonly string[]).includes(value)
   );
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }
 
 function keyMatchesSource(
