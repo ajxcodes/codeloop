@@ -20,6 +20,7 @@ import {
   ROLE_IMPLEMENTER,
   ROLE_GATE,
   ROLE_REVIEWER,
+  ROLE_INGESTER,
   TIER_PRO,
   TIER_INHERIT,
   TIER_FLASH_LITE,
@@ -54,7 +55,8 @@ export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
     [ROLE_PLANNER]: TIER_PRO,
     [ROLE_IMPLEMENTER]: TIER_INHERIT,
     [ROLE_GATE]: TIER_FLASH_LITE,
-    [ROLE_REVIEWER]: TIER_FLASH
+    [ROLE_REVIEWER]: TIER_FLASH,
+    [ROLE_INGESTER]: TIER_FLASH
   }),
   options: Object.freeze({
     commitAfter: false,

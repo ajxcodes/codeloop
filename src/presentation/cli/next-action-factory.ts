@@ -11,6 +11,7 @@ import {
   type PhaseIssueDirectiveReader
 } from '../../application';
 import {
+  CliCiLogDistiller,
   FileGateReportRepository,
   FileWorkspaceMutationProbe
 } from '../../infrastructure';
@@ -47,7 +48,8 @@ export function buildGetNextActionUseCase(
     critique,
     new DetectImplementationDiffUseCase(commandExecutor),
     new FileGateReportRepository({ workspaceDir: options.workspaceDir || process.cwd() }),
-    new FileWorkspaceMutationProbe(commandExecutor)
+    new FileWorkspaceMutationProbe(commandExecutor),
+    new CliCiLogDistiller({ commandExecutor })
   );
 }
 

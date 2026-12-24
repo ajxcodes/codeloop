@@ -61,6 +61,16 @@ interface FakeVcsGatewayOptions {
   checkStatuses?: Record<number, Array<Record<string, unknown>>>;
   /** When set, `fetchCheckStatus` throws this error (issue #575). */
   checkStatusError?: Error;
+  /** Per-PR failed checks for `fetchFailedChecks` (issue #578). */
+  failedChecks?: Record<number, Array<Record<string, unknown>>>;
+  /** When set, `fetchFailedChecks` throws this error (issue #578). */
+  failedCheckError?: Error;
+  /** Per-check-id failed logs for `fetchCheckLog` (issue #578). */
+  checkLogs?: Record<string, string>;
+  /** When set, `fetchCheckLog` throws this error (issue #578). */
+  checkLogError?: Error;
+  /** Omit BOTH CI methods, like `tea`/Gitea (issue #578). */
+  missingCiSupport?: boolean;
   /** Phase orchestration state (issue #593). */
   milestoneSummaries?: Array<{ number: number; title: string }>;
   listMilestoneIssuesMap?: Record<string, Array<Record<string, unknown>>>;
@@ -73,6 +83,8 @@ interface FakeVcsGatewayOptions {
     | 'fetchPullRequestByNumber'
     | 'mergePullRequest'
     | 'fetchCheckStatus'
+    | 'fetchFailedChecks'
+    | 'fetchCheckLog'
     | 'listMilestoneSummaries'
     | 'listMilestoneIssues';
   /** `migrate-issue` destination issues found by marker (issue #557). */
@@ -119,6 +131,8 @@ class FakeGitHubGateway implements VcsPlatformGateway {
     listMilestones: [],
     listIssueComments: [],
     fetchCheckStatus: [],
+    fetchFailedChecks: [],
+    fetchCheckLog: [],
     listMilestoneSummaries: [],
     listMilestoneIssues: [],
     listPullRequests: [],
@@ -144,6 +158,10 @@ class FakeGitHubGateway implements VcsPlatformGateway {
   public throwsOnWrite: Error | undefined;
   public checkStatuses: Record<number, Array<Record<string, unknown>>>;
   public checkStatusError: Error | undefined;
+  public failedChecks: Record<number, Array<Record<string, unknown>>>;
+  public failedCheckError: Error | undefined;
+  public checkLogs: Record<string, string>;
+  public checkLogError: Error | undefined;
   public milestoneSummaries: Array<{ number: number; title: string }>;
   public listMilestoneIssuesMap: Record<string, Array<Record<string, unknown>>>;
   public pullRequestList: Array<Record<string, unknown>>;
@@ -198,6 +216,10 @@ class FakeGitHubGateway implements VcsPlatformGateway {
     this.throwsOnWrite = options.throwsOnWrite;
     this.checkStatuses = options.checkStatuses ?? {};
     this.checkStatusError = options.checkStatusError;
+    this.failedChecks = options.failedChecks ?? {};
+    this.failedCheckError = options.failedCheckError;
+    this.checkLogs = options.checkLogs ?? {};
+    this.checkLogError = options.checkLogError;
     this.milestoneSummaries = options.milestoneSummaries ?? [];
     this.listMilestoneIssuesMap = options.listMilestoneIssuesMap ?? {};
     this.pullRequestList = options.pullRequestList ?? [];
@@ -219,6 +241,10 @@ class FakeGitHubGateway implements VcsPlatformGateway {
     }
     if (options.missingPhaseCapability) {
       (this as unknown as Record<string, unknown>)[options.missingPhaseCapability] = undefined;
+    }
+    if (options.missingCiSupport) {
+      (this as unknown as Record<string, unknown>).fetchFailedChecks = undefined;
+      (this as unknown as Record<string, unknown>).fetchCheckLog = undefined;
     }
   }
 
@@ -329,6 +355,26 @@ class FakeGitHubGateway implements VcsPlatformGateway {
     this.calls.fetchCheckStatus.push([prNumber, options]);
     if (this.checkStatusError) throw this.checkStatusError;
     return [...(this.checkStatuses[prNumber] ?? [])];
+  }
+
+  public async fetchFailedChecks(prNumber: number, options?: any): Promise<any[]> {
+    this.calls.fetchFailedChecks.push([prNumber, options]);
+    if (this.failedCheckError) throw this.failedCheckError;
+    const configured = this.failedChecks[prNumber] ?? [];
+    return configured.map((check) => ({ ...check }));
+  }
+
+  public async fetchCheckLog(check: any, options?: any): Promise<any> {
+    this.calls.fetchCheckLog.push([check, options]);
+    if (this.checkLogError) throw this.checkLogError;
+    const key = String(check && check.id);
+    const log = this.checkLogs[key];
+    if (log === undefined || log === null) return null;
+    return {
+      log,
+      truncated: false,
+      bytes: Buffer.byteLength(log, 'utf8')
+    };
   }
 
   public async fetchPullRequestComments(prNumber: number, _options?: never): Promise<any> {

@@ -16,6 +16,12 @@ export const DEFAULT_CI_GRACE_SECONDS = 30 as const;
 
 export const DEFAULT_CI_TIMEOUT_SECONDS = 900 as const;
 
+/** Failed CI log bound before distillation (issue #578). */
+export const DEFAULT_CI_LOG_MAX_BYTES = 64 * 1024;
+
+/** Compact CI digest bound attached to TRIAGE evidence (issue #578). */
+export const DEFAULT_CI_DIGEST_MAX_BYTES = 4 * 1024;
+
 
 // Circuit Breaker Defaults & Action Types
 export const DEFAULT_CB_MAX_TURNS_PER_SUBAGENT = 15 as const;

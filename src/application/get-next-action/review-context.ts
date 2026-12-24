@@ -2,6 +2,12 @@ import { TriageEvidenceDetection } from './types';
 import { GitHubPullRequestData, PullRequestReviewComment } from '../../ports';
 import { TriageDisposition, TriageEvidence, TriageEvidenceSerialized, StateMachine, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, NOTE_REVIEW_DISPATCH_ORDINAL, MAX_REVIEW_DISPATCH_LOOPS, NOTE_REVIEW_DISPATCH_CAP, VERDICT_APPROVED, VERDICT_SKIPPED, VERDICT_CHANGES_REQUESTED } from '../../domain';
 import { actionableReviewFeedback, feedbackKeyOf } from '../triage-feedback';
+import {
+  buildFailedCheckEvidence,
+  createCiCheckFetchCache,
+  fetchFailedChecksCached
+} from '../ci-evidence';
+import type { CiCheckFetchCache } from '../ci-evidence';
 import type { GetNextActionRunner } from './types';
 
 /**
@@ -136,7 +142,8 @@ export async function detectTriageEvidence(
   issue: number,
   cwd: string,
   disposition: TriageDisposition | null,
-  persistedEvidence: readonly (TriageEvidence | TriageEvidenceSerialized)[] = []
+  persistedEvidence: readonly (TriageEvidence | TriageEvidenceSerialized)[] = [],
+  options: { readonly fetchChecks?: boolean; readonly ciCache?: CiCheckFetchCache } = {}
 ): Promise<TriageEvidenceDetection | null> {
   const gateway = runner.githubGateway;
 
@@ -196,6 +203,33 @@ export async function detectTriageEvidence(
           })
         );
       }
+
+      // Issue #578: failing checks on the OPEN PR's current head SHA. At most
+      // one `fetchFailedChecks` call per invocation, memoised by (PR, head
+      // SHA) via the shared cache. Logs/models are NEVER touched here.
+      if (
+        options.fetchChecks !== false &&
+        currentHeadSha !== null &&
+        gateway &&
+        typeof gateway.fetchFailedChecks === 'function'
+      ) {
+        const failedChecks = await fetchFailedChecksCached(
+          gateway,
+          openPr.number,
+          currentHeadSha,
+          cwd,
+          options.ciCache ?? createCiCheckFetchCache()
+        );
+        fresh.push(
+          ...buildFailedCheckEvidence(
+            failedChecks,
+            currentHeadSha,
+            issue,
+            openPr.number,
+            recordedAt
+          )
+        );
+      }
     }
 
     // Combine persisted (issue-matched) with fresh; fresh wins the same
@@ -226,7 +260,8 @@ export async function detectTriageEvidence(
       evidence: actionable,
       detected,
       commentCount: actionable.filter((evidence) => evidence.source === 'pr-comment').length,
-      payload: actionable.map((evidence) => evidence.summary).join('\n')
+      payload: actionable.map((evidence) => evidence.summary).join('\n'),
+      headSha: currentHeadSha
     };
   } catch {
     return null;

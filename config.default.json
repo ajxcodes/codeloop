@@ -8,7 +8,8 @@
     "planner": "pro",
     "implementer": "inherit",
     "gate": "flash_lite",
-    "reviewer": "flash"
+    "reviewer": "flash",
+    "ingester": "flash"
   },
   "options": {
     "commitAfter": false,

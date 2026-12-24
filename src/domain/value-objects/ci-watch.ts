@@ -115,12 +115,50 @@ export function normaliseCiChecks(raw: unknown): CiCheckStatus[] {
   return checks;
 }
 
+/** Check conclusions that count as a failing CI check (issue #578). */
+export const CI_FAILING_CONCLUSIONS = Object.freeze([
+  'failure',
+  'timed_out',
+  'action_required'
+] as const);
+
+/** Check conclusions that are terminal but NEVER a failure (issue #578). */
+export const CI_IGNORED_CONCLUSIONS = Object.freeze([
+  'cancelled',
+  'skipped',
+  'neutral'
+] as const);
+
+/**
+ * Pure failing-check rule (issue #578): ONLY a completed check whose
+ * conclusion is `failure`, `timed_out` or `action_required` is failing.
+ * In-progress checks and cancelled/skipped/neutral checks are ignored.
+ */
+export function isFailingCiConclusion(status: string, conclusion: string): boolean {
+  const normalizedStatus = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  const normalizedConclusion =
+    typeof conclusion === 'string' ? conclusion.trim().toLowerCase() : '';
+  return (
+    normalizedStatus === 'completed' &&
+    (CI_FAILING_CONCLUSIONS as readonly string[]).includes(normalizedConclusion)
+  );
+}
+
 function inferBucketFromState(state: string): string {
   const normalized = state.trim().toUpperCase();
   if (normalized === 'SUCCESS' || normalized === 'PASS' || normalized === 'PASSED') {
     return 'pass';
   }
-  if (normalized === 'FAILURE' || normalized === 'FAIL' || normalized === 'FAILED' || normalized === 'ERROR') {
+  if (
+    normalized === 'FAILURE' ||
+    normalized === 'FAIL' ||
+    normalized === 'FAILED' ||
+    normalized === 'ERROR' ||
+    normalized === 'TIMED_OUT' ||
+    normalized === 'TIMEDOUT' ||
+    normalized === 'ACTION_REQUIRED' ||
+    normalized === 'ACTIONREQUIRED'
+  ) {
     return 'fail';
   }
   if (normalized === 'SKIPPED' || normalized === 'SKIPPING' || normalized === 'NEUTRAL') {
@@ -139,7 +177,7 @@ export const CI_TERMINAL_BUCKETS: readonly string[] = Object.freeze([
   'cancel'
 ]);
 
-export const CI_FAILURE_BUCKETS: readonly string[] = Object.freeze(['fail', 'cancel']);
+export const CI_FAILURE_BUCKETS: readonly string[] = Object.freeze(['fail']);
 
 export function isTerminalCiBucket(bucket: string): boolean {
   return CI_TERMINAL_BUCKETS.includes(String(bucket || '').toLowerCase());

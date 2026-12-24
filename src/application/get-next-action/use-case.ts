@@ -1,5 +1,5 @@
 import { GetNextActionParams, NextActionResult, DirectiveResult } from './types';
-import { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGateway, WorktreeManagerPort, BuildDetectorPort, GateReportRepositoryPort, WorkspaceMutationProbePort, CritiquePort } from '../../ports';
+import { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGateway, WorktreeManagerPort, BuildDetectorPort, GateReportRepositoryPort, WorkspaceMutationProbePort, CritiquePort, CiLogDistillerPort } from '../../ports';
 import { ResolveSubagentUseCase } from '../resolve-subagent';
 import type { InferBaseBranchUseCase } from '../infer-base-branch';
 import type { ImplementationProbe } from '../detect-implementation-diff';
@@ -20,6 +20,7 @@ import { buildTriageDirective } from './gate-directives';
 import { buildCompletedDirective } from './gate-directives';
 import type { StageDirectiveContext } from './types';
 import { evaluateAwaitCiGate, recheckCompletedCi, type AwaitCiOutcome } from '../await-ci';
+import { createCiCheckFetchCache, enrichCiEvidenceForTriage } from '../ci-evidence';
 
 export class GetNextActionUseCase {
   readonly stateRepo: StateRepository;
@@ -46,6 +47,9 @@ export class GetNextActionUseCase {
    */
   readonly workspaceMutationProbe?: WorkspaceMutationProbePort;
 
+  /** The CI log distiller (issue #578). Optional; absence degrades to fallback. */
+  readonly ciLogDistiller?: CiLogDistillerPort;
+
   constructor(
     stateRepo: StateRepository,
     configRepo: ConfigRepository,
@@ -70,7 +74,10 @@ export class GetNextActionUseCase {
     // Issue #389: the DISCOVERY scoped-write probe. Optional so every existing
     // 1–11 arg call site keeps compiling; without it the boundary is
     // unmeasured and `stageFindings` is absent (never an empty claim).
-    workspaceMutationProbe?: WorkspaceMutationProbePort
+    workspaceMutationProbe?: WorkspaceMutationProbePort,
+    // Issue #578: the CI log distiller. Optional; without it enrichment
+    // records the name+URL fallback digest instead of blocking TRIAGE.
+    ciLogDistiller?: CiLogDistillerPort
   ) {
     this.stateRepo = stateRepo;
     this.configRepo = configRepo;
@@ -85,6 +92,7 @@ export class GetNextActionUseCase {
     this.implementationProbe = implementationProbe;
     this.gateReportRepo = gateReportRepo;
     this.workspaceMutationProbe = workspaceMutationProbe;
+    this.ciLogDistiller = ciLogDistiller;
   }
 
   public async execute(params: GetNextActionParams = {}): Promise<NextActionResult> {
@@ -110,6 +118,8 @@ export class GetNextActionUseCase {
     // while declaring it. `wouldWrite` is the operator-visible declaration.
     const persisted = snapshot !== null;
     const writesEnabled = persisted && params.dryRun !== true;
+    // Issue #578: memoise failed-check fetches by (PR, head SHA) for this run.
+    const ciCache = createCiCheckFetchCache();
 
     const config = this.configRepo.loadConfig({
       customPath: params.configPath,
@@ -266,7 +276,8 @@ export class GetNextActionUseCase {
             feedbackIssue,
             cwd,
             sm.triageDisposition,
-            sm.triageEvidence
+            sm.triageEvidence,
+            { ciCache }
           )
         : null;
       const feedback =
@@ -308,10 +319,24 @@ export class GetNextActionUseCase {
           // TRIAGE is in HUMAN_WAIT_GATES, so transition() preserves the pause
           // rather than consuming it as a stale mechanical halt.
           sm.pauseAtGate(GATE_TRIAGE);
+          let digestChanged = false;
+          if (writesEnabled) {
+            digestChanged = await enrichCiEvidenceForTriage(
+              {
+                githubGateway: this.githubGateway,
+                ciLogDistiller: this.ciLogDistiller,
+                configRepo: this.configRepo
+              },
+              { sm, config, cwd },
+              { currentHeadSha: feedback.headSha ?? sm.ciWatch?.headSha ?? null }
+            );
+          }
           await saveContext(this,
             sm,
             writesEnabled,
-            'checkpoint: stage TRIAGE (pausedAtGate TRIAGE)',
+            digestChanged
+              ? 'checkpoint: stage TRIAGE (pausedAtGate TRIAGE, CI digest)'
+              : 'checkpoint: stage TRIAGE (pausedAtGate TRIAGE)',
             wouldWrite
           );
         }
@@ -457,6 +482,33 @@ export class GetNextActionUseCase {
       }
 
       case STAGE_TRIAGE: {
+      const hasPendingProposal =
+        sm.triageProposal !== null && sm.triageProposal.approvedBy === null;
+      if (!hasPendingProposal && writesEnabled) {
+        const triageIssue = sm.issue ?? activeIssue;
+        const triagePr = triageIssue
+          ? await findPullRequestOrNull(this, triageIssue, cwd)
+          : null;
+        const openPr = triagePr && triagePr.state === 'OPEN' ? triagePr : null;
+        const digestChanged = await enrichCiEvidenceForTriage(
+          {
+            githubGateway: this.githubGateway,
+            ciLogDistiller: this.ciLogDistiller,
+            configRepo: this.configRepo
+          },
+          { sm, config, cwd },
+          { currentHeadSha: openPr?.headRefOid ?? null }
+        );
+        if (digestChanged) {
+          await saveContext(
+            this,
+            sm,
+            writesEnabled,
+            'checkpoint: TRIAGE CI digest',
+            wouldWrite
+          );
+        }
+      }
       directive = buildTriageDirective(this, ctx);
       break;
       }
@@ -506,6 +558,17 @@ export class GetNextActionUseCase {
               : {})
           };
         } else if (outcome.kind === 'triage') {
+          if (writesEnabled) {
+            await enrichCiEvidenceForTriage(
+              {
+                githubGateway: this.githubGateway,
+                ciLogDistiller: this.ciLogDistiller,
+                configRepo: this.configRepo
+              },
+              { sm, config, cwd },
+              { currentHeadSha: sm.ciWatch?.headSha ?? outcome.headSha ?? null }
+            );
+          }
           await saveContext(
             this,
             sm,

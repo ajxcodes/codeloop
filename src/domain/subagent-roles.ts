@@ -12,6 +12,8 @@ export const ROLE_REVIEWER = 'reviewer' as const;
 
 export const ROLE_TRIAGE = 'triage' as const;
 
+export const ROLE_INGESTER = 'ingester' as const;
+
 
 export const SUBAGENT_ROLES = Object.freeze({
   PLANNER: ROLE_PLANNER,
@@ -19,7 +21,8 @@ export const SUBAGENT_ROLES = Object.freeze({
   IMPLEMENTER: ROLE_IMPLEMENTER,
   GATE: ROLE_GATE,
   REVIEWER: ROLE_REVIEWER,
-  TRIAGE: ROLE_TRIAGE
+  TRIAGE: ROLE_TRIAGE,
+  INGESTER: ROLE_INGESTER
 });
 
 
@@ -37,6 +40,8 @@ export const ROLE_TITLE_GATE = 'Quality Gate Verification Subagent' as const;
 export const ROLE_TITLE_REVIEWER = 'AI Reviewer Subagent' as const;
 
 export const ROLE_TITLE_TRIAGE = 'Triage Subagent' as const;
+
+export const ROLE_TITLE_INGESTER = 'CI Log Ingester Subagent' as const;
 
 
 export const ROLE_DESC_PLANNER =
@@ -56,3 +61,6 @@ export const ROLE_DESC_REVIEWER =
 
 export const ROLE_DESC_TRIAGE =
   'PR review comment triage and pipeline routing subagent' as const;
+
+export const ROLE_DESC_INGESTER =
+  'Failed CI log distillation and compact evidence digest subagent' as const;
