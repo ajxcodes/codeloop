@@ -16,6 +16,10 @@ artifacts/plans/
 .codeloop/logs/
 .codeloop/critique-update-cache.json
 .codeloop/*.bak
+.codeloop/swarm/
+.codeloop/swarm.events.jsonl
+.codeloop/swarm.events.head.json
+.codeloop/swarm.events.jsonl.lock
 .agyloop/state.json
 .agyloop/tasks/
 .agyloop/locks/

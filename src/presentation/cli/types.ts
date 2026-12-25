@@ -239,6 +239,12 @@ export interface CliOptions {
   /** First-class phase orchestration subcommand and arguments (issue #593). */
   phaseSubcommand: string | null;
   phaseArgs: readonly string[];
+  /** Milestone argument for `codeloop swarm <milestone>` (issue #612). */
+  swarmMilestone: string | null;
+  /** `--mode <serial|swarm|hybrid>` (issue #612). */
+  mode: string | null;
+  /** True when `--mode` was PRESENT, whether or not it carried a value. */
+  modeRequested: boolean;
   /** `--notes <text>` value for `triage propose`. */
   notes: string | null;
   /** True when `--notes` was PRESENT, whether or not a value followed. */

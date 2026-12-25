@@ -311,8 +311,89 @@ const CASES: Record<string, { args: string[]; seed?: (dir: string) => void }> = 
   'phase:merge-release': { args: ['phase', 'merge-release', 'phase-593', '--json'] },
   'phase:verify-release': { args: ['phase', 'verify-release', 'phase-593', '--json'] },
   'phase:post-release': { args: ['phase', 'post-release', 'phase-593', '--json'] },
-  'phase:record-check': { args: ['phase', 'record-check', 'phase-593', 'c', 'passed', '--json'] }
+  'phase:record-check': { args: ['phase', 'record-check', 'phase-593', 'c', 'passed', '--json'] },
+  // Issue #612: GitHub-backed swarm surfaces (T-J2 supplies their sandbox runner).
+  swarm: { args: ['swarm', 'Swarm Contract', '--json'] },
+  'phase:run': { args: ['phase', 'run', 'phase-612', '--json'] }
 };
+
+/**
+ * Issue #612: GitHub-backed JSON fixtures for `swarm` and `phase:run`.
+ * Creates/owns the sandbox, seeds a git repo + config + `.bin/gh` stub, and
+ * restores process.env.PATH in finally.
+ */
+async function runGithubBackedJsonContractFixture(
+  key: string,
+  args: readonly string[]
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  const safeKey = key.replace(/[^A-Za-z0-9_-]+/g, '_');
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), `codeloop-json-contract-${safeKey}-`));
+  const repo = path.join(sandbox, 'repo');
+  const stubBin = path.join(sandbox, '.bin');
+  const previousPath = process.env.PATH;
+  try {
+    fs.mkdirSync(path.join(repo, '.codeloop', 'phases'), { recursive: true });
+    fs.mkdirSync(stubBin, { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, '.codeloop', 'config.json'),
+      JSON.stringify({
+        git: { baseBranch: 'main', remote: 'origin' },
+        phase: {
+          execution: {
+            mode: 'swarm',
+            maxConcurrentIssues: 2,
+            maxConcurrentSubagents: 2,
+            tokenBudget: 100000,
+            eventsFile: '.codeloop/swarm.events.jsonl',
+            checkpointRoot: '.codeloop/swarm'
+          }
+        }
+      })
+    );
+    const definition = makePhaseDefinition({
+      id: 'phase-612',
+      title: 'Phase 612',
+      collectorBranch: 'phase/612-contract',
+      baseBranch: 'main',
+      milestone: { title: 'Swarm Contract' },
+      issues: [
+        { number: 612, rationale: 'a', mode: 'auto', risks: [] },
+        { number: 613, rationale: 'b', mode: 'auto', risks: [] }
+      ]
+    });
+    seedPhaseDefinition(repo, definition);
+    const ghStub = `#!/bin/sh
+case "$*" in
+  *"api repos/example/contract/milestones"*)
+    printf '%s\\n' '[{"number":12,"title":"Swarm Contract"}]'
+    ;;
+  *"issue list"*)
+    printf '%s\\n' '[{"number":612,"title":"Swarm issue A","body":"","state":"OPEN","labels":[],"milestone":{"title":"Swarm Contract"}},{"number":613,"title":"Swarm issue B","body":"","state":"OPEN","labels":[],"milestone":{"title":"Swarm Contract"}}]'
+    ;;
+  *"issue view"*)
+    printf '%s\\n' '{"number":612,"title":"Swarm issue A","body":"","state":"OPEN","labels":[],"milestone":{"title":"Swarm Contract"},"comments":[]}'
+    ;;
+  *) exit 1 ;;
+esac
+`;
+    fs.writeFileSync(path.join(stubBin, 'gh'), ghStub, { mode: 0o755 });
+    fs.writeFileSync(path.join(repo, 'README.md'), 'seed\n');
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
+    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/example/contract.git'], {
+      cwd: repo
+    });
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'chore: seed'], { cwd: repo });
+    process.env.PATH = `${stubBin}${path.delimiter}${previousPath ?? ''}`;
+    return await runCliInSandboxCanonical(args, { dir: repo, stripAnsi: true });
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+}
 
 describe('--json surface contract (#275)', () => {
   test('T-J1: the fixture map matches the capability table exactly', () => {
@@ -329,7 +410,10 @@ describe('--json surface contract (#275)', () => {
 
     for (const key of supported) {
       const fixture = CASES[key];
-      const result = await runCliInSandboxCanonical(fixture.args, { seed: fixture.seed, stripAnsi: true });
+      const result =
+        key === 'swarm' || key === 'phase:run'
+          ? await runGithubBackedJsonContractFixture(key, fixture.args)
+          : await runCliInSandboxCanonical(fixture.args, { seed: fixture.seed, stripAnsi: true });
       // `halt` predicts the real command's exit code (2) even in JSON mode.
       assert.ok(
         result.code === 0 || (key === 'halt' && result.code === 2),

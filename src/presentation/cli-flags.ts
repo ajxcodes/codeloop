@@ -69,7 +69,9 @@ import {
   FLAG_DIGEST_FILE,
   FLAG_SKIP_INTERVIEW,
   FLAG_ANSWERS_FILE,
-  FLAG_ANSWERS_STDIN
+  FLAG_ANSWERS_STDIN,
+  FLAG_MODE,
+  SWARM_EXECUTION_MODES
 } from '../domain';
 
 /**
@@ -114,6 +116,7 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   FLAG_MESSAGE,
   '--message-file',
   '--milestone',
+  FLAG_MODE,
   '--model',
   '--no-comments',
   FLAG_NO_INGEST,
@@ -422,6 +425,42 @@ export function validateIngestValueFlags(subject: {
   return lines;
 }
 
+/** Refuses `--mode` outside `swarm` / `phase run` and rejects invalid values (#612). */
+export function validateModeFlagScope(subject: {
+  readonly command: string | null;
+  readonly phaseSubcommand?: string | null;
+  readonly modeRequested: boolean;
+  readonly mode?: string | null;
+}): readonly string[] {
+  if (!subject.modeRequested) return [];
+  const key =
+    subject.command === null
+      ? '(default)'
+      : subject.command === 'phase'
+        ? `phase ${subject.phaseSubcommand ?? ''}`.trim()
+        : subject.command;
+  const allowedCommand =
+    subject.command === 'swarm' ||
+    (subject.command === 'phase' && subject.phaseSubcommand === 'run');
+  if (!allowedCommand) {
+    return [
+      `✗ '${FLAG_MODE}' is only supported by swarm or phase run. Remove the flag from '${key}'.`
+    ];
+  }
+  const mode = typeof subject.mode === 'string' ? subject.mode.trim() : '';
+  if (mode.length === 0) {
+    return [
+      `✗ '${FLAG_MODE}' requires a value (${SWARM_EXECUTION_MODES.join('|')}).`
+    ];
+  }
+  if (!(SWARM_EXECUTION_MODES as readonly string[]).includes(mode)) {
+    return [
+      `✗ '${FLAG_MODE}' must be one of: ${SWARM_EXECUTION_MODES.join(', ')}.`
+    ];
+  }
+  return [];
+}
+
 /** Refuses `--out` anywhere except `phase prompt` (issue #593). */
 export function validateOutFlagScope(subject: {
   readonly command: string | null;
@@ -562,7 +601,10 @@ export const COMMAND_CAPABILITIES: Readonly<Record<string, CommandCapability>> =
   'phase:merge-release': { dryRun: 'supported', json: 'refused' },
   'phase:verify-release': { dryRun: 'supported', json: 'refused' },
   'phase:post-release': { dryRun: 'supported', json: 'refused' },
-  'phase:record-check': { dryRun: 'supported', json: 'refused' }
+  'phase:record-check': { dryRun: 'supported', json: 'refused' },
+  // Issue #612: concurrent swarm execution and phase run.
+  swarm: { dryRun: 'supported', json: 'supported' },
+  'phase:run': { dryRun: 'supported', json: 'supported' }
 });
 
 /** The structural shape the gate needs — never `CliOptions` (no cycle). */

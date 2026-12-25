@@ -51,6 +51,7 @@ export const MCP_UNEXPOSED_CLI_FLAGS: readonly string[] = Object.freeze([
   '--message',
   '--message-file',
   '--milestone',
+  '--mode',
   '--model',
   '--no-comments',
   '--no-ingest',

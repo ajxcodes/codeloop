@@ -109,6 +109,10 @@ export * from './value-objects/interview-spec';
 export * from './value-objects/phase-prompt-template';
 export * from './value-objects/phase-prompt';
 export * from './value-objects/phase-report';
+export * from './value-objects/swarm-constants';
+export * from './value-objects/swarm-config';
+export * from './value-objects/swarm-schedule';
+export * from './value-objects/swarm-checkpoint';
 export * from './entities/state-machine';
 // Issue #557: declared LAST on purpose. `issue-migration` imports
 // `value-objects/plan-directory`, which imports `vocabulary`; requiring it

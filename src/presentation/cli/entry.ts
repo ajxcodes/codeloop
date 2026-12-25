@@ -7,7 +7,7 @@ import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePl
 import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_USAGE_FILE, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS } from '../../domain';
 import * as fs from 'fs';
 import { formatPreservedTermination } from '../signal-termination';
-import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope, validateSimpleFlagScope, validateOutFlagScope, validateUsageFileScope, validateIngestFlagScope, validateIngestValueFlags, validateInterviewFlagScope, validateInterviewValueFlags } from '../cli-flags';
+import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope, validateSimpleFlagScope, validateOutFlagScope, validateUsageFileScope, validateIngestFlagScope, validateIngestValueFlags, validateInterviewFlagScope, validateInterviewValueFlags, validateModeFlagScope } from '../cli-flags';
 import * as path from 'path';
 import { createCommandContext } from './context';
 import { dispatch } from './dispatch';
@@ -357,6 +357,21 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
   });
   if (capabilityViolations.length > 0) {
     for (const line of capabilityViolations) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #612: `--mode` is scoped to `swarm` / `phase run` and must carry a
+  // valid execution mode. Refused before any adapter is constructed.
+  const modeViolations = validateModeFlagScope({
+    command: effectiveCommand,
+    phaseSubcommand: options.phaseSubcommand,
+    modeRequested: options.modeRequested,
+    mode: options.mode
+  });
+  if (modeViolations.length > 0) {
+    for (const line of modeViolations) {
       console.error(line);
     }
     return EXIT_CODE_FAILURE;

@@ -75,5 +75,6 @@ export * from './abort-pipeline';
 export * from './signal-policy';
 export * from './init-project';
 export * from './phase';
+export * from './swarm';
 
 

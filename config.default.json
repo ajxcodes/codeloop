@@ -40,6 +40,18 @@
     "enabled": false,
     "sources": []
   },
+  "phase": {
+    "execution": {
+      "mode": "serial",
+      "maxConcurrentIssues": 1,
+      "tokenBudget": null,
+      "onBudgetExhausted": "stop_new_dispatches",
+      "eventsFile": ".codeloop/swarm.events.jsonl",
+      "checkpointRoot": ".codeloop/swarm",
+      "waves": [],
+      "serialGroups": []
+    }
+  },
   "sandbox": {
     "ether": {
       "enabled": true,

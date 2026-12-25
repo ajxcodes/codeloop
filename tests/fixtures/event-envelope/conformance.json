@@ -30,13 +30,33 @@
     "LEASE_ACQUIRED",
     "LEASE_HEARTBEAT",
     "LEASE_RECLAIMED",
-    "LEASE_RELEASED"
+    "LEASE_RELEASED",
+    "SWARM_RUN_STARTED",
+    "SWARM_ISSUE_DISPATCHED",
+    "SWARM_ISSUE_COMPLETED",
+    "SWARM_ISSUE_FAILED",
+    "SWARM_LEASE_ACQUIRED",
+    "SWARM_LEASE_HEARTBEAT",
+    "SWARM_LEASE_RECLAIMED",
+    "SWARM_LEASE_RELEASED",
+    "SWARM_RUN_STOPPED",
+    "FLEET_BUDGET_EXCEEDED"
   ],
   "audit_only_types": [
     "GATE_REPORT",
     "REFUTATION",
     "FAILOVER",
-    "REFUSED"
+    "REFUSED",
+    "SWARM_RUN_STARTED",
+    "SWARM_ISSUE_DISPATCHED",
+    "SWARM_ISSUE_COMPLETED",
+    "SWARM_ISSUE_FAILED",
+    "SWARM_LEASE_ACQUIRED",
+    "SWARM_LEASE_HEARTBEAT",
+    "SWARM_LEASE_RECLAIMED",
+    "SWARM_LEASE_RELEASED",
+    "SWARM_RUN_STOPPED",
+    "FLEET_BUDGET_EXCEEDED"
   ],
   "worked_example": {
     "hash_input": "{\"actor\":\"cli:transition\",\"payload\":{\"snapshot\":{\"currentStage\":\"TRIAGE\",\"issue\":595,\"mode\":\"standard\"}},\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"schema_version\":1,\"seq\":1,\"stage\":\"TRIAGE\",\"ts\":\"2026-12-23T00:00:00.000Z\",\"type\":\"INIT\"}",

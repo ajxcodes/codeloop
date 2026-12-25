@@ -46,3 +46,4 @@ export * from './event-ledger';
 export * from './phase-definition-repository';
 export * from './phase-checkpoint-repository';
 export * from './phase-git-gateway';
+export * from './swarm-repository';

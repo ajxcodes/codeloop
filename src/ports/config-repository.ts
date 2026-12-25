@@ -152,6 +152,25 @@ export interface SandboxConfig {
   readonly ether?: EtherSandboxConfig;
 }
 
+/** Raw `phase.execution` surface (issue #612). */
+export interface PhaseExecutionConfig {
+  readonly mode?: string;
+  readonly maxConcurrentIssues?: number;
+  readonly maxConcurrentSubagents?: number;
+  readonly tokenBudget?: number | null;
+  readonly onBudgetExhausted?: string;
+  readonly leaseTtlSeconds?: number;
+  readonly heartbeatSeconds?: number;
+  readonly eventsFile?: string;
+  readonly checkpointRoot?: string;
+  readonly waves?: readonly (readonly number[])[];
+  readonly serialGroups?: readonly (readonly number[])[];
+}
+
+export interface PhaseConfig {
+  readonly execution?: PhaseExecutionConfig;
+}
+
 export interface CodeLoopConfig {
   readonly runner?: RunnerType;
   readonly opencode?: OpenCodeConfig;
@@ -168,6 +187,8 @@ export interface CodeLoopConfig {
   readonly sandbox?: SandboxConfig;
   readonly ingest?: IngestConfig;
   readonly workspace?: WorkspaceConfig;
+  /** Normalized `phase.execution` configuration (issue #612). */
+  readonly phase?: PhaseConfig;
 }
 
 export interface ConfigLoadOptions {
