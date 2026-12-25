@@ -388,7 +388,7 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
     return EXIT_CODE_FAILURE;
   }
 
-  // Issue #575: `--simple` is scoped to `status`.
+  // Issue #575/#576: `--simple` is scoped to `status` and `next`.
   const simpleViolations = validateSimpleFlagScope({
     command: effectiveCommand,
     simple: options.simple

@@ -4,7 +4,8 @@ import { readPersistedGatePause } from '../gate-pause';
 import { formatStageBadge } from '../formatting';
 import { RESUME_COMMAND } from '../parsing';
 import type { RecordedPullRequest } from '../../../domain';
-import { StateMachine, IssueNumber, EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TriageDisposition, TriageProposal, TriageEntry, CiWatch, hydrateTriageEvidence, STAGE_COMPLETED, STAGE_AWAIT_CI, formatTriageDispositionLine, formatCiTimeoutWarning, GATE_CIRCUIT_BREAKER, LABEL_REVIEW_DISPATCHES, LABEL_DISCOVERY_DISPATCHES, LABEL_PLAN_DISPATCHES, LABEL_IMPLEMENT_DISPATCHES, LABEL_PLAN_EMPTY_PARKS, LABEL_TRIAGE_EVIDENCE, ROUTABLE_ROLES } from '../../../domain';
+import { StateMachine, IssueNumber, EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TriageDisposition, TriageProposal, TriageEntry, CiWatch, hydrateTriageEvidence, buildSimpleView, isInterviewSpecAnswered, STAGE_COMPLETED, STAGE_INTERVIEW, formatTriageDispositionLine, formatCiTimeoutWarning, GATE_CIRCUIT_BREAKER, LABEL_REVIEW_DISPATCHES, LABEL_DISCOVERY_DISPATCHES, LABEL_PLAN_DISPATCHES, LABEL_IMPLEMENT_DISPATCHES, LABEL_PLAN_EMPTY_PARKS, LABEL_TRIAGE_EVIDENCE, ROUTABLE_ROLES } from '../../../domain';
+import { renderSimpleViewLines, simpleViewJson } from '../simple-view';
 import { GetPipelineStatusUseCase, assessApprovedPlanIntegrity, ListModelsUseCase } from '../../../application';
 import * as fs from 'fs';
 import type { CliCommandContext } from '../context';
@@ -140,27 +141,6 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
     );
     const ciWatch = CiWatch.fromJSON(result.resolvedSnapshot?.ciWatch);
     const triageEntry = TriageEntry.fromJSON(result.resolvedSnapshot?.triageEntry);
-    const SIMPLE_STEPS: Record<string, string> = {
-      INITIALIZED: 'Initialized',
-      INGEST: 'Ingest',
-      DISCOVERY: 'Discovery',
-      PLAN: 'Plan',
-      APPROVAL: 'Approval',
-      IMPLEMENT: 'Implement',
-      QUALITY_GATE: 'Quality Gate',
-      REVIEW: 'Review',
-      COMMIT: 'Commit',
-      AWAIT_CI: 'Check',
-      COMPLETED: 'Completed',
-      TRIAGE: 'Triage'
-    };
-    const simpleStep = SIMPLE_STEPS[result.status.currentStage] ?? result.status.currentStage;
-    const simpleFlag =
-      result.status.currentStage === STAGE_AWAIT_CI
-        ? ciWatch?.status === 'failed'
-          ? 'CI failed'
-          : 'waiting on CI'
-        : null;
     // Issue #315 (AC-9 / G7): `stateFilePath` is the RESOLUTION TARGET, which
     // may not exist yet on a fresh install. Printing it as `Checkpoint :` was
     // a report naming a file that did not exist, so the text path says so and
@@ -224,6 +204,40 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
         ? lastApprovalVo.toJSON()
         : null;
 
+    // Issue #576: the plain-language four-step view. INTERVIEW spec state is
+    // measured through the same predicate the directive uses.
+    let interviewAnswered: boolean | null = null;
+    if (result.status.currentStage === STAGE_INTERVIEW) {
+      const resolvedSpec =
+        planGenerator && typeof planGenerator.resolveSpecPath === 'function'
+          ? planGenerator.resolveSpecPath({
+              projectRoot: lifecycleWorkspaceDir,
+              issue: result.status.issue,
+              planPath: result.resolvedSnapshot?.planPath ?? null,
+              planDir: result.resolvedSnapshot?.planDir ?? null
+            })
+          : null;
+      let specContent: string | null = null;
+      if (resolvedSpec && planGenerator) {
+        try {
+          specContent = planGenerator.readPlanDocument(resolvedSpec.path);
+        } catch {
+          specContent = null;
+        }
+      }
+      interviewAnswered = specContent !== null && isInterviewSpecAnswered(specContent);
+    }
+    const simpleView = options.simple
+      ? buildSimpleView({
+          stage: result.status.currentStage,
+          mode: result.status.mode,
+          pausedAtGate: statusPause?.gate ?? result.resolvedSnapshot?.pausedAtGate ?? null,
+          ciWatchStatus: ciWatch?.status ?? null,
+          hasPendingTriageProposal: pendingProposal !== null,
+          interviewAnswered
+        })
+      : null;
+
     if (options.json) {
       // RAW stage/mode strings — never `formatStageBadge`, which emits ANSI
       // and would corrupt a machine-readable document (#275, R10).
@@ -261,7 +275,7 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
             tokenSavings: result.status.tokenSavings,
             // Issue #609: per-source ingest status always present (legacy []).
             ingestSources: result.status.ingestSources,
-            ...(options.simple ? { simple: { step: simpleStep, flag: simpleFlag } } : {}),
+            ...(simpleView ? { simple: simpleViewJson(simpleView) } : {}),
             pendingProposal,
             lastTriageApproval,
             reviewDispatchCount: result.status.reviewDispatchCount,
@@ -308,11 +322,10 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
       return EXIT_CODE_SUCCESS;
     }
 
-    if (options.simple) {
+    if (simpleView) {
       console.log('\n=== CodeLoop: Status ===');
-      console.log(`Step : ${simpleStep}`);
-      if (simpleFlag !== null) {
-        console.log(`Flag : ${simpleFlag}`);
+      for (const line of renderSimpleViewLines(simpleView)) {
+        console.log(line);
       }
       console.log('');
       return EXIT_CODE_SUCCESS;

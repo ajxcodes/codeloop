@@ -51,7 +51,7 @@ Every tool spawns the worktree's own CLI as a child process with an argv array (
 
 | MCP tool | CLI equivalent | Read-only | Exposed options (JSON property -> CLI flag) |
 |---|---|---|---|
-| `next` | `codeloop next --json` | No (records context fields; `dryRun` simulates) | `issue` -> `--issue`, `workspace` -> `--workspace`, `config` -> `--config`, `dryRun` -> `--dry-run`, `restart` -> `--restart`, `skipDiscovery` -> `--skip-discovery` |
+| `next` | `codeloop next --json` | No (records context fields; `dryRun` simulates) | `issue` -> `--issue`, `workspace` -> `--workspace`, `config` -> `--config`, `dryRun` -> `--dry-run`, `simple` -> `--simple`, `restart` -> `--restart`, `skipDiscovery` -> `--skip-discovery` |
 | `status` | `codeloop status --json` | Yes | `issue` -> `--issue`, `workspace` -> `--workspace`, `config` -> `--config`, `simple` -> `--simple` |
 | `branch-info` | `codeloop branch-info --json` | Yes | `issue` -> `--issue`, `workspace` -> `--workspace`, `config` -> `--config` |
 | `triage-list` | bare `codeloop triage --json` (read-only list mode) | Yes | `issue` -> `--issue`, `workspace` -> `--workspace`, `config` -> `--config` |

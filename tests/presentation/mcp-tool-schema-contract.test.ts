@@ -145,6 +145,15 @@ describe('MCP tool schema contract (issue #607)', () => {
     assert.deepStrictEqual(snapshot, JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf8')));
   });
 
+  test('next MCP tool exposes the simple option alongside status', () => {
+    const nextTool = MCP_TOOL_DEFINITIONS.find((tool: any) => tool.name === 'next');
+    assert.strictEqual(validateToolArguments(nextTool, { simple: true }).ok, true);
+    assert.strictEqual(validateToolArguments(nextTool, { simple: 'yes' }).ok, false);
+    assert.ok(
+      listMcpTools().find((t: any) => t.name === 'next').inputSchema.properties.simple
+    );
+  });
+
   test('every generated sample argv parses without unknown flags', () => {
     for (const tool of MCP_TOOL_DEFINITIONS) {
       const rawArgs: Record<string, any> = {};
