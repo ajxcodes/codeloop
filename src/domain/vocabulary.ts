@@ -191,6 +191,9 @@ export const STATE_MUTATING_COMMANDS = Object.freeze([
   // `interview` records the INTERVIEW stage spec answers / assumptions and
   // advances to PLAN (issue #610); root/operator-only.
   'interview',
+  // `await-ci` inspects or advances the durable AWAIT_CI polling job (issue
+  // #601); root/operator-only, with no carve-out so a subagent cannot tick it.
+  'await-ci',
   // `lease` renews the stage dispatch lease (issue #606); root/operator-only.
   COMMAND_LEASE,
   // Phase orchestration mutates phase checkpoints, branches, PRs and tags
@@ -299,6 +302,9 @@ export const ENV_NODE_ENV = 'NODE_ENV' as const;
 export const ENV_NODE_VALUE_TEST = 'test' as const;
 
 export const ENV_NODE_TEST_CONTEXT = 'NODE_TEST_CONTEXT' as const;
+
+/** Set on the detached AWAIT_CI poll worker so it skips operator abort handlers (issue #601). */
+export const ENV_CI_POLL_WORKER = 'CODELOOP_CI_POLL_WORKER' as const;
 
 export const ENV_ALLOW_WORKTREE_ISSUE_MISMATCH = 'AGYLOOP_ALLOW_WORKTREE_ISSUE_MISMATCH' as const;
 

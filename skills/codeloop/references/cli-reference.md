@@ -245,6 +245,50 @@ automatically once the pipeline transitions again; human gates (`APPROVAL`,
 `codeloop status` surfaces the same state as `Paused At Gate`, `Paused At`, and
 a `Recovery:` hint.
 
+## AWAIT_CI Background Poller (`AWAIT_CI`)
+
+Entering `AWAIT_CI` for an OPEN delivery PR (via `next`, `commit`, `transition`,
+`yolo`, or the default lifecycle) ensures one durable detached background job
+polls GitHub for CI completion and Critique PR feedback. The poller is
+**observation-only**: it never merges, comments on, labels, closes, or otherwise
+mutates the PR, and never advances a stage or bypasses `TRIAGE`. Its named
+outcome is persisted under `ciWatch.poll`/`ciWatch.critique` and surfaced
+additively as `ciOutcome` on `next --json`.
+
+- `codeloop await-ci status [--issue <n>] [--json]` inspects the persisted watch,
+  Critique state, and the lock (`active`, `ownerJobId`, `pid`, `stale`). It is
+  read-only and exits 0 even when no poll has started.
+- `codeloop await-ci tick [--issue <n>] [--json]` performs one observation-only
+  tick, increments `poll.attempts`, refreshes the heartbeat, records the
+  actionable/skipped Critique counts and evidence, and saves the checkpoint.
+- `codeloop await-ci poll [--issue <n>]` is the detached worker loop. It claims
+  the atomic lock at `<workspace>/.agyloop/ci-poll/<issue>.lock`, sleeps at
+  least one second between ticks (honouring `ci.intervalSeconds` and the
+  remaining `ci.timeoutSeconds` window), renews the lease after each tick, and
+  releases the lock on any terminal outcome. A concurrent worker exits silently
+  without polling; stale leases are reclaimed and `startedAt`/`attempts` are
+  preserved so restarts resume the same job id (`ci-poll:<issue>:<headSha>`).
+- CI completion treats `pass`, `fail`, `skipping` and `cancel` buckets as
+  terminal. `skipped` checks are ignored for pass/fail; pending checks keep the
+  watch open until they settle or `ci.timeoutSeconds` expires
+  (`outcome: "timed_out"`, `stopReason: "timeout"`). Primary failures record
+  `ci_failed` with the specific failed check names and links; pass without
+  actionable feedback records `passed`.
+- The Critique workflow/check is matched case-insensitively by name containing
+  `critique`. When it completed successfully, PR comments/reviews are inspected:
+  only `critical`, `error`, and `warning` findings are actionable TRIAGE
+  evidence, while `suggestion`, `info`, `nit`, `question`, and `general` are
+  counted as skipped and excluded from evidence, payloads, and gate text.
+- Critique non-success is explicit and bounded: a missing check records
+  `critique_unavailable` and completion carries a visible warning (never
+  `completed`/clean); a failed/skipped/cancelled check records
+  `critique_failed`/`critique_skipped`/`critique_cancelled` and produces an
+  `AWAIT_CI` human gate naming the outcome (even under `yolo`). All of these
+  integrate with the existing `AWAIT_CI -> TRIAGE/COMPLETED` contract.
+- `await-ci` is root/operator-only (listed in the state-mutating command guard);
+  a dispatched subagent cannot tick or inspect-poll it. `--json` is supported by
+  `status` and `tick` and refused by `poll`.
+
 ## Event Ledger, Verify and Rebuild-State
 
 The append-only, hash-chained event ledger (`docs/event-ledger.md`, schema v1)

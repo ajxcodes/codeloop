@@ -5,7 +5,7 @@ import {
   TriageEvidenceSerialized,
   TriageProposalSerialized
 } from '../../domain';
-import { BuildDetectorPort, CommandExecutorPort, GateReportRepositoryPort, GitHubGateway, PlanGeneratorPort, StateRepository, WorkspaceMutationProbePort } from '../../ports';
+import { BuildDetectorPort, CiPollerPort, CommandExecutorPort, GateReportRepositoryPort, GitHubGateway, PlanGeneratorPort, StateRepository, WorkspaceMutationProbePort } from '../../ports';
 import type { ImplementationProbe } from '../detect-implementation-diff';
 import { ResolveSubagentUseCase } from '../resolve-subagent';
 import type { CodeLoopConfig } from '../../ports';
@@ -42,6 +42,19 @@ export interface StageLeaseView {
   readonly expiresAt: string;
   readonly ttlSeconds: number;
   readonly expiresInSeconds: number;
+}
+
+/** Additive machine-readable AWAIT_CI poll/Critique outcome (issue #601). */
+export interface CiOutcomeView {
+  readonly status: string;
+  readonly outcome: string | null;
+  readonly pollJobId: string | null;
+  readonly pollStatus: string | null;
+  readonly critiqueStatus: string | null;
+  readonly critiqueOutcome: string | null;
+  readonly failedChecks: readonly string[];
+  readonly actionableCritiqueCount: number;
+  readonly skippedCritiqueCount: number;
 }
 
 /**
@@ -223,6 +236,8 @@ export interface NextActionResult {
   readonly selfCorrectionPayload?: string | null;
   /** Abandonment count for the current stage round (issue #606). */
   readonly leaseAbandonCount?: number;
+  /** Additive CI/Critique outcome on AWAIT_CI directives (issue #601). */
+  readonly ciOutcome?: CiOutcomeView;
 }
 
 /**
@@ -270,4 +285,5 @@ export interface GetNextActionRunner {
   readonly stateRepo: StateRepository;
   readonly workspaceMutationProbe?: WorkspaceMutationProbePort;
   readonly etherSandboxService?: EtherSandboxService;
+  readonly ciPoller?: CiPollerPort;
 }

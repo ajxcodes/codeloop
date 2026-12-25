@@ -210,7 +210,8 @@ codeloop commit --issue 320 --create-pr
 
 | Command | Purpose |
 |---|---|
-| `codeloop next [--issue <n>] [--json]` | Inspect state and emit the next `invoke_subagent` payload (`actionable`, `actionType`, `pause`) |
+| `codeloop next [--issue <n>] [--json]` | Inspect state and emit the next `invoke_subagent` payload (`actionable`, `actionType`, `pause`, additive `ciOutcome` at `AWAIT_CI`) |
+| `codeloop await-ci [status\|tick\|poll] [--issue <n>] [--json]` | Inspect (`status`) or execute one observation (`tick`) of the durable `AWAIT_CI` background poller; `poll` is the detached worker loop. Skips `skipped` checks, surfaces Critique `warning`/`error`/`critical` findings as TRIAGE evidence, ignores `suggestion`/`info`, and records named `critique_unavailable`/`critique_failed`/`critique_skipped`/`timed_out` outcomes without mutating or merging the PR |
 | `codeloop status [--issue <n>] [--json]` | Render multi-task status matrix, active worktrees, PR delivery state, and gate pauses |
 | `codeloop branch-info [--issue <n>] [--json]` | Read-only inspection of base collector branch, task branch, and PR target |
 | `codeloop transition <STAGE> [--issue <n>]` | Advance or walk back the state machine across legal stage transitions |

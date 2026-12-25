@@ -4,7 +4,7 @@ import { renderAbortDryRun, renderAbortQuarantine } from './renderers';
 import { installStreamErrorGuards } from './runtime-guards';
 import { decideSignalDisposition, AbortPipelineUseCase, recordedWorktreePath, resolveSignalAbortMode, SIGNAL_ABORT_ENV, EtherSandboxService } from '../../application';
 import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePlanGenerator, FileConfigRepository, CliEtherSandboxGateway, GithubEtherInstallerGateway, WorkspaceScopedConfigRepository, resolveWorkspaceScope } from '../../infrastructure';
-import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_USAGE_FILE, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS } from '../../domain';
+import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_USAGE_FILE, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS, ENV_CI_POLL_WORKER } from '../../domain';
 import * as fs from 'fs';
 import { formatPreservedTermination } from '../signal-termination';
 import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope, validateSimpleFlagScope, validateOutFlagScope, validateUsageFileScope, validateIngestFlagScope, validateIngestValueFlags, validateInterviewFlagScope, validateInterviewValueFlags, validateModeFlagScope, validateCleanRoomFlagScope } from '../cli-flags';
@@ -267,10 +267,14 @@ export async function main(): Promise<void> {
     terminationSettled = runOperatorAbort(issueValue, disposition);
   };
 
-  process.on('SIGINT', () => runSignalTermination('SIGINT'));
-  process.on('SIGTERM', () => runSignalTermination('SIGTERM'));
-  if (process.platform !== 'win32') {
-    process.on('SIGUSR1', () => runSignalTermination('SIGUSR1'));
+  // Issue #601: the detached AWAIT_CI poll worker exits after its terminal
+  // outcome; signal handlers for operator abort must never run inside it.
+  if (process.env[ENV_CI_POLL_WORKER] !== '1') {
+    process.on('SIGINT', () => runSignalTermination('SIGINT'));
+    process.on('SIGTERM', () => runSignalTermination('SIGTERM'));
+    if (process.platform !== 'win32') {
+      process.on('SIGUSR1', () => runSignalTermination('SIGUSR1'));
+    }
   }
 
   try {
@@ -352,6 +356,7 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
     opencodeSubcommand: options.opencodeSubcommand,
     phaseSubcommand: options.phaseSubcommand,
     leaseSubcommand: options.leaseSubcommand,
+    awaitCiSubcommand: options.awaitCiSubcommand,
     dryRun: options.dryRun,
     json: options.json
   });

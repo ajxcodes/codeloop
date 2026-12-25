@@ -1,7 +1,7 @@
 import { CliOptions } from './types';
 import { computePromptsAllowed } from './runtime-guards';
 import { FindingRefutation, TaskTokenLedger, resolveHostToolVocabulary, CleanRoomPolicy } from '../../domain';
-import { FileStateRepository, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, CliEtherSandboxGateway, GithubEtherInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace, VcsGatewayFactory, WorkspaceScopedConfigRepository, resolveWorkspaceScope, FileVisualParityAdapter } from '../../infrastructure';
+import { FileStateRepository, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, CliEtherSandboxGateway, GithubEtherInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace, VcsGatewayFactory, WorkspaceScopedConfigRepository, resolveWorkspaceScope, FileVisualParityAdapter, FileCiPoller } from '../../infrastructure';
 import type { ResolvedWorkspaceScope } from '../../infrastructure';
 import type { StateRepository, VcsPlatformGateway, ConfigRepository, WorkspacePackageConfig } from '../../ports';
 import { RunLifecycleUseCase, InferBaseBranchUseCase, ManageCritiqueUseCase, ManageIssueMigrationUseCase, EtherSandboxService, VisualParityService } from '../../application';
@@ -52,6 +52,8 @@ export interface CliCommandContext {
   readonly migrationWorkspace: FileIssueMigrationWorkspace;
   /** The shared tracker bookkeeper `migrate-issue` reuses to close sources. */
   readonly manageIssueMigrationUseCase: ManageIssueMigrationUseCase;
+  /** Durable AWAIT_CI background poller lock/launcher (issue #601). */
+  readonly ciPoller: FileCiPoller;
 }
 
 /** The invocation facts `runCli` resolves before any adapter is constructed. */
@@ -196,6 +198,7 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
         forbiddenPaths: options.cleanRoomForbiddenPaths
       })
     : null;
+  const ciPoller = new FileCiPoller();
 
   return {
     command,
@@ -230,6 +233,7 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
     makeInferBaseBranchUseCase,
     manageCritiqueUseCase,
     migrationWorkspace,
-    manageIssueMigrationUseCase
+    manageIssueMigrationUseCase,
+    ciPoller
   };
 }

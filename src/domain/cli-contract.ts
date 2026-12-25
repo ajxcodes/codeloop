@@ -238,6 +238,9 @@ export const COMMAND_TRIAGE = 'triage' as const;
 
 export const COMMAND_SYNC = 'sync' as const;
 
+/** Durable AWAIT_CI CI/Critique background poller and inspection surface (issue #601). */
+export const COMMAND_AWAIT_CI = 'await-ci' as const;
+
 /** First-class phase orchestration (issue #593). */
 export const COMMAND_PHASE = 'phase' as const;
 
@@ -459,6 +462,7 @@ export const CLI_COMMANDS = Object.freeze({
   INTERVIEW: COMMAND_INTERVIEW,
   LEASE: COMMAND_LEASE,
   ETHER: COMMAND_ETHER,
+  AWAIT_CI: COMMAND_AWAIT_CI,
   MIGRATE_ISSUE: COMMAND_MIGRATE_ISSUE,
   ABORT: COMMAND_ABORT,
   HALT: COMMAND_HALT,

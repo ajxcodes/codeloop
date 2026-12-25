@@ -233,6 +233,68 @@ const CASES: Record<string, { args: string[]; seed?: (dir: string) => void }> = 
       });
     }
   },
+  // Issue #601: await-ci status/tick are JSON surfaces; poll refuses --json.
+  'await-ci:status': {
+    args: ['await-ci', 'status', '--issue', '911', '--json'],
+    seed: (dir) => {
+      seedTaskAt(dir, 911, {
+        currentStage: 'AWAIT_CI',
+        ciWatch: {
+          headSha: 'sha-1',
+          status: 'passed',
+          checks: [],
+          startedAt: SEEDED_AT,
+          completedAt: SEEDED_AT,
+          timedOut: false,
+          poll: {
+            jobId: 'ci-poll:911:sha-1',
+            status: 'completed',
+            outcome: 'passed',
+            startedAt: SEEDED_AT,
+            heartbeatAt: SEEDED_AT,
+            leaseExpiresAt: SEEDED_AT,
+            lastPollAt: SEEDED_AT,
+            finishedAt: SEEDED_AT,
+            stopReason: 'checks_passed',
+            attempts: 1,
+            detail: null,
+            failedChecks: []
+          }
+        }
+      });
+    }
+  },
+  'await-ci:tick': {
+    args: ['await-ci', 'tick', '--issue', '911', '--json'],
+    seed: (dir) => {
+      seedTaskAt(dir, 911, {
+        currentStage: 'AWAIT_CI',
+        ciWatch: {
+          headSha: 'sha-1',
+          status: 'passed',
+          checks: [],
+          startedAt: SEEDED_AT,
+          completedAt: SEEDED_AT,
+          timedOut: false,
+          poll: {
+            jobId: 'ci-poll:911:sha-1',
+            status: 'completed',
+            outcome: 'passed',
+            startedAt: SEEDED_AT,
+            heartbeatAt: SEEDED_AT,
+            leaseExpiresAt: SEEDED_AT,
+            lastPollAt: SEEDED_AT,
+            finishedAt: SEEDED_AT,
+            stopReason: 'checks_passed',
+            attempts: 1,
+            detail: null,
+            failedChecks: []
+          }
+        }
+      });
+    }
+  },
+  'await-ci:poll': { args: ['await-ci', 'poll', '--json'] },
   // Issue #604: token usage ingestion surface (valid small payload, no trip).
   usage: {
     args: ['usage', '--issue', '907', '--usage-file', 'usage.json', '--json'],

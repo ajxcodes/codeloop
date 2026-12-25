@@ -1,7 +1,7 @@
 import { TriageEvidenceDetection } from './types';
 import { GitHubPullRequestData, PullRequestReviewComment } from '../../ports';
 import { TriageDisposition, TriageEvidence, TriageEvidenceSerialized, StateMachine, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, NOTE_REVIEW_DISPATCH_ORDINAL, MAX_REVIEW_DISPATCH_LOOPS, NOTE_REVIEW_DISPATCH_CAP, VERDICT_APPROVED, VERDICT_SKIPPED, VERDICT_CHANGES_REQUESTED } from '../../domain';
-import { actionableReviewFeedback, feedbackKeyOf } from '../triage-feedback';
+import { actionableReviewFeedback, feedbackKeyOf, critiqueSeverityOfComment, isCritiqueReviewComment } from '../triage-feedback';
 import {
   buildFailedCheckEvidence,
   createCiCheckFetchCache,
@@ -190,6 +190,24 @@ export async function detectTriageEvidence(
         if (comment.state) {
           meta.state = comment.state;
         }
+        // Issue #601: additive provenance for the AWAIT_CI Critique severity
+        // filter. Existing keys/shapes stay untouched when these are absent.
+        if (typeof comment.author === 'string' && comment.author.length > 0) {
+          meta.author = comment.author;
+        }
+        const severity = critiqueSeverityOfComment(comment);
+        if (severity !== null && severity.length > 0) {
+          meta.severity = severity;
+        }
+        if (typeof comment.category === 'string' && comment.category.length > 0) {
+          meta.category = comment.category;
+        }
+        meta.critiqueSource = isCritiqueReviewComment({
+          author: comment.author,
+          body: comment.body,
+          severity: comment.severity,
+          category: comment.category
+        });
         fresh.push(
           new TriageEvidence({
             source: 'pr-comment',

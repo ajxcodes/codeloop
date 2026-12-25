@@ -39,6 +39,7 @@ export * from './file-phase-checkpoint-repository';
 export * from './git-phase-gateway';
 export * from './phase-prompt-writer';
 export * from './file-swarm-repository';
+export * from './file-ci-poller';
 
 
 

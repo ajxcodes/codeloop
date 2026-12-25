@@ -14,6 +14,7 @@
  */
 
 import {
+  COMMAND_AWAIT_CI,
   COMMAND_IMPLEMENT,
   COMMAND_TRIAGE,
   COMMAND_USAGE,
@@ -654,6 +655,11 @@ export const COMMAND_CAPABILITIES: Readonly<Record<string, CommandCapability>> =
   // command with a JSON or dry-run surface — its frames are JSON-RPC on
   // stdout, and each tool forwards its own `--dry-run` to the child CLI.
   mcp: { dryRun: 'refused', json: 'refused' },
+  // Issue #601: `await-ci status` is read-only, `tick` observes/saves once,
+  // and the detached `poll` worker refuses `--json`.
+  'await-ci:status': { dryRun: 'refused', json: 'supported' },
+  'await-ci:tick': { dryRun: 'refused', json: 'supported' },
+  'await-ci:poll': { dryRun: 'refused', json: 'refused' },
   // Issue #606: `lease status` is read-only, `lease heartbeat` renews a lease.
   'lease:status': { dryRun: 'refused', json: 'supported' },
   'lease:heartbeat': { dryRun: 'supported', json: 'supported' },
@@ -689,6 +695,7 @@ export interface CapabilitySubject {
   readonly opencodeSubcommand: string | null;
   readonly phaseSubcommand?: string | null;
   readonly leaseSubcommand?: string | null;
+  readonly awaitCiSubcommand?: string | null;
 }
 
 /** The capability-table key for an invocation. */
@@ -715,6 +722,9 @@ export function capabilityKey(subject: CapabilitySubject): string {
   }
   if (command === 'lease') {
     return `lease:${subject.leaseSubcommand ?? 'status'}`;
+  }
+  if (command === COMMAND_AWAIT_CI) {
+    return `await-ci:${subject.awaitCiSubcommand ?? 'status'}`;
   }
   return command;
 }

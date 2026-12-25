@@ -75,7 +75,8 @@ const MAPPING = [
   { fake: 'confirmation-prompt.ts', ifaceFile: 'src/ports/confirmation-prompt.ts', iface: 'ConfirmationPromptPort', className: 'FakeConfirmationPrompt' },
   { fake: 'detect-implementation-diff.ts', ifaceFile: 'src/ports/workspace-mutation-probe.ts', iface: 'WorkspaceMutationProbePort', className: 'FakeWorkspaceMutationProbe' },
   { fake: 'detect-implementation-diff.ts', ifaceFile: 'src/application/detect-implementation-diff.ts', iface: 'ImplementationProbe', className: 'FakeImplementationProbe' },
-  { fake: 'event-ledger.ts', ifaceFile: 'src/ports/event-ledger.ts', iface: 'EventLedgerPort', className: 'FakeEventLedger' }
+  { fake: 'event-ledger.ts', ifaceFile: 'src/ports/event-ledger.ts', iface: 'EventLedgerPort', className: 'FakeEventLedger' },
+  { fake: 'ci-poller.ts', ifaceFile: 'src/ports/ci-poller.ts', iface: 'CiPollerPort', className: 'FakeCiPoller' }
 ];
 
 test('canonical fakes declare implements for their port', () => {

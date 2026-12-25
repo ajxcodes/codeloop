@@ -51,7 +51,8 @@ export function buildGetNextActionUseCase(
     new FileWorkspaceMutationProbe(commandExecutor),
     new CliCiLogDistiller({ commandExecutor }),
     etherSandboxService,
-    commandExecutor
+    commandExecutor,
+    cliContext.ciPoller
   );
 }
 

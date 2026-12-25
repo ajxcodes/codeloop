@@ -1,5 +1,5 @@
 import { GetNextActionParams, NextActionResult, DirectiveResult, StageLeaseView } from './types';
-import { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGateway, WorktreeManagerPort, BuildDetectorPort, GateReportRepositoryPort, WorkspaceMutationProbePort, CritiquePort, CiLogDistillerPort, CommandExecutorPort } from '../../ports';
+import { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGateway, WorktreeManagerPort, BuildDetectorPort, GateReportRepositoryPort, WorkspaceMutationProbePort, CritiquePort, CiLogDistillerPort, CommandExecutorPort, CiPollerPort } from '../../ports';
 import { ResolveSubagentUseCase } from '../resolve-subagent';
 import type { InferBaseBranchUseCase } from '../infer-base-branch';
 import type { ImplementationProbe } from '../detect-implementation-diff';
@@ -22,7 +22,8 @@ import { buildTriageDirective } from './gate-directives';
 import { buildCompletedDirective } from './gate-directives';
 import type { StageDirectiveContext } from './types';
 import type { EtherSandboxService } from '../ether-sandbox-service';
-import { evaluateAwaitCiGate, recheckCompletedCi, type AwaitCiOutcome } from '../await-ci';
+import { evaluateAwaitCiGate, recheckCompletedCi, buildCiOutcomeView, resolveCiSettings, type AwaitCiOutcome } from '../await-ci';
+import { ensureAwaitCiPoller } from '../ci-poller';
 import { createCiCheckFetchCache, enrichCiEvidenceForTriage } from '../ci-evidence';
 import {
   resolveLeaseConfig,
@@ -81,6 +82,9 @@ export class GetNextActionUseCase {
   /** Optional command executor for read-only CLI ingest sources (#609). */
   readonly commandExecutor?: CommandExecutorPort;
 
+  /** Optional durable AWAIT_CI background poller (issue #601). */
+  readonly ciPoller?: CiPollerPort;
+
   constructor(
     stateRepo: StateRepository,
     configRepo: ConfigRepository,
@@ -112,7 +116,10 @@ export class GetNextActionUseCase {
     // Issue #608: thin Ether sandbox provider guidance on the GATE directive.
     etherSandboxService?: EtherSandboxService,
     // Issue #609: read-only CLI ingest execution via CommandExecutorPort.
-    commandExecutor?: CommandExecutorPort
+    commandExecutor?: CommandExecutorPort,
+    // Issue #601: durable AWAIT_CI background poller (optional, last arg so
+    // every existing positional call site keeps compiling).
+    ciPoller?: CiPollerPort
   ) {
     this.stateRepo = stateRepo;
     this.configRepo = configRepo;
@@ -130,6 +137,7 @@ export class GetNextActionUseCase {
     this.ciLogDistiller = ciLogDistiller;
     this.etherSandboxService = etherSandboxService;
     this.commandExecutor = commandExecutor;
+    this.ciPoller = ciPoller;
   }
 
   public async execute(params: GetNextActionParams = {}): Promise<NextActionResult> {
@@ -631,6 +639,30 @@ export class GetNextActionUseCase {
           ctx,
           Date.now()
         );
+        if (
+          outcome.kind === 'wait' &&
+          writesEnabled &&
+          sm.ciWatch &&
+          this.ciPoller
+        ) {
+          try {
+            await ensureAwaitCiPoller(this.ciPoller, {
+              sm,
+              issue: sm.issue ?? activeIssue,
+              workspaceDir: cwd,
+              configPath: params.configPath ?? null,
+              nowMs: Date.now(),
+              intervalMs: resolveCiSettings(config).intervalMs
+            });
+          } catch {
+            // Issue #601: a poller start failure never breaks `next`.
+          }
+        }
+        const ciOutcome =
+          buildCiOutcomeView(
+            sm.ciWatch,
+            outcome.kind === 'wait' ? 'pending' : null
+          ) ?? outcome.ciOutcome;
         if (outcome.kind === 'wait') {
           await saveContext(
             this,
@@ -651,7 +683,8 @@ export class GetNextActionUseCase {
             baseBranch,
             taskBranch,
             worktreePath,
-            ...(outcome.warning ? { warning: outcome.warning } : {})
+            ...(outcome.warning ? { warning: outcome.warning } : {}),
+            ...(ciOutcome ? { ciOutcome } : {})
           };
         } else if (outcome.kind === 'completed') {
           await saveContext(
@@ -667,7 +700,8 @@ export class GetNextActionUseCase {
             ...(outcome.warning ? { warning: outcome.warning } : {}),
             ...(outcome.reason
               ? { humanSummary: `${completed.humanSummary} ${outcome.reason}` }
-              : {})
+              : {}),
+            ...(ciOutcome ? { ciOutcome } : {})
           };
         } else if (outcome.kind === 'triage') {
           if (writesEnabled) {
@@ -688,7 +722,10 @@ export class GetNextActionUseCase {
             'checkpoint: stage TRIAGE (CI evidence)',
             wouldWrite
           );
-          directive = buildTriageDirective(this, ctx);
+          directive = {
+            ...buildTriageDirective(this, ctx),
+            ...(ciOutcome ? { ciOutcome } : {})
+          };
         } else if (outcome.kind === 'human_gate') {
           await saveContext(
             this,
@@ -706,7 +743,8 @@ export class GetNextActionUseCase {
             humanSummary: outcome.humanSummary ?? '',
             baseBranch,
             taskBranch,
-            worktreePath
+            worktreePath,
+            ...(ciOutcome ? { ciOutcome } : {})
           };
         } else {
           directive = buildCompletedDirective(this, ctx);

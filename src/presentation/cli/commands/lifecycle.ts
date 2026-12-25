@@ -7,7 +7,8 @@ import { persistedHaltExitCode, lifecycleHaltExitCode } from '../runtime-guards'
 import { InitProjectUseCase, ResetPipelineUseCase, ResumePipelineUseCase, HaltPipelineUseCase, AbortPipelineUseCase, TransitionStageUseCase } from '../../../application';
 import { FileProjectScaffolder, FileGateReportRepository, FileSourceReader, FileBuildDetector } from '../../../infrastructure';
 import { buildGetNextActionUseCase } from '../next-action-factory';
-import { EXIT_CODE_SUCCESS, GATE_CIRCUIT_BREAKER, EXIT_CODE_FAILURE, EXIT_CODE_QUOTA_EXHAUSTED, QUOTA_RESUME_COMMAND, STAGES, StageName, MODE_STANDARD, GATE_APPROVAL, STAGE_APPROVAL, STAGE_INGEST, STAGE_INTERVIEW, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_INGEST_PENDING, NOTE_INTERVIEW_PENDING, NOTE_GATES_VACUOUS_STANDARD, VERDICT_SKIPPED, GATE_COMMIT, STAGE_COMMIT, STAGE_COMPLETED, MilestoneSealedError, CiWatch, TriageProposal, buildSimpleView } from '../../../domain';
+import { ensureCiPollerAfterCommand } from '../ci-poller-bootstrap';
+import { EXIT_CODE_SUCCESS, GATE_CIRCUIT_BREAKER, EXIT_CODE_FAILURE, EXIT_CODE_QUOTA_EXHAUSTED, QUOTA_RESUME_COMMAND, STAGES, STAGE_AWAIT_CI, StageName, MODE_STANDARD, GATE_APPROVAL, STAGE_APPROVAL, STAGE_INGEST, STAGE_INTERVIEW, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_INGEST_PENDING, NOTE_INTERVIEW_PENDING, NOTE_GATES_VACUOUS_STANDARD, VERDICT_SKIPPED, GATE_COMMIT, STAGE_COMMIT, STAGE_COMPLETED, MilestoneSealedError, CiWatch, TriageProposal, buildSimpleView } from '../../../domain';
 import { renderSimpleViewLines, simpleViewJson } from '../simple-view';
 import { paint } from '../../color-policy';
 import type { CliCommandContext } from '../context';
@@ -563,6 +564,10 @@ export async function runTransitionCommand(cliContext: CliCommandContext): Promi
       workspaceDir: lifecycleWorkspaceDir,
       skipInterview: options.skipInterview
     });
+    await ensureCiPollerAfterCommand(cliContext, ctx.repo, issueValue ?? ctx.issue, {
+      dryRun: options.dryRun,
+      configPath: options.configPath
+    });
     console.log(
       `${options.dryRun ? '[dry-run] ' : '✓ '}Transitioned to ${formatStageBadge(options.stageArg)}`
     );
@@ -616,6 +621,12 @@ export async function runDefaultCommand(cliContext: CliCommandContext): Promise<
       cleanRoom: cleanRoomPolicy
     });
     renderEtherPreflight(result.sandboxPreflight);
+    if (!options.dryRun && result.currentStage === STAGE_AWAIT_CI) {
+      await ensureCiPollerAfterCommand(cliContext, ctx.repo, issueValue ?? ctx.issue, {
+        dryRun: options.dryRun,
+        configPath: options.configPath
+      });
+    }
 
     if (result.currentStage === STAGE_INGEST) {
       console.log(`\n${NOTE_INGEST_PENDING}\n`);
