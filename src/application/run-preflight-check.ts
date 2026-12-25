@@ -22,34 +22,87 @@ import {
   IssueNumber,
   StateMachine,
   prAssertsIssueDelivery,
-  branchNameReferencesIssue
+  branchNameReferencesIssue,
+  ETHER_REQUIRED_HALT_TYPE
 } from '../domain';
+import type { EtherPreflightSummary } from '../domain';
 import { GitHubGateway, WorktreeManagerPort, StateRepository } from '../ports';
+import type { CodeLoopConfig } from '../ports';
+import type { EtherSandboxService } from './ether-sandbox-service';
 
 export interface RunPreFlightCheckParams {
   readonly issueNumber?: number | string | null;
   readonly workspaceDir?: string;
   readonly trackerRepo?: string;
+  readonly config?: CodeLoopConfig;
 }
 
 export class RunPreFlightCheckUseCase {
   private readonly githubGateway?: GitHubGateway;
   private readonly worktreeManager?: WorktreeManagerPort;
   private readonly stateRepo?: StateRepository;
+  private readonly etherSandboxService?: EtherSandboxService;
 
   constructor(
     githubGateway?: GitHubGateway,
     worktreeManager?: WorktreeManagerPort,
-    stateRepo?: StateRepository
+    stateRepo?: StateRepository,
+    etherSandboxService?: EtherSandboxService
   ) {
     this.githubGateway = githubGateway;
     this.worktreeManager = worktreeManager;
     this.stateRepo = stateRepo;
+    this.etherSandboxService = etherSandboxService;
   }
 
   public async execute(params: RunPreFlightCheckParams = {}): Promise<PreFlightCheckResult> {
     let rawIssue = params.issueNumber;
     const cwd = params.workspaceDir || process.cwd();
+
+    // Ether sandbox pre-flight diagnostics run on EVERY evaluation (including
+    // the no-issue early return). Absent Ether is non-fatal unless required.
+    let sandboxSummary: EtherPreflightSummary | undefined;
+    if (this.etherSandboxService) {
+      try {
+        sandboxSummary = await this.etherSandboxService.preflight({
+          workspaceDir: cwd,
+          config: params.config
+        });
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        sandboxSummary = {
+          status: 'degraded',
+          edition: null,
+          runtimeStatus: null,
+          runtimeEngine: null,
+          runtimeVersion: null,
+          socketPath: null,
+          rootless: null,
+          arch: null,
+          os: null,
+          version: null,
+          warnings: [`ether_unavailable: ${message}`],
+          errorCode: 'ether_unavailable',
+          errorMessage: message,
+          skippedReason: null,
+          ...(params.config?.sandbox?.ether?.required === true ? { requiredFailure: true } : {})
+        };
+      }
+      if (sandboxSummary.requiredFailure === true) {
+        throw new PreFlightHaltError(
+          sandboxSummary.errorMessage ||
+            sandboxSummary.skippedReason ||
+            'Ether sandbox is required by sandbox.ether.required=true but unavailable.',
+          ETHER_REQUIRED_HALT_TYPE,
+          {
+            issueNumber:
+              rawIssue !== null && rawIssue !== undefined ? String(rawIssue) : undefined
+          }
+        );
+      }
+    }
+    const withSandbox = (result: PreFlightCheckResult): PreFlightCheckResult =>
+      sandboxSummary ? { ...result, sandbox: sandboxSummary } : result;
 
     // Context auto-inference if issue is null/undefined
     if (rawIssue === null || rawIssue === undefined || String(rawIssue).trim() === '') {
@@ -81,9 +134,11 @@ export class RunPreFlightCheckUseCase {
     }
 
     if (rawIssue === null || rawIssue === undefined || String(rawIssue).trim() === '') {
-      return PreFlightCheckEngine.evaluate({
-        issueNumber: null
-      });
+      return withSandbox(
+        PreFlightCheckEngine.evaluate({
+          issueNumber: null
+        })
+      );
     }
 
     const issueId = String(rawIssue).trim();
@@ -193,18 +248,20 @@ export class RunPreFlightCheckUseCase {
               }
             }
 
-            return PreFlightCheckEngine.evaluate({
-              issueNumber: issueId,
-              issueState,
-              prState: 'OPEN',
-              prNumber: pr.number,
-              prBaseBranch: pr.baseRefName,
-              prHeadBranch: pr.headRefName,
-              mergeStateStatus: pr.mergeStateStatus,
-              mergeable: pr.mergeable,
-              prReviewComments,
-              prHasChangesRequested
-            });
+            return withSandbox(
+              PreFlightCheckEngine.evaluate({
+                issueNumber: issueId,
+                issueState,
+                prState: 'OPEN',
+                prNumber: pr.number,
+                prBaseBranch: pr.baseRefName,
+                prHeadBranch: pr.headRefName,
+                mergeStateStatus: pr.mergeStateStatus,
+                mergeable: pr.mergeable,
+                prReviewComments,
+                prHasChangesRequested
+              })
+            );
           }
         }
       } catch (err: unknown) {
@@ -243,6 +300,6 @@ export class RunPreFlightCheckUseCase {
       });
     }
 
-    return result;
+    return withSandbox(result);
   }
 }

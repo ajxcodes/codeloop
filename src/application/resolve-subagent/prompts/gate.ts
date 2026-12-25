@@ -55,6 +55,11 @@ export function buildGateTaskPrompt(deps: PromptBuilderDeps, params: GateTaskPro
     }
   }
 
+  if (params.sandboxHookGuidance && params.sandboxHookGuidance.trim().length > 0) {
+    prompt += `### Ether Sandbox Hook\n`;
+    prompt += `${params.sandboxHookGuidance.trim()}\n\n`;
+  }
+
   if (params.commands && params.commands.length > 0) {
     prompt += `### Target Verification Commands:\n`;
     params.commands.forEach((cmd, idx) => {

@@ -2,8 +2,8 @@ import type { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGatewa
 import type { ImplementationProbe } from '../../application';
 import { InferBaseBranchUseCase, GetNextActionUseCase, AbortPipelineResult } from '../../application';
 import * as fs from 'fs';
-import type { RecordedPullRequest } from '../../domain';
-import { NOTE_WORKTREE_STALE, NOTE_ABORT_NO_WORKTREE_LABEL, STAGE_IMPLEMENT } from '../../domain';
+import type { EtherPreflightSummary, RecordedPullRequest } from '../../domain';
+import { NOTE_WORKTREE_STALE, NOTE_ABORT_NO_WORKTREE_LABEL, STAGE_IMPLEMENT, formatEtherPreflightLines } from '../../domain';
 import * as path from 'path';
 
 /**
@@ -272,6 +272,14 @@ export function renderAbortDryRun(result: AbortPipelineResult): void {
   for (const c of result.containersWouldTerminate) {
     console.log(`    * ${c}`);
   }
+  if (result.etherCleanup) {
+    const cleanup = result.etherCleanup;
+    const planned = cleanup.command ?? 'ether --json prune --all';
+    console.log(`  - Ether cleanup             : [dry-run] would run \`${planned}\` (no Ether mutation)`);
+    for (const error of cleanup.errors) {
+      console.log(`    * Ether cleanup note: ${error}`);
+    }
+  }
   console.log('  - Summary audit checkpoint : SKIPPED (simulated)');
   console.log('');
 }
@@ -334,6 +342,46 @@ export function renderAbortQuarantine(result: AbortPipelineResult): void {
     for (const failed of worktreesQuarantineFailed) {
       console.error(`    * ${failed.worktreePath} — ${failed.error}`);
     }
+  }
+
+  if (result.etherCleanup) {
+    const cleanup = result.etherCleanup;
+    console.log(`  - Ether sandboxes removed  : ${cleanup.removedSandboxes.length}`);
+    for (const sandbox of cleanup.removedSandboxes) {
+      console.log(`    * ${sandbox}`);
+    }
+    console.log(`  - Ether networks removed   : ${cleanup.removedNetworks.length}`);
+    for (const network of cleanup.removedNetworks) {
+      console.log(`    * ${network}`);
+    }
+    const resourceEntries = Object.entries(cleanup.removedResources);
+    if (resourceEntries.length > 0) {
+      console.log(
+        `  - Ether resources removed  : ${resourceEntries
+          .map(([name, count]) => `${name}=${count}`)
+          .join(', ')}`
+      );
+    }
+    if (cleanup.command) {
+      console.log(`  - Ether cleanup command    : ${cleanup.command}`);
+    }
+    for (const error of cleanup.errors) {
+      console.error(`    * Ether cleanup error: ${error}`);
+    }
+  }
+}
+
+/**
+ * Additive non-fatal Ether doctor diagnostics for lifecycle CLI handlers
+ * (issue #608). Absent/skipped Ether stays quiet here; `codeloop ether status`
+ * is the full diagnostics surface.
+ */
+export function renderEtherPreflight(summary?: EtherPreflightSummary | null): void {
+  if (!summary) return;
+  if (summary.status === 'skipped') return;
+  const lines = formatEtherPreflightLines(summary);
+  for (const line of lines) {
+    console.error(line);
   }
 }
 

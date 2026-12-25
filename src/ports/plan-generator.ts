@@ -5,7 +5,7 @@
  * and execution log maintenance.
  */
 
-import type { StageTokenUsageSerialized, TokenSavingsSummary } from '../domain';
+import type { EtherSandboxEvidence, StageTokenUsageSerialized, TokenSavingsSummary } from '../domain';
 
 export interface ScaffoldParams {
   readonly projectRoot?: string;
@@ -84,6 +84,22 @@ export interface SummaryPlanRevision {
   readonly enteredFrom: string | null;
   readonly dispatched: boolean;
   readonly note: string | null;
+}
+
+export interface AbortTeardownMetrics {
+  readonly processesTerminated?: number;
+  readonly terminatedProcessesCount?: number;
+  readonly indexLockRemoved?: boolean;
+  readonly containersTerminated?: number;
+  readonly worktreesQuarantined?: number;
+  readonly worktreesQuarantineFailed?: number;
+  readonly worktreesQuarantineSkipped?: number;
+  /** Ether cleanup counters (issue #608). */
+  readonly removedSandboxes?: number;
+  readonly removedNetworks?: number;
+  readonly removedResources?: Readonly<Record<string, number>>;
+  readonly etherCleanupStatus?: string;
+  readonly etherCleanupOk?: boolean;
 }
 
 export interface SummaryUpdateData {
@@ -208,9 +224,11 @@ export interface SummaryUpdateData {
     readonly stage: string;
     readonly subagent?: string;
     readonly filesTouched?: readonly string[];
-    readonly teardownMetrics?: Record<string, unknown> | string;
+    readonly teardownMetrics?: AbortTeardownMetrics | string;
     readonly reason?: string;
   };
+  /** Additive Ether sandbox evidence line (issue #608). */
+  readonly sandboxEvidence?: EtherSandboxEvidence | null;
   /**
    * Per-stage token usage (issue #604). Tri-state: `undefined` leaves the
    * token sections untouched, `[]` (or `tokenSavings: null`) removes them, and

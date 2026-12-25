@@ -1,6 +1,6 @@
 import { resolveCommandContext } from '../scope';
 import { readPersistedGatePause, synthesiseHumanGatePause, lastHistoryTimestamp } from '../gate-pause';
-import { describeWorktreeTruth, formatStaleWorktreeNote, redactStaleWorktreeArtifacts, buildResumeJsonPayload, renderAbortDryRun, renderAbortQuarantine, printSuppliedPlanSummary, printPlanScaffoldSummary } from '../renderers';
+import { describeWorktreeTruth, formatStaleWorktreeNote, redactStaleWorktreeArtifacts, buildResumeJsonPayload, renderAbortDryRun, renderAbortQuarantine, printSuppliedPlanSummary, printPlanScaffoldSummary, renderEtherPreflight } from '../renderers';
 import { RESUME_COMMAND } from '../parsing';
 import { formatStageBadge } from '../formatting';
 import { persistedHaltExitCode, lifecycleHaltExitCode } from '../runtime-guards';
@@ -439,7 +439,7 @@ export async function runHaltCommand(cliContext: CliCommandContext): Promise<num
 }
 
 export async function runAbortCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, commandExecutor, worktreeManager, planGenerator, options } = cliContext;
+  const { stateRepo, issueValue, commandExecutor, worktreeManager, planGenerator, options, etherSandboxService, config } = cliContext;
 
   console.log('\n🛑 CodeLoop: Initiating Emergency Abort Protocol...');
   // The teardown must run even when the checkpoint is UNREADABLE: a corrupt
@@ -471,7 +471,9 @@ export async function runAbortCommand(cliContext: CliCommandContext): Promise<nu
     force: options.force,
     quarantine: options.quarantine,
     noQuarantine: options.noQuarantine,
-    dryRun: options.dryRun
+    dryRun: options.dryRun,
+    etherSandboxService,
+    config
   });
 
   if (abortResult.dryRun) {
@@ -576,6 +578,7 @@ export async function runDefaultCommand(cliContext: CliCommandContext): Promise<
       planPath: options.planPath,
       planDir: options.planDir
     });
+    renderEtherPreflight(result.sandboxPreflight);
 
     if (result.pausedAtGate === GATE_APPROVAL) {
       const suppliedPlanPath = result.planResult?.suppliedPlanPath ?? null;

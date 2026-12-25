@@ -108,6 +108,8 @@ export interface GateTaskPromptParams {
   /** The smoke checks FROZEN at dispatch (issue #298). */
   readonly smokeProtocol?: SmokeProtocol;
   readonly planIntegrity?: PlanIntegrityVerdict;
+  /** Optional additive Ether sandbox hook guidance (issue #608). */
+  readonly sandboxHookGuidance?: string | null;
 }
 
 export interface ReviewerTaskPromptParams {

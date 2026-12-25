@@ -124,6 +124,20 @@ export interface CiConfig {
   readonly timeoutSeconds?: number;
 }
 
+export interface EtherSandboxConfig {
+  readonly enabled?: boolean;
+  readonly required?: boolean;
+  readonly etherBinary?: string;
+  readonly minVersion?: string;
+  readonly gateHook?: boolean;
+  readonly teardown?: boolean;
+  readonly cloudSignals?: boolean;
+}
+
+export interface SandboxConfig {
+  readonly ether?: EtherSandboxConfig;
+}
+
 export interface CodeLoopConfig {
   readonly runner?: RunnerType;
   readonly opencode?: OpenCodeConfig;
@@ -137,6 +151,7 @@ export interface CodeLoopConfig {
   readonly triage?: TriageConfig;
   readonly ci?: CiConfig;
   readonly routing?: RunnerRoutingConfig;
+  readonly sandbox?: SandboxConfig;
 }
 
 export interface ConfigLoadOptions {

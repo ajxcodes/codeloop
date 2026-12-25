@@ -34,7 +34,8 @@ export function buildGetNextActionUseCase(
     makeInferBaseBranchUseCase,
     critique,
     commandExecutor,
-    options
+    options,
+    etherSandboxService
   } = cliContext;
   return new GetNextActionUseCase(
     repo,
@@ -49,7 +50,8 @@ export function buildGetNextActionUseCase(
     new DetectImplementationDiffUseCase(commandExecutor),
     new FileGateReportRepository({ workspaceDir: options.workspaceDir || process.cwd() }),
     new FileWorkspaceMutationProbe(commandExecutor),
-    new CliCiLogDistiller({ commandExecutor })
+    new CliCiLogDistiller({ commandExecutor }),
+    etherSandboxService
   );
 }
 

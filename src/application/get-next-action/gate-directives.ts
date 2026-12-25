@@ -135,6 +135,14 @@ export async function buildQualityGateDirective(runner: GetNextActionRunner, ctx
   const commandPlan = verification.commandPlan;
   const commands = commandPlan.commands.map((command) => command.command);
 
+  const sandboxHookGuidance = runner.etherSandboxService
+    ? await runner.etherSandboxService.buildGateHookGuidance({
+        workspaceDir: verification.cwd,
+        worktreeId: String(activeIssue ?? sm.worktree?.taskId ?? ''),
+        config
+      })
+    : null;
+
   const prompt = runner.resolveSubagentUseCase.buildGateTaskPrompt({
     issueNumber: activeIssue,
     workspaceDir: workspace,
@@ -149,7 +157,8 @@ export async function buildQualityGateDirective(runner: GetNextActionRunner, ctx
     requiredLint: commandPlan.lintRequired,
     composition: commandPlan.composition,
     smokeProtocol: verification.smoke,
-    planIntegrity: verification.integrity
+    planIntegrity: verification.integrity,
+    sandboxHookGuidance
   });
 
   const invocationPayload: SubagentInvocationPayload = {

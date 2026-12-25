@@ -16,5 +16,6 @@ module.exports = {
   ...require('./critique.ts'),
   ...require('./confirmation-prompt.ts'),
   ...require('./detect-implementation-diff.ts'),
-  ...require('./event-ledger.ts')
+  ...require('./event-ledger.ts'),
+  ...require('./ether-sandbox.ts')
 };

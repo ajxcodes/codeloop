@@ -15,8 +15,10 @@ import {
   WorktreeManagerPort,
   PlanGeneratorPort
 } from '../ports';
+import type { CodeLoopConfig } from '../ports';
 import {
   StateMachineSnapshot,
+  EtherCleanupSummary,
   isSamePath,
   isPathInsideRoot,
   NOTE_ABORT_QUARANTINE_DISABLED,
@@ -26,6 +28,7 @@ import {
   NOTE_ABORT_WORKTREE_NOT_REGISTERED
 } from '../domain';
 import { recordedWorktreePath } from './signal-policy';
+import type { EtherSandboxService } from './ether-sandbox-service';
 
 export interface AbortPipelineParams {
   readonly workspaceDir?: string;
@@ -52,6 +55,9 @@ export interface AbortPipelineParams {
   readonly dryRun?: boolean;
   /** Injectable cwd (defaults to `process.cwd()`) so the skip-cwd guard is testable. */
   readonly currentDir?: string;
+  /** Optional Ether sandbox provider integration (issue #608). */
+  readonly etherSandboxService?: EtherSandboxService;
+  readonly config?: CodeLoopConfig;
 }
 
 /** One worktree the abort relocated, with the reference needed to restore it. */
@@ -89,6 +95,11 @@ export interface AbortPipelineResult {
   readonly worktreesWouldQuarantine: string[];
   /** Container identifiers a real abort would have removed (#248 dry run only). */
   readonly containersWouldTerminate: string[];
+  /** Ether orphan-cleanup report (issue #608). */
+  readonly removedSandboxes: string[];
+  readonly removedNetworks: string[];
+  readonly removedResources: Record<string, number>;
+  readonly etherCleanup?: EtherCleanupSummary;
 }
 
 export class AbortPipelineUseCase {
@@ -159,10 +170,39 @@ export class AbortPipelineUseCase {
     const worktreeScopePath = quarantine.scopePath;
     const worktreesWouldQuarantine = quarantine.wouldQuarantine;
 
-    // 4. Container Sandbox Teardown (Docker / Podman)
+    // 4. Ether orphan cleanup delegation (issue #608). This is the ONLY path
+    // allowed to fall back to a broad `prune --all`. When Ether owns cleanup
+    // (status !== 'skipped'), the legacy codeloop-sandbox-* sweep is skipped.
+    let etherCleanup: EtherCleanupSummary | undefined;
+    let removedSandboxes: string[] = [];
+    let removedNetworks: string[] = [];
+    let removedResources: Record<string, number> = {};
+    if (params.etherSandboxService) {
+      try {
+        const cleanup = await params.etherSandboxService.cleanupOrphans({
+          workspaceDir: workspace || params.currentDir || process.cwd(),
+          dryRun,
+          config: params.config
+        });
+        if (cleanup.status !== 'skipped') {
+          etherCleanup = cleanup;
+          removedSandboxes = [...cleanup.removedSandboxes];
+          removedNetworks = [...cleanup.removedNetworks];
+          removedResources = { ...cleanup.removedResources };
+        }
+      } catch {
+        // Ether cleanup must never fail the emergency abort.
+        etherCleanup = undefined;
+      }
+    }
+
+    // 4b. Container Sandbox Teardown (Docker / Podman): legacy fallback only
+    // when Ether cleanup is unavailable or skipped.
     const containersTerminated: string[] = [];
     const containersWouldTerminate: string[] = [];
-    await this.cleanupContainers(containersTerminated, containersWouldTerminate, dryRun);
+    if (etherCleanup === undefined || etherCleanup.status === 'skipped') {
+      await this.cleanupContainers(containersTerminated, containersWouldTerminate, dryRun);
+    }
 
     // 5. Audit Checkpoint in Summary
     let auditLogged = false;
@@ -198,7 +238,16 @@ export class AbortPipelineUseCase {
               containersTerminated: containersTerminated.length,
               worktreesQuarantined: worktreesQuarantined.length,
               worktreesQuarantineFailed: worktreesQuarantineFailed.length,
-              worktreesQuarantineSkipped: worktreesQuarantineSkipped.length
+              worktreesQuarantineSkipped: worktreesQuarantineSkipped.length,
+              ...(etherCleanup
+                ? {
+                    removedSandboxes: etherCleanup.removedSandboxes.length,
+                    removedNetworks: etherCleanup.removedNetworks.length,
+                    removedResources: etherCleanup.removedResources,
+                    etherCleanupStatus: etherCleanup.status,
+                    etherCleanupOk: etherCleanup.ok
+                  }
+                : {})
             },
             reason: params.reason || (params.force ? 'Forced Emergency Abort' : 'Emergency Abort Signal Received')
           }
@@ -223,7 +272,11 @@ export class AbortPipelineUseCase {
       durationMs,
       dryRun,
       worktreesWouldQuarantine,
-      containersWouldTerminate
+      containersWouldTerminate,
+      removedSandboxes,
+      removedNetworks,
+      removedResources,
+      ...(etherCleanup ? { etherCleanup } : {})
     };
   }
 
