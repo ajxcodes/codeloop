@@ -5,6 +5,8 @@
  */
 
 import {
+  IngestConfig,
+  IngestSourceConfig,
   ModelTierName,
   ResolvedRunnerRoute,
   RunnerRoutingConfig,
@@ -12,7 +14,7 @@ import {
   SubagentRoleName
 } from '../domain';
 
-export type { RunnerType };
+export type { IngestConfig, IngestSourceConfig, RunnerType };
 
 export interface ModelRoutingConfig {
   readonly planner: string;
@@ -152,6 +154,7 @@ export interface CodeLoopConfig {
   readonly ci?: CiConfig;
   readonly routing?: RunnerRoutingConfig;
   readonly sandbox?: SandboxConfig;
+  readonly ingest?: IngestConfig;
 }
 
 export interface ConfigLoadOptions {

@@ -7,7 +7,7 @@ import { persistedHaltExitCode, lifecycleHaltExitCode } from '../runtime-guards'
 import { InitProjectUseCase, ResetPipelineUseCase, ResumePipelineUseCase, HaltPipelineUseCase, AbortPipelineUseCase, TransitionStageUseCase } from '../../../application';
 import { FileProjectScaffolder, FileGateReportRepository, FileSourceReader } from '../../../infrastructure';
 import { buildGetNextActionUseCase } from '../next-action-factory';
-import { EXIT_CODE_SUCCESS, GATE_CIRCUIT_BREAKER, EXIT_CODE_FAILURE, EXIT_CODE_QUOTA_EXHAUSTED, QUOTA_RESUME_COMMAND, STAGES, StageName, MODE_STANDARD, GATE_APPROVAL, STAGE_APPROVAL, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_GATES_VACUOUS_STANDARD, VERDICT_SKIPPED, GATE_COMMIT, STAGE_COMMIT, STAGE_COMPLETED, MilestoneSealedError } from '../../../domain';
+import { EXIT_CODE_SUCCESS, GATE_CIRCUIT_BREAKER, EXIT_CODE_FAILURE, EXIT_CODE_QUOTA_EXHAUSTED, QUOTA_RESUME_COMMAND, STAGES, StageName, MODE_STANDARD, GATE_APPROVAL, STAGE_APPROVAL, STAGE_INGEST, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_INGEST_PENDING, NOTE_GATES_VACUOUS_STANDARD, VERDICT_SKIPPED, GATE_COMMIT, STAGE_COMMIT, STAGE_COMPLETED, MilestoneSealedError } from '../../../domain';
 import { paint } from '../../color-policy';
 import type { CliCommandContext } from '../context';
 
@@ -574,11 +574,17 @@ export async function runDefaultCommand(cliContext: CliCommandContext): Promise<
       skipDiscovery: options.skipDiscovery,
       worktree: options.noWorktree ? false : true,
       noSync: options.noSync,
+      noIngest: options.noIngest,
       baseBranch: options.baseBranch || undefined,
       planPath: options.planPath,
       planDir: options.planDir
     });
     renderEtherPreflight(result.sandboxPreflight);
+
+    if (result.currentStage === STAGE_INGEST) {
+      console.log(`\n${NOTE_INGEST_PENDING}\n`);
+      return EXIT_CODE_SUCCESS;
+    }
 
     if (result.pausedAtGate === GATE_APPROVAL) {
       const suppliedPlanPath = result.planResult?.suppliedPlanPath ?? null;

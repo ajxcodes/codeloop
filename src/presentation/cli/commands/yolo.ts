@@ -36,6 +36,7 @@ export async function runYoloCommand(cliContext: CliCommandContext): Promise<num
       planDir: options.planDir,
       worktree: options.noWorktree ? false : true,
       noSync: options.noSync,
+      noIngest: options.noIngest,
       baseBranch: options.baseBranch || undefined,
       interactive: promptsAllowed
     });

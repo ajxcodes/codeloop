@@ -62,6 +62,27 @@ export interface PlanningTaskPromptParams {
   readonly planPath?: string | null;
   readonly containerRuntime?: 'podman' | 'docker' | null;
   readonly buildDetector?: BuildDetectorPort;
+  /** Completed per-source ingest digests (issue #609); absent renders nothing. */
+  readonly ingestDigests?: readonly {
+    readonly source: string;
+    readonly type: string;
+    readonly path: string;
+    readonly content: string;
+  }[] | null;
+}
+
+/** Parameters for an isolated per-source ingest operator (issue #609). */
+export interface IngestTaskPromptParams {
+  readonly sourceName: string;
+  readonly sourceType: 'mcp' | 'cli';
+  readonly instruction: string;
+  readonly server?: string;
+  readonly resources?: readonly string[];
+  readonly output?: string;
+  readonly issueNumber?: number | string | null;
+  readonly repo?: string | null;
+  readonly title?: string | null;
+  readonly digestPathPreview?: string;
 }
 
 export interface ImplementationTaskPromptParams {

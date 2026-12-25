@@ -17,6 +17,20 @@ export interface CliOptions {
   staged: boolean;
   worktree: boolean;
   noWorktree: boolean;
+  /** Explicit opt-out of configured inbound ingest (issue #609). */
+  noIngest: boolean;
+  /** `--ingest-source <name>` (issue #609). */
+  ingestSource: string | null;
+  /** True when `--ingest-source` was PRESENT, whether or not it carried a value. */
+  ingestSourceRequested: boolean;
+  /** `--ingest-status <status>` (issue #609). */
+  ingestStatus: string | null;
+  /** True when `--ingest-status` was PRESENT, whether or not it carried a value. */
+  ingestStatusRequested: boolean;
+  /** `--digest-file <path|->` (issue #609). */
+  digestFile: string | null;
+  /** True when `--digest-file` was PRESENT, whether or not it carried a value. */
+  digestFileRequested: boolean;
   /**
    * Issue #514 AC3: skip the automatic collector sync before implementation.
    * `codeloop implement --no-sync` must not wait on a full merged-PR walk.

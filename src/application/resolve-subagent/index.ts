@@ -28,5 +28,6 @@ export type {
   ImplementationTaskPromptParams,
   GateTaskPromptParams,
   ReviewerTaskPromptParams,
-  TriageTaskPromptParams
+  TriageTaskPromptParams,
+  IngestTaskPromptParams
 } from './types';

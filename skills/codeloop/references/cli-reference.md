@@ -3,6 +3,29 @@
 Expanded operational detail moved out of [`SKILL.md`](../SKILL.md). The
 command table in `SKILL.md` remains the cheatsheet.
 
+## Inbound Ingest Stage (`INGEST`)
+
+When `.codeloop/config.json` declares `ingest.enabled: true` with one or more
+`mcp` or read-only `cli` sources, a fresh `INITIALIZED` run enters `INGEST`
+before `DISCOVERY`/`PLAN`. `codeloop next` fans out one isolated operator per
+source, bounded by `circuitBreakers.maxConcurrentSubagents`; `mcp` operators run
+with read-only MCP tools and `enable_write_tools: false`, and `cli` commands run
+argv-only through `CommandExecutorPort` with the bounded, redacted stdout given
+only to the isolated distiller.
+
+The root orchestrator files each operator's `INGEST_DIGEST:` output with
+`codeloop ingest --issue <n> --ingest-source <name> --ingest-status
+COMPLETED|FAILED|SKIPPED [--digest-file <path|->] [--reason <text>]
+[--usage-file <path|->] [--title <text>] [--json] [--dry-run]`; list mode
+(`codeloop ingest --issue <n> --json`) is read-only. `ingest` is root-only and
+legal only at `INGEST`. Omitting `ingest`, disabling it, or passing
+`--no-ingest` on `plan`/`implement`/`yolo`/default preserves the existing
+`INITIALIZED -> DISCOVERY/PLAN` flow. Completed digests are wired read-only into
+`DISCOVERY` and `PLAN` prompts as `### Ingest Digests (Read-Only External
+Context)`; raw CLI stdout never reaches downstream prompts. Per-source status is
+surfaced by `codeloop status` (text and `--json`) and the `## Ingest Sources`
+section of `Summary.md`.
+
 ## Cross-Repo Issue Migration
 
 `codeloop migrate-issue` is the first-class, typed, tested replacement for the

@@ -7,7 +7,7 @@
  * Pure domain entity: 100% free of filesystem, child processes, or network I/O.
  */
 
-import { StageName, STAGE_INITIALIZED, STAGE_APPROVAL, STAGE_COMPLETED, STAGE_DISCOVERY, STAGE_PLAN, STAGE_IMPLEMENT, STAGE_REVIEW, STAGE_TRIAGE } from '../lifecycle-stages';
+import { StageName, STAGE_INITIALIZED, STAGE_INGEST, STAGE_APPROVAL, STAGE_COMPLETED, STAGE_DISCOVERY, STAGE_PLAN, STAGE_IMPLEMENT, STAGE_REVIEW, STAGE_TRIAGE } from '../lifecycle-stages';
 import { ExecutionMode, MODE_PLAN, MODE_STANDARD, EXECUTION_MODES } from '../execution-modes';
 import { STATE_SCHEMA_VERSION, HUMAN_WAIT_GATES } from '../vocabulary';
 import { Stage } from '../value-objects/stage';
@@ -48,6 +48,10 @@ import {
   TokenSavingsSummary
 } from '../value-objects/token-usage';
 import { StageLease, StageLeaseSerialized } from '../value-objects/stage-lease';
+import {
+  IngestSourceRecord,
+  hydrateIngestSourceRecords
+} from '../value-objects/ingest';
 import { InvalidTransitionError, ValidationError } from '../errors';
 
 export interface StateHistoryEntry {
@@ -66,6 +70,7 @@ export interface StateHistoryEntry {
  */
 const PLAN_PHASE_STAGES: ReadonlySet<string> = new Set<string>([
   STAGE_INITIALIZED,
+  STAGE_INGEST,
   STAGE_DISCOVERY,
   STAGE_PLAN,
   STAGE_APPROVAL
@@ -206,6 +211,11 @@ export interface StateMachineSnapshot {
    */
   readonly tokenLedger?: readonly StageTokenUsageSerialized[] | null;
   /**
+   * Per-source inbound ingest state (issue #609). OPTIONAL and written ONLY
+   * when non-empty, so legacy checkpoints serialize byte-identically.
+   */
+  readonly ingestSources?: readonly IngestSourceRecord[] | null;
+  /**
    * The currently active stage dispatch lease (issue #606). OPTIONAL and
    * omitted when absent so legacy checkpoints serialize byte-identically.
    */
@@ -246,6 +256,8 @@ export interface StateStatusSummary {
   readonly planEmptyParkCount: number;
   readonly tokenLedger: readonly StageTokenUsageSerialized[];
   readonly tokenSavings: TokenSavingsSummary;
+  /** Always present; legacy checkpoints report `[]` (issue #609). */
+  readonly ingestSources: readonly IngestSourceRecord[];
 }
 
 export class StateMachine {
@@ -285,6 +297,7 @@ export class StateMachine {
   private _planBaselineSnapshot: PlanBaselineSnapshot | null;
   private _approvedPlanSnapshot: ApprovedPlanSnapshot | null;
   private _tokenLedger: TaskTokenLedger;
+  private _ingestSources: IngestSourceRecord[];
   private _activeLease: StageLease | null;
   private _leaseAbandonCount = 0;
 
@@ -325,6 +338,7 @@ export class StateMachine {
     planBaselineSnapshot?: PlanBaselineSnapshot | null;
     approvedPlanSnapshot?: ApprovedPlanSnapshot | null;
     tokenLedger?: TaskTokenLedger | readonly (StageTokenUsage | StageTokenUsageSerialized | unknown)[] | null;
+    ingestSources?: readonly IngestSourceRecord[] | null;
     activeLease?: StageLease | StageLeaseSerialized | null;
     leaseAbandonCount?: number;
   } = {}) {
@@ -410,6 +424,7 @@ export class StateMachine {
       options.tokenLedger instanceof TaskTokenLedger
         ? new TaskTokenLedger(options.tokenLedger.entries)
         : new TaskTokenLedger(options.tokenLedger ?? null);
+    this._ingestSources = hydrateIngestSourceRecords(options.ingestSources);
     // Malformed persisted leases hydrate as null (fail-safe legacy behaviour).
     this._activeLease = StageLease.fromJSON(options.activeLease ?? null);
     this._leaseAbandonCount =
@@ -554,6 +569,38 @@ export class StateMachine {
   /** The recorded per-stage token usage entries (issue #604). */
   public get tokenLedger(): readonly StageTokenUsage[] {
     return this._tokenLedger.entries;
+  }
+
+  /** The per-source inbound ingest records (issue #609). */
+  public get ingestSources(): readonly IngestSourceRecord[] {
+    return Object.freeze([...this._ingestSources]);
+  }
+
+  /** Replaces the per-source ingest records, preserving configured order. */
+  public setIngestSources(records: readonly IngestSourceRecord[] | null | undefined): void {
+    this._ingestSources = hydrateIngestSourceRecords(records);
+    this._updatedAt = new Date().toISOString();
+  }
+
+  /** Records/replaces one source's ingest state by name (issue #609). */
+  public recordIngestSource(record: IngestSourceRecord): void {
+    if (!record || typeof record !== 'object') {
+      throw new ValidationError('ingestSource', record, 'Ingest source record must be an object.');
+    }
+    const normalized = hydrateIngestSourceRecords([{ ...record, updatedAt: record.updatedAt || new Date().toISOString() }]);
+    if (normalized.length === 0) {
+      throw new ValidationError('ingestSource', record, 'Ingest source record is malformed.');
+    }
+    const stored = normalized[0];
+    const index = this._ingestSources.findIndex((entry) => entry.name === stored.name);
+    if (index === -1) {
+      this._ingestSources = [...this._ingestSources, stored];
+    } else {
+      const next = [...this._ingestSources];
+      next[index] = stored;
+      this._ingestSources = next;
+    }
+    this._updatedAt = new Date().toISOString();
   }
 
   /** Cumulative measured tokens (`Σ inputTokens + outputTokens`). */
@@ -1132,6 +1179,11 @@ export class StateMachine {
     if (target.value === STAGE_REVIEW) {
       this._reviewDispatchCount = 0;
     }
+    // Entering INGEST starts a fresh per-source round; leaving INGEST keeps
+    // the records so DISCOVERY/PLAN and `status` retain them (issue #609).
+    if (target.value === STAGE_INGEST) {
+      this._ingestSources = [];
+    }
     // Same rule for the two early-stage dispatch records (issue #292): a
     // transition INTO the stage starts a fresh round.
     if (target.value === STAGE_DISCOVERY) {
@@ -1236,6 +1288,7 @@ export class StateMachine {
     this._planBaselineSnapshot = null;
     this._approvedPlanSnapshot = null;
     this._tokenLedger = new TaskTokenLedger();
+    this._ingestSources = [];
     this._activeLease = null;
     this._leaseAbandonCount = 0;
     this._updatedAt = now;
@@ -1276,7 +1329,8 @@ export class StateMachine {
       implementationDispatchCount: this._implementationDispatchCount,
       planEmptyParkCount: this._planEmptyParkCount,
       tokenLedger: this._tokenLedger.toJSON(),
-      tokenSavings: this._tokenLedger.savings
+      tokenSavings: this._tokenLedger.savings,
+      ingestSources: Object.freeze([...this._ingestSources])
     };
   }
 
@@ -1338,6 +1392,11 @@ export class StateMachine {
       // token usage serializes byte-identically to the pre-#604 checkpoint.
       ...(this._tokenLedger.size > 0
         ? { tokenLedger: Object.freeze(this._tokenLedger.toJSON()) }
+        : {}),
+      // Issue #609: written ONLY when non-empty, so legacy checkpoints stay
+      // byte-identical.
+      ...(this._ingestSources.length > 0
+        ? { ingestSources: Object.freeze([...this._ingestSources]) }
         : {}),
       // Issue #606: written ONLY when present/non-zero, so legacy checkpoints
       // serialize byte-identically until a lease is actually acquired.
@@ -1455,6 +1514,7 @@ export class StateMachine {
       // A legacy checkpoint has no `tokenLedger` key: it loads as an empty
       // ledger; malformed entries are dropped by the ledger hydrator (#604).
       tokenLedger: snapshot.tokenLedger ?? null,
+      ingestSources: snapshot.ingestSources ?? null,
       // Legacy checkpoints load as no lease / zero abandonments (#606).
       activeLease: snapshot.activeLease ?? null,
       leaseAbandonCount:

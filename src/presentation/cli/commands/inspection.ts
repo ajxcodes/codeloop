@@ -142,6 +142,7 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
     const triageEntry = TriageEntry.fromJSON(result.resolvedSnapshot?.triageEntry);
     const SIMPLE_STEPS: Record<string, string> = {
       INITIALIZED: 'Initialized',
+      INGEST: 'Ingest',
       DISCOVERY: 'Discovery',
       PLAN: 'Plan',
       APPROVAL: 'Approval',
@@ -258,6 +259,8 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
             // for CodeDeck; always present (legacy checkpoints report []/zeros).
             tokenLedger: result.status.tokenLedger,
             tokenSavings: result.status.tokenSavings,
+            // Issue #609: per-source ingest status always present (legacy []).
+            ingestSources: result.status.ingestSources,
             ...(options.simple ? { simple: { step: simpleStep, flag: simpleFlag } } : {}),
             pendingProposal,
             lastTriageApproval,
@@ -285,7 +288,8 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
               updatedAt: task.status.updatedAt,
               stateFilePath: task.stateFilePath ?? null,
               tokenLedger: task.status.tokenLedger,
-              tokenSavings: task.status.tokenSavings
+              tokenSavings: task.status.tokenSavings,
+              ingestSources: task.status.ingestSources
             })),
             skippedCorrupt: result.skippedCorrupt.map((skipped) => ({
               issue: skipped.issue,
@@ -431,6 +435,17 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
       console.log(
         `Context-Isolation Savings: ${result.status.tokenSavings.contextIsolationSavedTokens} tokens (estimated saved: $${result.status.tokenSavings.estimatedSavedUsd.toFixed(6)})`
       );
+    }
+
+    if (result.status.ingestSources.length > 0) {
+      console.log('Ingest Sources:');
+      for (const source of result.status.ingestSources) {
+        const target =
+          source.status === 'COMPLETED'
+            ? (source.digestPath ?? '-')
+            : (source.error ?? '-');
+        console.log(`  - ${source.name} (${source.type}) ${source.status} — ${target}`);
+      }
     }
 
     if (result.activeTasks && result.activeTasks.length > 0) {

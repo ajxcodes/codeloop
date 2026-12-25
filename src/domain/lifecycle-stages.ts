@@ -17,6 +17,8 @@ export const STAGE_NONE = 'NONE' as const;
 
 export const STAGE_INITIALIZED = 'INITIALIZED' as const;
 
+export const STAGE_INGEST = 'INGEST' as const;
+
 export const STAGE_DISCOVERY = 'DISCOVERY' as const;
 
 export const STAGE_PLAN = 'PLAN' as const;
@@ -40,6 +42,7 @@ export const STAGE_TRIAGE = 'TRIAGE' as const;
 
 export const STAGES = Object.freeze({
   INITIALIZED: STAGE_INITIALIZED,
+  INGEST: STAGE_INGEST,
   DISCOVERY: STAGE_DISCOVERY,
   PLAN: STAGE_PLAN,
   APPROVAL: STAGE_APPROVAL,
@@ -73,7 +76,8 @@ export type StageName = typeof STAGES[keyof typeof STAGES];
  * `src/application/lifecycle-reentry-policy.ts` and issue #237.
  */
 export const ALLOWED_TRANSITIONS: Readonly<Record<StageName, readonly StageName[]>> = Object.freeze({
-  [STAGE_INITIALIZED]: Object.freeze([STAGE_DISCOVERY, STAGE_PLAN, STAGE_TRIAGE]),
+  [STAGE_INITIALIZED]: Object.freeze([STAGE_INGEST, STAGE_DISCOVERY, STAGE_PLAN, STAGE_TRIAGE]),
+  [STAGE_INGEST]: Object.freeze([STAGE_DISCOVERY, STAGE_PLAN, STAGE_TRIAGE]),
   [STAGE_DISCOVERY]: Object.freeze([STAGE_PLAN, STAGE_TRIAGE]),
   [STAGE_PLAN]: Object.freeze([STAGE_APPROVAL, STAGE_IMPLEMENT, STAGE_TRIAGE]), // IMPLEMENT allowed only in YOLO mode
   [STAGE_APPROVAL]: Object.freeze([STAGE_IMPLEMENT, STAGE_PLAN, STAGE_TRIAGE]), // PLAN allowed if re-planning requested
@@ -121,6 +125,7 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<StageName, readonly StageName[
  */
 export const LIFECYCLE_STAGE_ORDER: readonly StageName[] = Object.freeze([
   STAGE_INITIALIZED,
+  STAGE_INGEST,
   STAGE_DISCOVERY,
   STAGE_PLAN,
   STAGE_APPROVAL,

@@ -12,6 +12,7 @@
 import {
   StateMachine,
   STAGE_INITIALIZED,
+  STAGE_INGEST,
   STAGE_DISCOVERY,
   STAGE_PLAN,
   STAGE_APPROVAL,
@@ -21,6 +22,9 @@ import {
   ExecutionMode,
   NOTE_INITIATED_DISCOVERY_RCA,
   NOTE_GENERATING_SPECS,
+  NOTE_INGEST_PENDING,
+  isIngestActive,
+  configuredIngestSourceRecords,
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   NOTE_AWAITING_REVIEW,
   NOTE_REOPENED_PLAN_FROM_IMPLEMENT,
@@ -78,6 +82,7 @@ import {
   resolveDiscoveryReentry,
   resolvePlanEntry
 } from './lifecycle-reentry-policy';
+import { summaryTokenFields } from './summary-token-fields';
 
 export interface StartPlanningParams {
   readonly mode?: ExecutionMode;
@@ -102,6 +107,8 @@ export interface StartPlanningParams {
    * same contract as `implement --no-sync`.
    */
   readonly noSync?: boolean;
+  /** Explicit opt-out of configured inbound ingest (issue #609). */
+  readonly noIngest?: boolean;
   /**
    * Issue #533 AC2: where the sync progress/skip/failure lines go; omitted
    * means `console.error`, so stdout stays the report.
@@ -601,7 +608,15 @@ export class StartPlanningUseCase {
           } satisfies PlanEntryDecision;
         }
       }
-      if (planEntry.stage === STAGE_PLAN) {
+      if (isIngestActive(config, { noIngest: params.noIngest }) && suppliedPlanPath === null) {
+        const ingestConfigSources = config.ingest?.sources ?? [];
+        sm.transition(STAGE_INGEST, {
+          note: NOTE_INGEST_PENDING,
+          ingestNextStage: planEntry.stage === STAGE_PLAN ? STAGE_PLAN : STAGE_DISCOVERY,
+          ingestSources: ingestConfigSources.map((source) => source.name)
+        });
+        sm.setIngestSources(configuredIngestSourceRecords(ingestConfigSources));
+      } else if (planEntry.stage === STAGE_PLAN) {
         sm.transition(STAGE_PLAN, {
           note: NOTE_GENERATING_SPECS,
           entryStage: STAGE_PLAN,
@@ -791,7 +806,12 @@ export class StartPlanningUseCase {
         // Issue #376 (AC14): the round each row belongs to.
         const discoveryRound = resolveStageRound(sm.history, STAGE_DISCOVERY);
         const planningRound = resolveStageRound(sm.history, STAGE_PLAN);
-        if (sm.currentStage === STAGE_DISCOVERY) {
+        if (sm.currentStage === STAGE_INGEST) {
+          this.planGenerator.updateSummaryLog(summaryPath, {
+            ingestSources: sm.ingestSources,
+            ...summaryTokenFields(sm)
+          });
+        } else if (sm.currentStage === STAGE_DISCOVERY) {
           this.planGenerator.updateSummaryLog(summaryPath, {
             stage: SUMMARY_STAGE_DISCOVERY,
             subagent: discoveryDef.name,

@@ -243,6 +243,17 @@ export const COMMAND_REBUILD_STATE = 'rebuild-state' as const;
 /** Per-stage token usage ingestion for task checkpoints (issue #604). */
 export const COMMAND_USAGE = 'usage' as const;
 
+/** Per-source inbound context ingest filing (issue #609). */
+export const COMMAND_INGEST = 'ingest' as const;
+
+export const FLAG_NO_INGEST = '--no-ingest' as const;
+
+export const FLAG_INGEST_SOURCE = '--ingest-source' as const;
+
+export const FLAG_INGEST_STATUS = '--ingest-status' as const;
+
+export const FLAG_DIGEST_FILE = '--digest-file' as const;
+
 /** Stage lease inspection and heartbeat renewal (issue #606). */
 export const COMMAND_LEASE = 'lease' as const;
 
@@ -414,6 +425,7 @@ export const CLI_COMMANDS = Object.freeze({
   VERIFY: COMMAND_VERIFY,
   REBUILD_STATE: COMMAND_REBUILD_STATE,
   USAGE: COMMAND_USAGE,
+  INGEST: COMMAND_INGEST,
   LEASE: COMMAND_LEASE,
   ETHER: COMMAND_ETHER,
   MIGRATE_ISSUE: COMMAND_MIGRATE_ISSUE,

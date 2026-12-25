@@ -36,6 +36,10 @@
     "graceSeconds": 30,
     "timeoutSeconds": 900
   },
+  "ingest": {
+    "enabled": false,
+    "sources": []
+  },
   "sandbox": {
     "ether": {
       "enabled": true,

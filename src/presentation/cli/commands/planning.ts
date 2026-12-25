@@ -2,7 +2,7 @@ import { resolveCommandContext } from '../scope';
 import { persistedHaltExitCode, lifecycleHaltExitCode } from '../runtime-guards';
 import { printSuppliedPlanSummary, printPlanScaffoldSummary, renderEtherPreflight } from '../renderers';
 import { formatStageBadge } from '../formatting';
-import { MODE_PLAN, STAGE_INITIALIZED, STAGE_DISCOVERY, STAGE_PLAN, GATE_APPROVAL, STAGE_APPROVAL, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, EXIT_CODE_SUCCESS, MilestoneSealedError, EXIT_CODE_FAILURE, MODE_IMPLEMENT, STAGE_IMPLEMENT } from '../../../domain';
+import { MODE_PLAN, STAGE_INITIALIZED, STAGE_INGEST, STAGE_DISCOVERY, STAGE_PLAN, GATE_APPROVAL, STAGE_APPROVAL, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_INGEST_PENDING, EXIT_CODE_SUCCESS, MilestoneSealedError, EXIT_CODE_FAILURE, MODE_IMPLEMENT, STAGE_IMPLEMENT } from '../../../domain';
 import type { CliCommandContext } from '../context';
 
 export async function runPlanCommand(cliContext: CliCommandContext): Promise<number> {
@@ -26,6 +26,7 @@ export async function runPlanCommand(cliContext: CliCommandContext): Promise<num
       // The progress channel is stderr because plan's stdout is the
       // operator report and `--json` consumers may parse it.
       noSync: options.noSync,
+      noIngest: options.noIngest,
       onProgress: (message) => console.error(message),
       interactive: promptsAllowed
     });
@@ -84,6 +85,7 @@ export async function runPlanCommand(cliContext: CliCommandContext): Promise<num
     const enteredAtDiscoveryWork =
       previousStage === null ||
       previousStage === STAGE_INITIALIZED ||
+      previousStage === STAGE_INGEST ||
       previousStage === STAGE_DISCOVERY;
     const plannerIsNextActionable =
       stageAfterThisRun === STAGE_PLAN &&
@@ -150,6 +152,8 @@ export async function runPlanCommand(cliContext: CliCommandContext): Promise<num
     } else if (result.pausedAtGate === GATE_APPROVAL) {
       console.log(`🛑 Paused at ${formatStageBadge(STAGE_APPROVAL)} gate.`);
       console.log(`Review artifacts in artifacts/plans/ and run 'codeloop implement' to continue.\n`);
+    } else if (result.currentStage === STAGE_INGEST) {
+      console.log(`\n${NOTE_INGEST_PENDING}\n`);
     } else if (result.planResult?.discoveryParked === true) {
       // Issue #237, finding 3: a parked re-entry looks exactly like a
       // successful advance (`currentStage` is still DISCOVERY), so without
@@ -199,6 +203,7 @@ export async function runImplementCommand(cliContext: CliCommandContext): Promis
       dryRun: options.dryRun,
       worktree: options.noWorktree ? false : true,
       noSync: options.noSync,
+      noIngest: options.noIngest,
       baseBranch: options.baseBranch || undefined,
       planPath: options.planPath,
       planDir: options.planDir,

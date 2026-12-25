@@ -21,6 +21,7 @@ import {
   COMMAND_PLAN,
   COMMAND_REVIEW,
   COMMAND_YOLO,
+  COMMAND_INGEST,
   FLAG_COMMIT_AFTER,
   FLAG_CONFIG,
   FLAG_CRITIQUE_REPORT,
@@ -60,11 +61,15 @@ import {
   FLAG_WORKTREE,
   FLAG_YES,
   FLAG_YES_SHORT,
-  FLAG_YOLO
+  FLAG_YOLO,
+  FLAG_NO_INGEST,
+  FLAG_INGEST_SOURCE,
+  FLAG_INGEST_STATUS,
+  FLAG_DIGEST_FILE
 } from '../domain';
 
 /**
- * Every long flag this build recognises (67 entries).
+ * Every long flag this build recognises (71 entries).
  *
  * The verdict flags come from their domain constants (issue #269) rather than
  * being re-typed here; `--critique-report` is the hermetic Tier 1 evidence
@@ -86,10 +91,13 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   '--create-pr',
   FLAG_CRITIQUE_REPORT,
   '--dest',
+  FLAG_DIGEST_FILE,
   FLAG_DRY_RUN,
   '--feedback',
   FLAG_FORCE,
   FLAG_HELP,
+  FLAG_INGEST_SOURCE,
+  FLAG_INGEST_STATUS,
   FLAG_ISSUE,
   '--issues',
   FLAG_JSON,
@@ -102,6 +110,7 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   '--milestone',
   '--model',
   '--no-comments',
+  FLAG_NO_INGEST,
   '--no-quarantine',
   '--no-signal-abort',
   '--no-sync',
@@ -157,7 +166,7 @@ export const KNOWN_SHORT_FLAGS: readonly string[] = Object.freeze([
   '-d'
 ]);
 
-/** The union, frozen: 67 long + 8 short = 75. */
+/** The union, frozen: 71 long + 8 short = 79. */
 export const KNOWN_CLI_FLAGS: readonly string[] = Object.freeze([
   ...KNOWN_LONG_FLAGS,
   ...KNOWN_SHORT_FLAGS
@@ -283,7 +292,7 @@ export function validateSimpleFlagScope(subject: {
   return [`✗ '--simple' is only supported by status. Remove the flag from '${key}'.`];
 }
 
-/** Refuses `--usage-file` on any command other than `usage` (issue #604). */
+/** Refuses `--usage-file` on commands other than `usage` / `ingest` (issue #604, #609). */
 export function validateUsageFileScope(subject: {
   readonly command: string | null;
   readonly usageFileRequested: boolean;
@@ -292,12 +301,72 @@ export function validateUsageFileScope(subject: {
     return [];
   }
   const key = subject.command === null ? '(default)' : subject.command;
-  if (key === COMMAND_USAGE) {
+  if (key === COMMAND_USAGE || key === COMMAND_INGEST) {
     return [];
   }
   return [
-    `✗ '${FLAG_USAGE_FILE}' is only supported by ${COMMAND_USAGE}. Remove the flag from '${key}'.`
+    `✗ '${FLAG_USAGE_FILE}' is only supported by ${COMMAND_USAGE} or ${COMMAND_INGEST}. Remove the flag from '${key}'.`
   ];
+}
+
+/** Commands that execute planning and therefore accept `--no-ingest`. */
+export const COMMANDS_ACCEPTING_NO_INGEST: readonly string[] = Object.freeze([
+  COMMAND_PLAN,
+  COMMAND_IMPLEMENT,
+  COMMAND_YOLO,
+  '(default)'
+]);
+
+/** Refuses ingest flags on commands that cannot honour them (issue #609). */
+export function validateIngestFlagScope(subject: {
+  readonly command: string | null;
+  readonly ingestSourceRequested: boolean;
+  readonly ingestStatusRequested: boolean;
+  readonly digestFileRequested: boolean;
+  readonly noIngest: boolean;
+}): readonly string[] {
+  const key = subject.command === null ? '(default)' : subject.command;
+  const lines: string[] = [];
+  if (key !== COMMAND_INGEST) {
+    if (subject.ingestSourceRequested) {
+      lines.push(`✗ '${FLAG_INGEST_SOURCE}' is only supported by ${COMMAND_INGEST}. Remove the flag from '${key}'.`);
+    }
+    if (subject.ingestStatusRequested) {
+      lines.push(`✗ '${FLAG_INGEST_STATUS}' is only supported by ${COMMAND_INGEST}. Remove the flag from '${key}'.`);
+    }
+    if (subject.digestFileRequested) {
+      lines.push(`✗ '${FLAG_DIGEST_FILE}' is only supported by ${COMMAND_INGEST}. Remove the flag from '${key}'.`);
+    }
+  }
+  if (subject.noIngest && !COMMANDS_ACCEPTING_NO_INGEST.includes(key)) {
+    lines.push(
+      `✗ '${FLAG_NO_INGEST}' is only supported by ${COMMANDS_ACCEPTING_NO_INGEST.filter((c) => c !== '(default)').join('/')}. Remove the flag from '${key}'.`
+    );
+  }
+  return lines;
+}
+
+/** Refuses present-but-valueless ingest value flags before adapters (issue #609). */
+export function validateIngestValueFlags(subject: {
+  readonly ingestSourceRequested: boolean;
+  readonly ingestSource: string | null;
+  readonly ingestStatusRequested: boolean;
+  readonly ingestStatus: string | null;
+  readonly digestFileRequested: boolean;
+  readonly digestFile: string | null;
+}): readonly string[] {
+  const lines: string[] = [];
+  const check = (flag: string, requested: boolean, value: string | null): void => {
+    if (requested && (value === null || value.trim().length === 0)) {
+      lines.push(
+        `✗ '${flag}' was provided without a value. Nothing was changed; supply a value (or remove the flag).`
+      );
+    }
+  };
+  check(FLAG_INGEST_SOURCE, subject.ingestSourceRequested, subject.ingestSource);
+  check(FLAG_INGEST_STATUS, subject.ingestStatusRequested, subject.ingestStatus);
+  check(FLAG_DIGEST_FILE, subject.digestFileRequested, subject.digestFile);
+  return lines;
 }
 
 /** Refuses `--out` anywhere except `phase prompt` (issue #593). */
@@ -371,6 +440,8 @@ export const COMMAND_CAPABILITIES: Readonly<Record<string, CommandCapability>> =
   // `usage` records measured per-stage token usage, so it has a real dry-run
   // preview and a machine-readable payload for dispatch hosts (issue #604).
   usage: { dryRun: 'supported', json: 'supported' },
+  // `ingest` files per-source inbound digest results at INGEST (issue #609).
+  ingest: { dryRun: 'supported', json: 'supported' },
   models: { dryRun: 'refused', json: 'refused' },
   prompt: { dryRun: 'refused', json: 'refused' },
   reset: { dryRun: 'supported', json: 'refused' },

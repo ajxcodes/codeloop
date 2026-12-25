@@ -10,6 +10,7 @@ import { formatDispatchOrdinal } from './review-context';
 import { buildImplementAction } from './implement-directive';
 import { buildBlankPlanDiagnosis } from './failure-directives';
 import { routePayloadFields } from './invocation-route';
+import { resolveIngestDigests } from './ingest-context';
 
 export function buildInitializedDirective(ctx: StageDirectiveContext): DirectiveResult {
   const { baseBranch, taskBranch, worktreePath, activeIssue } = ctx;
@@ -156,7 +157,8 @@ export async function buildDiscoveryDirective(runner: GetNextActionRunner, ctx: 
     planDir: resolvedPlanDir,
     // Only a discovery-shaped document may become the `Write ONLY` target
     // (issue #320); with none resolved the prompt names the directory.
-    planPath: reportState?.path ?? undefined
+    planPath: reportState?.path ?? undefined,
+    ingestDigests: resolveIngestDigests(runner, sm)
   });
 
   const invocationPayload: SubagentInvocationPayload = {
@@ -305,7 +307,8 @@ export async function buildPlanDirective(runner: GetNextActionRunner, ctx: Stage
     workspaceDir: cwd,
     config,
     planDir,
-    planPath
+    planPath,
+    ingestDigests: resolveIngestDigests(runner, sm)
   });
 
   const invocationPayload: SubagentInvocationPayload = {

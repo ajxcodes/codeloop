@@ -50,7 +50,9 @@ import {
   validateRunnerRouting,
   resolveRunnerRoute as resolveConfiguredRunnerRoute,
   resolveEffectiveRoutingRole,
-  ResolvedRunnerRoute
+  ResolvedRunnerRoute,
+  INGEST_SOURCE_NAME_PATTERN,
+  parseReadOnlyIngestCommand
 } from '../domain';
 
 export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
@@ -97,7 +99,8 @@ export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
       teardown: true,
       cloudSignals: true
     })
-  })
+  }),
+  ingest: Object.freeze({ enabled: false, sources: Object.freeze([]) })
 });
 
 export function deepMerge<T extends Record<string, unknown>>(target: T, source: unknown): T {
@@ -259,6 +262,10 @@ export class FileConfigRepository implements ConfigRepository {
           ...DEFAULT_CONFIG.sandbox?.ether,
           ...(resolved.sandbox?.ether || {})
         }
+      },
+      ingest: {
+        ...DEFAULT_CONFIG.ingest,
+        ...(resolved.ingest || {})
       }
     };
 
@@ -266,6 +273,7 @@ export class FileConfigRepository implements ConfigRepository {
     this.validateTriageConfig(resolved.triage);
     this.validateCiConfig(resolved.ci);
     this.validateSandboxConfig(resolved.sandbox);
+    this.validateIngestConfig(resolved.ingest);
     validateRunnerRouting(resolved.routing);
 
     return resolved;
@@ -428,6 +436,96 @@ export class FileConfigRepository implements ConfigRepository {
           ether.minVersion,
           'Must be a SemVer version such as 0.1.5'
         );
+      }
+    }
+  }
+
+  private validateIngestConfig(ingest?: CodeLoopConfig['ingest']): void {
+    if (!ingest) return;
+    if (ingest.enabled !== undefined && typeof ingest.enabled !== 'boolean') {
+      throw new ValidationError('ingest.enabled', ingest.enabled, 'Must be a boolean');
+    }
+    if (ingest.sources !== undefined && !Array.isArray(ingest.sources)) {
+      throw new ValidationError('ingest.sources', ingest.sources, 'Must be an array of ingest sources');
+    }
+    const seenNames = new Set<string>();
+    const sources = ingest.sources ?? [];
+    for (let index = 0; index < sources.length; index += 1) {
+      const raw = sources[index] as unknown;
+      const prefix = `ingest.sources[${index}]`;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new ValidationError(prefix, raw, 'Each ingest source must be a plain object');
+      }
+      const source = raw as Record<string, unknown>;
+      if (typeof source.name !== 'string' || !INGEST_SOURCE_NAME_PATTERN.test(source.name)) {
+        throw new ValidationError(
+          `${prefix}.name`,
+          source.name,
+          'Source name must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'
+        );
+      }
+      const folded = source.name.toLowerCase();
+      if (seenNames.has(folded)) {
+        throw new ValidationError(
+          `${prefix}.name`,
+          source.name,
+          `Duplicate ingest source name '${source.name}' (names are case-insensitive)`
+        );
+      }
+      seenNames.add(folded);
+      if (source.type !== 'mcp' && source.type !== 'cli') {
+        throw new ValidationError(`${prefix}.type`, source.type, "Must be 'mcp' or 'cli'");
+      }
+      if (typeof source.prompt !== 'string' || source.prompt.trim().length === 0) {
+        throw new ValidationError(`${prefix}.prompt`, source.prompt, 'Prompt must be a non-empty string');
+      }
+      if (source.type === 'mcp') {
+        if (typeof source.server !== 'string' || source.server.trim().length === 0) {
+          throw new ValidationError(`${prefix}.server`, source.server, 'MCP ingest source requires a non-empty server');
+        }
+        if (source.resources !== undefined) {
+          if (!Array.isArray(source.resources)) {
+            throw new ValidationError(`${prefix}.resources`, source.resources, 'resources must be an array of strings');
+          }
+          for (let ri = 0; ri < source.resources.length; ri += 1) {
+            const resource = source.resources[ri];
+            if (typeof resource !== 'string' || resource.trim().length === 0) {
+              throw new ValidationError(
+                `${prefix}.resources[${ri}]`,
+                resource,
+                'Each resource must be a non-empty string'
+              );
+            }
+          }
+        }
+      } else {
+        if (typeof source.command !== 'string' || source.command.trim().length === 0) {
+          throw new ValidationError(`${prefix}.command`, source.command, 'CLI ingest source requires a non-empty command');
+        }
+        const parsed = parseReadOnlyIngestCommand(source.command);
+        if (!parsed.ok) {
+          throw new ValidationError(`${prefix}.command`, source.command, parsed.reason);
+        }
+        if (
+          source.timeoutSeconds !== undefined &&
+          (typeof source.timeoutSeconds !== 'number' ||
+            !Number.isFinite(source.timeoutSeconds) ||
+            source.timeoutSeconds <= 0)
+        ) {
+          throw new ValidationError(`${prefix}.timeoutSeconds`, source.timeoutSeconds, 'Must be a positive number');
+        }
+        if (
+          source.maxOutputBytes !== undefined &&
+          (typeof source.maxOutputBytes !== 'number' ||
+            !Number.isSafeInteger(source.maxOutputBytes) ||
+            source.maxOutputBytes <= 0)
+        ) {
+          throw new ValidationError(
+            `${prefix}.maxOutputBytes`,
+            source.maxOutputBytes,
+            'Must be a positive safe integer'
+          );
+        }
       }
     }
   }

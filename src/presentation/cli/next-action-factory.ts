@@ -51,7 +51,8 @@ export function buildGetNextActionUseCase(
     new FileGateReportRepository({ workspaceDir: options.workspaceDir || process.cwd() }),
     new FileWorkspaceMutationProbe(commandExecutor),
     new CliCiLogDistiller({ commandExecutor }),
-    etherSandboxService
+    etherSandboxService,
+    commandExecutor
   );
 }
 

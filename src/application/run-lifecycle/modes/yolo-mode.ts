@@ -1,6 +1,6 @@
 import { RunLifecycleParams, RunLifecycleResult } from '../types';
 import type { PreFlightCheckResult } from '../../../domain';
-import { StateMachine, MODE_YOLO, STAGE_INITIALIZED, STAGE_DISCOVERY, STAGE_COMPLETED, STAGE_COMMIT, GATE_COMMIT, withRecordedPauseHint, NOTE_YOLO_PARKED_AT_DISCOVERY, STAGE_PLAN, STAGE_APPROVAL, isPlanContentSubstantive, STAGE_IMPLEMENT, NOTE_YOLO_NO_IMPLEMENTATION_UNMEASURABLE, PLAN_EMPTY_PARK_REPEAT_THRESHOLD, NOTE_YOLO_NO_IMPLEMENTATION_EMPTY_PLAN_REPEAT, NOTE_YOLO_NO_IMPLEMENTATION_EMPTY_PLAN, NOTE_YOLO_NO_IMPLEMENTATION, STAGE_QUALITY_GATE, NOTE_GATES_VACUOUS_YOLO, STAGE_REVIEW, StageName, VERDICT_SKIPPED, STAGE_AWAIT_CI, NOTE_PR_CREATED_WAITING_FOR_CI, NOTE_PR_EXISTS_WAITING_FOR_CI } from '../../../domain';
+import { StateMachine, MODE_YOLO, STAGE_INITIALIZED, STAGE_INGEST, STAGE_DISCOVERY, STAGE_COMPLETED, STAGE_COMMIT, GATE_COMMIT, withRecordedPauseHint, NOTE_YOLO_PARKED_AT_DISCOVERY, STAGE_PLAN, STAGE_APPROVAL, isPlanContentSubstantive, STAGE_IMPLEMENT, NOTE_YOLO_NO_IMPLEMENTATION_UNMEASURABLE, PLAN_EMPTY_PARK_REPEAT_THRESHOLD, NOTE_YOLO_NO_IMPLEMENTATION_EMPTY_PLAN_REPEAT, NOTE_YOLO_NO_IMPLEMENTATION_EMPTY_PLAN, NOTE_YOLO_NO_IMPLEMENTATION, STAGE_QUALITY_GATE, NOTE_GATES_VACUOUS_YOLO, STAGE_REVIEW, StageName, VERDICT_SKIPPED, STAGE_AWAIT_CI, NOTE_PR_CREATED_WAITING_FOR_CI, NOTE_PR_EXISTS_WAITING_FOR_CI, NOTE_INGEST_PENDING } from '../../../domain';
 import { StartPlanningResult } from '../../start-planning';
 import { StartImplementationResult } from '../../start-implementation';
 import type { LifecycleModeRunner } from '../types';
@@ -28,6 +28,21 @@ export async function runYoloMode(runner: LifecycleModeRunner,
   let planResult: StartPlanningResult | undefined;
   let implResult: StartImplementationResult | undefined;
 
+  const ingestPark = (): RunLifecycleResult => ({
+    success: true,
+    mode: MODE_YOLO,
+    currentStage: STAGE_INGEST,
+    stateMachine: sm,
+    planResult,
+    message: NOTE_INGEST_PENDING
+  });
+
+  // A re-entry at INGEST parks immediately: it must never call StartPlanning
+  // again and must not provision a worktree before ingest completes (#609).
+  if (sm.currentStage === STAGE_INGEST) {
+    return ingestPark();
+  }
+
   // In dry-run mode, simulate planning and pipeline progression without modifying disk
   if (params.dryRun) {
     if (sm.currentStage === STAGE_INITIALIZED || sm.currentStage === STAGE_DISCOVERY) {
@@ -42,9 +57,14 @@ export async function runYoloMode(runner: LifecycleModeRunner,
         planPath: params.planPath,
         planDir: params.planDir,
         noSync: params.noSync,
+        noIngest: params.noIngest,
         onProgress: params.onProgress,
         workspaceDir: workspace
       });
+      if (planResult.stateMachine.currentStage === STAGE_INGEST) {
+        sm = planResult.stateMachine;
+        return ingestPark();
+      }
     }
     return {
       success: true,
@@ -70,6 +90,7 @@ export async function runYoloMode(runner: LifecycleModeRunner,
       planPath: params.planPath,
       planDir: params.planDir,
       noSync: params.noSync,
+      noIngest: params.noIngest,
       onProgress: params.onProgress,
       workspaceDir: workspace
     });
@@ -79,6 +100,12 @@ export async function runYoloMode(runner: LifecycleModeRunner,
     if (!params.dryRun) {
       await runner.stateRepo.save(sm.toSnapshot());
     }
+  }
+
+  // Ingest pending: park before worktree provisioning; `codeloop next`
+  // dispatches per-source ingest operators (#609).
+  if (sm.currentStage === STAGE_INGEST) {
+    return ingestPark();
   }
 
   // #234: bug issues are intentionally parked at DISCOVERY for RCA, and YOLO never

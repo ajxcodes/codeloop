@@ -253,6 +253,30 @@ const CASES: Record<string, { args: string[]; seed?: (dir: string) => void }> = 
       );
     }
   },
+  // Issue #609: ingest is a real JSON surface; list mode is read-only.
+  ingest: {
+    args: ['ingest', '--issue', '609', '--json'],
+    seed: (dir) => {
+      seedTaskAt(dir, 609, { currentStage: 'INGEST' });
+      fs.mkdirSync(path.join(dir, '.codeloop'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, '.codeloop', 'config.json'),
+        JSON.stringify({
+          ingest: {
+            enabled: true,
+            sources: [
+              {
+                name: 'slack',
+                type: 'mcp',
+                server: 'slack',
+                prompt: 'Find threads for {{issue}}'
+              }
+            ]
+          }
+        })
+      );
+    }
+  },
   // Issue #557: the migration command has no JSON surface.
   'migrate-issue': { args: ['migrate-issue', '--json'] },
   // Issue #595: neither ledger command has a JSON surface.
