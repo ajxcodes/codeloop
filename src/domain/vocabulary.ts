@@ -188,6 +188,9 @@ export const STATE_MUTATING_COMMANDS = Object.freeze([
   // vault (issue #609); root/operator-only, with no carve-out: a dispatched
   // ingest operator must never file its own status.
   'ingest',
+  // `interview` records the INTERVIEW stage spec answers / assumptions and
+  // advances to PLAN (issue #610); root/operator-only.
+  'interview',
   // `lease` renews the stage dispatch lease (issue #606); root/operator-only.
   COMMAND_LEASE,
   // Phase orchestration mutates phase checkpoints, branches, PRs and tags

@@ -32,6 +32,7 @@ export async function runYoloCommand(cliContext: CliCommandContext): Promise<num
       dryRun: options.dryRun,
       configPath: options.configPath,
       skipDiscovery: options.skipDiscovery,
+      skipInterview: options.skipInterview,
       planPath: options.planPath,
       planDir: options.planDir,
       worktree: options.noWorktree ? false : true,

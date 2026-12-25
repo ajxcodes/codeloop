@@ -51,6 +51,13 @@ const HORIZONTAL_RULE_PATTERN = /^\s*([-*_])\1{2,}\s*$/;
 const HEADER_METADATA_PATTERN = /^\s*\*\*(Issue|Date|Author|Status|Title):\*\*/;
 
 /**
+ * The tool-recorded INTERVIEW spec hash metadata line (issue #610). It records
+ * a fingerprint of spec.md, never executable implementation content, so a
+ * blank scaffold carrying only this line stays recognisable as blank.
+ */
+const SPEC_HASH_METADATA_PATTERN = /^\s*[-*]\s*\*\*Spec Hash:\*\*/;
+
+/**
  * A task checkbox whose text is empty. The `**Step N:**` marker alone carries
  * no content, so `- [ ] **Step 1:**` is not a body line — but
  * `- [ ] **Step 1:** Edit src/foo.ts` is.
@@ -87,6 +94,9 @@ function isBodyLine(line: string): boolean {
     return false;
   }
   if (HEADER_METADATA_PATTERN.test(line)) {
+    return false;
+  }
+  if (SPEC_HASH_METADATA_PATTERN.test(line)) {
     return false;
   }
   if (EMPTY_CHECKBOX_PATTERN.test(line)) {

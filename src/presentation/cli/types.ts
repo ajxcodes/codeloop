@@ -19,6 +19,14 @@ export interface CliOptions {
   noWorktree: boolean;
   /** Explicit opt-out of configured inbound ingest (issue #609). */
   noIngest: boolean;
+  /** Explicit opt-out of the INTERVIEW gate (issue #610). */
+  skipInterview: boolean;
+  /** `--answers-file <path|->` for `codeloop interview` (issue #610). */
+  answersFile: string | null;
+  /** True when `--answers-file` was PRESENT. */
+  answersFileRequested: boolean;
+  /** Read interview answers JSON from stdin (issue #610). */
+  answersStdin: boolean;
   /** `--ingest-source <name>` (issue #609). */
   ingestSource: string | null;
   /** True when `--ingest-source` was PRESENT, whether or not it carried a value. */

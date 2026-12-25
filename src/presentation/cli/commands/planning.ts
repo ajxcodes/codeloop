@@ -2,7 +2,7 @@ import { resolveCommandContext } from '../scope';
 import { persistedHaltExitCode, lifecycleHaltExitCode } from '../runtime-guards';
 import { printSuppliedPlanSummary, printPlanScaffoldSummary, renderEtherPreflight } from '../renderers';
 import { formatStageBadge } from '../formatting';
-import { MODE_PLAN, STAGE_INITIALIZED, STAGE_INGEST, STAGE_DISCOVERY, STAGE_PLAN, GATE_APPROVAL, STAGE_APPROVAL, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_INGEST_PENDING, EXIT_CODE_SUCCESS, MilestoneSealedError, EXIT_CODE_FAILURE, MODE_IMPLEMENT, STAGE_IMPLEMENT } from '../../../domain';
+import { MODE_PLAN, STAGE_INITIALIZED, STAGE_INGEST, STAGE_INTERVIEW, STAGE_DISCOVERY, STAGE_PLAN, GATE_APPROVAL, STAGE_APPROVAL, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_INGEST_PENDING, NOTE_INTERVIEW_PENDING, EXIT_CODE_SUCCESS, MilestoneSealedError, EXIT_CODE_FAILURE, MODE_IMPLEMENT, STAGE_IMPLEMENT } from '../../../domain';
 import type { CliCommandContext } from '../context';
 
 export async function runPlanCommand(cliContext: CliCommandContext): Promise<number> {
@@ -20,6 +20,7 @@ export async function runPlanCommand(cliContext: CliCommandContext): Promise<num
       dryRun: options.dryRun,
       configPath: options.configPath,
       skipDiscovery: options.skipDiscovery,
+      skipInterview: options.skipInterview,
       planPath: options.planPath,
       planDir: options.planDir,
       // Issue #533 AC2/AC3: the same `--no-sync` contract as `implement`.
@@ -154,6 +155,8 @@ export async function runPlanCommand(cliContext: CliCommandContext): Promise<num
       console.log(`Review artifacts in artifacts/plans/ and run 'codeloop implement' to continue.\n`);
     } else if (result.currentStage === STAGE_INGEST) {
       console.log(`\n${NOTE_INGEST_PENDING}\n`);
+    } else if (result.currentStage === STAGE_INTERVIEW) {
+      console.log(`\n${NOTE_INTERVIEW_PENDING}\n`);
     } else if (result.planResult?.discoveryParked === true) {
       // Issue #237, finding 3: a parked re-entry looks exactly like a
       // successful advance (`currentStage` is still DISCOVERY), so without

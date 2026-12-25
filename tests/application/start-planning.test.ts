@@ -342,10 +342,11 @@ describe('StartPlanningUseCase (Application Layer)', () => {
       skipDiscovery: true
     });
 
-    assert.strictEqual(result.stateMachine.currentStage, STAGE_PLAN);
+    assert.strictEqual(result.stateMachine.currentStage, 'INTERVIEW');
     assert.strictEqual(result.stateMachine.history.some((h: any) => h.stage === STAGE_DISCOVERY), false);
-    assert.strictEqual(result.stateMachine.history.some((h: any) => h.stage === STAGE_PLAN), true);
-    assert.strictEqual(stateRepo.savedSnapshot.currentStage, STAGE_PLAN);
+    assert.strictEqual(result.stateMachine.history.some((h: any) => h.stage === 'INTERVIEW'), true);
+    assert.strictEqual(result.stateMachine.history.some((h: any) => h.stage === STAGE_PLAN), false);
+    assert.strictEqual(stateRepo.savedSnapshot.currentStage, 'INTERVIEW');
 
     // Issue #284: a bypassed RCA gate is RECORDED as SKIPPED (terminal), not
     // omitted — a skipped stage must never be reported as one that ran, and a
@@ -358,7 +359,7 @@ describe('StartPlanningUseCase (Application Layer)', () => {
     assert.strictEqual(discoveryUpdate!.updateData.subagent, 'discovery');
     assert.ok(
       planGenerator.summaryUpdates.some(
-        (u: any) => u.updateData.stage === SUMMARY_STAGE_PLAN_REVIEW && u.updateData.status === SUMMARY_STATUS_IN_PROGRESS
+        (u: any) => u.updateData.stage === SUMMARY_STAGE_PLAN_REVIEW && u.updateData.status === SUMMARY_STATUS_PENDING
       )
     );
   });
@@ -394,15 +395,15 @@ describe('StartPlanningUseCase (Application Layer)', () => {
       type: 'feature'
     });
 
-    assert.strictEqual(result.stateMachine.currentStage, STAGE_PLAN);
-    // Issue #379: a non-bug has no defect to root-cause, so the entry goes
-    // straight to PLAN and records NO phantom DISCOVERY transition.
+    assert.strictEqual(result.stateMachine.currentStage, 'INTERVIEW');
+    // Issue #379/#610: a non-bug has no defect to root-cause, so the entry goes
+    // straight to INTERVIEW (spec sharpening) and records NO phantom DISCOVERY.
     assert.strictEqual(result.stateMachine.history.some((h: any) => h.stage === STAGE_DISCOVERY), false);
-    assert.strictEqual(result.stateMachine.history.some((h: any) => h.stage === STAGE_PLAN), true);
-    assert.strictEqual(stateRepo.savedSnapshot.currentStage, STAGE_PLAN);
+    assert.strictEqual(result.stateMachine.history.some((h: any) => h.stage === 'INTERVIEW'), true);
+    assert.strictEqual(stateRepo.savedSnapshot.currentStage, 'INTERVIEW');
 
-    const planEntry = result.stateMachine.history.filter((h: any) => h.stage === STAGE_PLAN).pop();
-    assert.strictEqual(planEntry.metadata.entryStage, STAGE_PLAN);
+    const planEntry = result.stateMachine.history.filter((h: any) => h.stage === 'INTERVIEW').pop();
+    assert.strictEqual(planEntry.metadata.entryStage, 'INTERVIEW');
     assert.strictEqual(planEntry.metadata.entrySource, 'issue-kind-feature');
     assert.strictEqual(planEntry.metadata.issueKind, 'feature');
     assert.strictEqual(result.planEntry?.source, 'issue-kind-feature');
@@ -427,7 +428,7 @@ describe('StartPlanningUseCase (Application Layer)', () => {
     );
     assert.ok(
       planGenerator.summaryUpdates.some(
-        (u: any) => u.updateData.stage === SUMMARY_STAGE_PLAN_REVIEW && u.updateData.status === SUMMARY_STATUS_IN_PROGRESS
+        (u: any) => u.updateData.stage === SUMMARY_STAGE_PLAN_REVIEW && u.updateData.status === SUMMARY_STATUS_PENDING
       )
     );
   });
@@ -1948,8 +1949,8 @@ describe('Discovery summary row never claims a COMPLETED RCA that never ran (#33
       mode: MODE_PLAN
     });
 
-    // The fresh plan path lands at PLAN without ever dispatching discovery.
-    assert.strictEqual(result.stateMachine.currentStage, STAGE_PLAN);
+    // The fresh plan path lands at INTERVIEW without ever dispatching discovery.
+    assert.strictEqual(result.stateMachine.currentStage, 'INTERVIEW');
     assert.strictEqual(result.discoveryReportEvidence.populated, false);
 
     const rows = planGenerator.summaryUpdates.filter(
@@ -2018,7 +2019,7 @@ describe('Discovery summary row never claims a COMPLETED RCA that never ran (#33
       mode: MODE_PLAN
     });
 
-    assert.strictEqual(result.stateMachine.currentStage, STAGE_PLAN);
+    assert.strictEqual(result.stateMachine.currentStage, 'INTERVIEW');
     assert.strictEqual(result.discoveryReportEvidence.populated, true);
     const rows = planGenerator.summaryUpdates.filter(
       (u: any) => u.updateData.stage === SUMMARY_STAGE_DISCOVERY
@@ -2257,14 +2258,14 @@ describe('StartPlanningUseCase plan-directory ownership (#525, #457 AC1)', () =>
         planDir: foreignDir
       });
 
-      assert.strictEqual(result.stateMachine.currentStage, STAGE_PLAN);
+      assert.strictEqual(result.stateMachine.currentStage, 'INTERVIEW');
       assert.strictEqual(planGenerator.scaffoldedParams?.planDir, foreignDir);
       assert.strictEqual(planDirectoryIssue(foreignDir), 522);
 
       const planEntry = [...result.stateMachine.history]
         .reverse()
-        .find((entry: any) => entry.stage === STAGE_PLAN);
-      assert.ok(planEntry, 'the run must enter PLAN');
+        .find((entry: any) => entry.stage === 'INTERVIEW');
+      assert.ok(planEntry, 'the run must enter INTERVIEW');
       assert.strictEqual(planEntry.metadata.foreignPlanDirAcknowledged, 522);
     } finally {
       if (previous === undefined) delete process.env[ENV_ALLOW_FOREIGN_PLAN_DIR];

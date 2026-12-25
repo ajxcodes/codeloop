@@ -22,6 +22,7 @@ import {
   COMMAND_REVIEW,
   COMMAND_YOLO,
   COMMAND_INGEST,
+  COMMAND_INTERVIEW,
   FLAG_COMMIT_AFTER,
   FLAG_CONFIG,
   FLAG_CRITIQUE_REPORT,
@@ -65,7 +66,10 @@ import {
   FLAG_NO_INGEST,
   FLAG_INGEST_SOURCE,
   FLAG_INGEST_STATUS,
-  FLAG_DIGEST_FILE
+  FLAG_DIGEST_FILE,
+  FLAG_SKIP_INTERVIEW,
+  FLAG_ANSWERS_FILE,
+  FLAG_ANSWERS_STDIN
 } from '../domain';
 
 /**
@@ -98,6 +102,8 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   FLAG_HELP,
   FLAG_INGEST_SOURCE,
   FLAG_INGEST_STATUS,
+  FLAG_ANSWERS_FILE,
+  FLAG_ANSWERS_STDIN,
   FLAG_ISSUE,
   '--issues',
   FLAG_JSON,
@@ -137,6 +143,7 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   '--signal-abort',
   FLAG_SIMPLE,
   '--skip-discovery',
+  FLAG_SKIP_INTERVIEW,
   '--source',
   FLAG_STAGED,
   '--step',
@@ -317,6 +324,52 @@ export const COMMANDS_ACCEPTING_NO_INGEST: readonly string[] = Object.freeze([
   '(default)'
 ]);
 
+/** Commands that may honour `--skip-interview` (issue #610). */
+export const COMMANDS_ACCEPTING_SKIP_INTERVIEW: readonly string[] = Object.freeze([
+  COMMAND_PLAN,
+  COMMAND_YOLO,
+  COMMAND_INTERVIEW,
+  '(default)'
+]);
+
+/** Refuses interview-only / skip-interview flags on commands that cannot honour them (#610). */
+export function validateInterviewFlagScope(subject: {
+  readonly command: string | null;
+  readonly skipInterview: boolean;
+  readonly answersFileRequested: boolean;
+  readonly answersStdin: boolean;
+}): readonly string[] {
+  const key = subject.command === null ? '(default)' : subject.command;
+  const lines: string[] = [];
+  if (key !== COMMAND_INTERVIEW) {
+    if (subject.answersFileRequested) {
+      lines.push(`✗ '${FLAG_ANSWERS_FILE}' is only supported by ${COMMAND_INTERVIEW}. Remove the flag from '${key}'.`);
+    }
+    if (subject.answersStdin) {
+      lines.push(`✗ '${FLAG_ANSWERS_STDIN}' is only supported by ${COMMAND_INTERVIEW}. Remove the flag from '${key}'.`);
+    }
+  }
+  if (subject.skipInterview && !COMMANDS_ACCEPTING_SKIP_INTERVIEW.includes(key)) {
+    lines.push(
+      `✗ '${FLAG_SKIP_INTERVIEW}' is only supported by ${COMMANDS_ACCEPTING_SKIP_INTERVIEW.filter((c) => c !== '(default)').join('/')}. Remove the flag from '${key}'.`
+    );
+  }
+  return lines;
+}
+
+/** Refuses present-but-valueless interview value flags before adapters (#610). */
+export function validateInterviewValueFlags(subject: {
+  readonly answersFileRequested: boolean;
+  readonly answersFile: string | null;
+}): readonly string[] {
+  if (subject.answersFileRequested && (subject.answersFile === null || subject.answersFile.trim().length === 0)) {
+    return [
+      `✗ '${FLAG_ANSWERS_FILE}' was provided without a value. Nothing was changed; supply a JSON file path (or remove the flag).`
+    ];
+  }
+  return [];
+}
+
 /** Refuses ingest flags on commands that cannot honour them (issue #609). */
 export function validateIngestFlagScope(subject: {
   readonly command: string | null;
@@ -442,6 +495,8 @@ export const COMMAND_CAPABILITIES: Readonly<Record<string, CommandCapability>> =
   usage: { dryRun: 'supported', json: 'supported' },
   // `ingest` files per-source inbound digest results at INGEST (issue #609).
   ingest: { dryRun: 'supported', json: 'supported' },
+  // `interview` files INTERVIEW spec answers/assumptions/skip (issue #610).
+  interview: { dryRun: 'supported', json: 'supported' },
   models: { dryRun: 'refused', json: 'refused' },
   prompt: { dryRun: 'refused', json: 'refused' },
   reset: { dryRun: 'supported', json: 'refused' },

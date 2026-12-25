@@ -21,6 +21,8 @@ export const STAGE_INGEST = 'INGEST' as const;
 
 export const STAGE_DISCOVERY = 'DISCOVERY' as const;
 
+export const STAGE_INTERVIEW = 'INTERVIEW' as const;
+
 export const STAGE_PLAN = 'PLAN' as const;
 
 export const STAGE_APPROVAL = 'APPROVAL' as const;
@@ -44,6 +46,7 @@ export const STAGES = Object.freeze({
   INITIALIZED: STAGE_INITIALIZED,
   INGEST: STAGE_INGEST,
   DISCOVERY: STAGE_DISCOVERY,
+  INTERVIEW: STAGE_INTERVIEW,
   PLAN: STAGE_PLAN,
   APPROVAL: STAGE_APPROVAL,
   IMPLEMENT: STAGE_IMPLEMENT,
@@ -76,9 +79,12 @@ export type StageName = typeof STAGES[keyof typeof STAGES];
  * `src/application/lifecycle-reentry-policy.ts` and issue #237.
  */
 export const ALLOWED_TRANSITIONS: Readonly<Record<StageName, readonly StageName[]>> = Object.freeze({
-  [STAGE_INITIALIZED]: Object.freeze([STAGE_INGEST, STAGE_DISCOVERY, STAGE_PLAN, STAGE_TRIAGE]),
-  [STAGE_INGEST]: Object.freeze([STAGE_DISCOVERY, STAGE_PLAN, STAGE_TRIAGE]),
-  [STAGE_DISCOVERY]: Object.freeze([STAGE_PLAN, STAGE_TRIAGE]),
+  [STAGE_INITIALIZED]: Object.freeze([STAGE_INGEST, STAGE_DISCOVERY, STAGE_INTERVIEW, STAGE_PLAN, STAGE_TRIAGE]),
+  [STAGE_INGEST]: Object.freeze([STAGE_DISCOVERY, STAGE_INTERVIEW, STAGE_PLAN, STAGE_TRIAGE]),
+  [STAGE_DISCOVERY]: Object.freeze([STAGE_INTERVIEW, STAGE_PLAN, STAGE_TRIAGE]),
+  // ISSUE #610: INTERVIEW sits between INGEST/DISCOVERY and PLAN; it may only
+  // advance to PLAN (after the spec is answered/skipped) or TRIAGE.
+  [STAGE_INTERVIEW]: Object.freeze([STAGE_PLAN, STAGE_TRIAGE]),
   [STAGE_PLAN]: Object.freeze([STAGE_APPROVAL, STAGE_IMPLEMENT, STAGE_TRIAGE]), // IMPLEMENT allowed only in YOLO mode
   [STAGE_APPROVAL]: Object.freeze([STAGE_IMPLEMENT, STAGE_PLAN, STAGE_TRIAGE]), // PLAN allowed if re-planning requested
   // PLAN is a supported recovery target (issue #267): the blank-plan park at
@@ -127,6 +133,7 @@ export const LIFECYCLE_STAGE_ORDER: readonly StageName[] = Object.freeze([
   STAGE_INITIALIZED,
   STAGE_INGEST,
   STAGE_DISCOVERY,
+  STAGE_INTERVIEW,
   STAGE_PLAN,
   STAGE_APPROVAL,
   STAGE_IMPLEMENT,

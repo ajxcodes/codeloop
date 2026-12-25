@@ -69,6 +69,10 @@ export interface PlanningTaskPromptParams {
     readonly path: string;
     readonly content: string;
   }[] | null;
+  /** Persisted INTERVIEW spec reference (issue #610). */
+  readonly specPath?: string | null;
+  readonly specHash?: string | null;
+  readonly specCriteria?: readonly string[] | null;
 }
 
 /** Parameters for an isolated per-source ingest operator (issue #609). */
@@ -179,6 +183,12 @@ export interface ReviewerTaskPromptParams {
   readonly planDeviations?: readonly RecordedPlanDeviation[] | null;
   /** The plan's `- **Out of Scope:**` declarations (issue #432, AC6). */
   readonly outOfScope?: readonly string[] | null;
+  /** Spec criteria projected from spec.md (issue #610). */
+  readonly specCriteria?: readonly { readonly label: string; readonly text: string }[] | null;
+  /** Resolved spec.md path (issue #610). */
+  readonly specPath?: string | null;
+  /** Recorded spec.md sha256 (issue #610). */
+  readonly specHash?: string | null;
 }
 
 export interface TriageTaskPromptParams {

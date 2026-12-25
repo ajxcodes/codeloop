@@ -251,7 +251,7 @@ describe('Plan entry stage (issue #379)', () => {
     assert.ok(stateRepo.savedSnapshot.planDir, 'INV-3: the checkpoint must record planDir');
   });
 
-  test('PE-SP2: a non-bug issue lands at PLAN with no phantom DISCOVERY', async () => {
+  test('PE-SP2: a non-bug issue lands at INTERVIEW with no phantom DISCOVERY', async () => {
     githubGateway.issueToReturn = issueWithLabels(11, ['enhancement']);
 
     const result = await buildUseCase().execute({
@@ -260,16 +260,16 @@ describe('Plan entry stage (issue #379)', () => {
       workspaceDir: '/fake/workspace'
     });
 
-    assert.strictEqual(result.stateMachine.currentStage, STAGE_PLAN);
+    assert.strictEqual(result.stateMachine.currentStage, 'INTERVIEW');
     assert.ok(
       !result.stateMachine.history.some((h: any) => h.stage === STAGE_DISCOVERY),
       'a feature entry must record no DISCOVERY stage'
     );
     assert.strictEqual(result.planEntry?.source, 'issue-kind-feature');
     const planEntry = stateRepo.savedSnapshot.history
-      .filter((h: any) => h.stage === STAGE_PLAN)
+      .filter((h: any) => h.stage === 'INTERVIEW')
       .pop();
-    assert.strictEqual(planEntry.metadata.entryStage, STAGE_PLAN);
+    assert.strictEqual(planEntry.metadata.entryStage, 'INTERVIEW');
     assert.strictEqual(planEntry.metadata.entrySource, 'issue-kind-feature');
     assert.strictEqual(result.discoveryParked, false);
     assert.strictEqual(planGenerator.scaffoldedParams?.type, 'implementation');
@@ -283,9 +283,9 @@ describe('Plan entry stage (issue #379)', () => {
       type: 'implementation',
       workspaceDir: '/fake/workspace'
     });
-    assert.strictEqual(bugImplementation.stateMachine.currentStage, STAGE_PLAN);
+    assert.strictEqual(bugImplementation.stateMachine.currentStage, 'INTERVIEW');
     assert.strictEqual(
-      bugImplementation.stateMachine.history.filter((h: any) => h.stage === STAGE_PLAN).pop().metadata
+      bugImplementation.stateMachine.history.filter((h: any) => h.stage === 'INTERVIEW').pop().metadata
         .entrySource,
       'type-override'
     );
@@ -335,9 +335,9 @@ describe('Plan entry stage (issue #379)', () => {
       mode: MODE_PLAN,
       workspaceDir: '/fake/workspace'
     });
-    assert.strictEqual(populated.stateMachine.currentStage, STAGE_PLAN);
+    assert.strictEqual(populated.stateMachine.currentStage, 'INTERVIEW');
     const planEntry = populated.stateMachine.history
-      .filter((h: any) => h.stage === STAGE_PLAN)
+      .filter((h: any) => h.stage === 'INTERVIEW')
       .pop();
     assert.strictEqual(planEntry.metadata.entrySource, 'discovery-report-present');
     assert.strictEqual(planEntry.metadata.discoveryReportPath, REPORT_PATH);
@@ -351,14 +351,14 @@ describe('Plan entry stage (issue #379)', () => {
       mode: MODE_PLAN,
       workspaceDir: '/fake/workspace'
     });
-    assert.strictEqual(feature.stateMachine.currentStage, STAGE_PLAN);
+    assert.strictEqual(feature.stateMachine.currentStage, 'INTERVIEW');
     assert.strictEqual(feature.planEntry?.source, 'issue-kind-feature');
   });
 
   test('PE-SP5: the two branches are driven by the stubbed label lookup', async () => {
     const cases = [
       ['bug', STAGE_DISCOVERY],
-      ['enhancement', STAGE_PLAN]
+      ['enhancement', 'INTERVIEW']
     ];
     for (const [label, expected] of cases) {
       stateRepo = new StateRepositoryDouble();
@@ -384,10 +384,10 @@ describe('Plan entry stage (issue #379)', () => {
       workspaceDir: '/fake/workspace'
     });
 
-    assert.strictEqual(result.stateMachine.currentStage, STAGE_PLAN);
+    assert.strictEqual(result.stateMachine.currentStage, 'INTERVIEW');
     assert.strictEqual(result.discoveryParked, false);
     const planEntry = stateRepo.savedSnapshot.history
-      .filter((h: any) => h.stage === STAGE_PLAN)
+      .filter((h: any) => h.stage === 'INTERVIEW')
       .pop();
     assert.strictEqual(planEntry.metadata.skipDiscovery, true);
     assert.strictEqual(planEntry.metadata.entrySource, 'skip-discovery');
@@ -500,11 +500,12 @@ describe('Plan entry stage (issue #379)', () => {
     assert.strictEqual(next.discoveryReportPopulated, false);
   });
 
-  test('PE-NA2: the feature checkpoint leaves the planner directive', async () => {
+  test('PE-NA2: the feature checkpoint leaves the planner directive once interview is skipped', async () => {
     githubGateway.issueToReturn = issueWithLabels(11, ['enhancement']);
     await buildUseCase().execute({
       issue: 11,
       mode: MODE_PLAN,
+      skipInterview: true,
       workspaceDir: '/fake/workspace'
     });
 
@@ -605,8 +606,8 @@ describe('unreadable label lookup (issue #382)', () => {
       })
     );
 
-    assert.strictEqual(result.stateMachine.currentStage, STAGE_PLAN);
-    const metadata = metadataFor(stateRepo.savedSnapshot, STAGE_PLAN);
+    assert.strictEqual(result.stateMachine.currentStage, 'INTERVIEW');
+    const metadata = metadataFor(stateRepo.savedSnapshot, 'INTERVIEW');
     assert.strictEqual(metadata.labelsUnavailable, true);
     assert.ok(
       warnings.some((line) => line.includes('--type')),
@@ -647,8 +648,8 @@ describe('unreadable label lookup (issue #382)', () => {
       })
     );
 
-    assert.strictEqual(result.stateMachine.currentStage, STAGE_PLAN);
-    const metadata = metadataFor(stateRepo.savedSnapshot, STAGE_PLAN);
+    assert.strictEqual(result.stateMachine.currentStage, 'INTERVIEW');
+    const metadata = metadataFor(stateRepo.savedSnapshot, 'INTERVIEW');
     assert.strictEqual(metadata.labelsUnavailable, true);
     assert.strictEqual(metadata.skipDiscovery, true);
     assert.ok(warnings.length > 0, 'the fallback must be reported, not silent');
@@ -666,10 +667,10 @@ describe('unreadable label lookup (issue #382)', () => {
       useCase.execute({ issue: 999, mode: MODE_PLAN, workspaceDir: '/fake/workspace' })
     );
 
-    assert.strictEqual(result.stateMachine.currentStage, STAGE_PLAN);
+    assert.strictEqual(result.stateMachine.currentStage, 'INTERVIEW');
     assert.strictEqual(result.planEntry?.source, 'issue-kind-feature');
     assert.deepStrictEqual(warnings, [], 'a successful lookup must not warn');
-    const metadata = metadataFor(stateRepo.savedSnapshot, STAGE_PLAN);
+    const metadata = metadataFor(stateRepo.savedSnapshot, 'INTERVIEW');
     assert.strictEqual('labelsUnavailable' in (metadata ?? {}), false);
   });
 });

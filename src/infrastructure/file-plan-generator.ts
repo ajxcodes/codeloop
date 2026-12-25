@@ -61,7 +61,8 @@ import {
   hydrateIngestSourceRecords,
   ingestDigestFileName,
   formatEtherEvidenceSummary,
-  errorMessage
+  errorMessage,
+  SPEC_FILENAME
 } from '../domain';
 
 export const LEGACY_SUMMARY_FILENAME = 'AgyLoop Summary.md' as const;
@@ -1627,6 +1628,24 @@ export class FilePlanGenerator implements PlanGeneratorPort {
     };
   }
 
+  public resolveSpecPath(
+    options: ResolvePlanOptions
+  ): { readonly planDir: string; readonly path: string } | null {
+    const planDir = this.resolveIngestPlanDir(options);
+    if (!planDir) return null;
+    return { planDir, path: path.join(planDir, SPEC_FILENAME) };
+  }
+
+  public writeSpecDocument(
+    options: ResolvePlanOptions & { readonly content: string }
+  ): { readonly planDir: string; readonly path: string; readonly created: boolean } | null {
+    const resolved = this.resolveSpecPath(options);
+    if (!resolved) return null;
+    const existed = fs.existsSync(resolved.path);
+    fs.writeFileSync(resolved.path, options.content, 'utf8');
+    return { planDir: resolved.planDir, path: resolved.path, created: !existed };
+  }
+
   /**
    * Resolves the existing summary log path for a task's plan directory (issue #604).
    *
@@ -1819,6 +1838,15 @@ export class FilePlanGenerator implements PlanGeneratorPort {
 
   public readPlanDocument(planPath: string): string {
     return fs.readFileSync(planPath, 'utf8');
+  }
+
+  public writePlanDocument(planPath: string, content: string): boolean {
+    try {
+      fs.writeFileSync(planPath, content, 'utf8');
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**

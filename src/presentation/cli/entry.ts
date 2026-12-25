@@ -7,7 +7,7 @@ import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePl
 import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_USAGE_FILE, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS } from '../../domain';
 import * as fs from 'fs';
 import { formatPreservedTermination } from '../signal-termination';
-import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope, validateSimpleFlagScope, validateOutFlagScope, validateUsageFileScope, validateIngestFlagScope, validateIngestValueFlags } from '../cli-flags';
+import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope, validateSimpleFlagScope, validateOutFlagScope, validateUsageFileScope, validateIngestFlagScope, validateIngestValueFlags, validateInterviewFlagScope, validateInterviewValueFlags } from '../cli-flags';
 import * as path from 'path';
 import { createCommandContext } from './context';
 import { dispatch } from './dispatch';
@@ -455,6 +455,28 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
       : [];
   if (ingestFlagViolations.length > 0 || ingestValueViolations.length > 0) {
     for (const line of [...ingestFlagViolations, ...ingestValueViolations]) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #610: INTERVIEW flags are scoped to `interview` / planning commands,
+  // and a present-but-valueless `--answers-file` is refused loudly.
+  const interviewFlagViolations = validateInterviewFlagScope({
+    command: effectiveCommand,
+    skipInterview: options.skipInterview,
+    answersFileRequested: options.answersFileRequested,
+    answersStdin: options.answersStdin
+  });
+  const interviewValueViolations =
+    interviewFlagViolations.length === 0
+      ? validateInterviewValueFlags({
+          answersFileRequested: options.answersFileRequested,
+          answersFile: options.answersFile
+        })
+      : [];
+  if (interviewFlagViolations.length > 0 || interviewValueViolations.length > 0) {
+    for (const line of [...interviewFlagViolations, ...interviewValueViolations]) {
       console.error(line);
     }
     return EXIT_CODE_FAILURE;
