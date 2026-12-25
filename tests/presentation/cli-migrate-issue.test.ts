@@ -43,8 +43,10 @@ case "$*" in
     cat "$GH_FIXTURES/labels.json" ;;
   "api repos/ajxcodes/dest/milestones?state=all&per_page=100 --paginate")
     cat "$GH_FIXTURES/milestones.json" ;;
-  "api repos/ajxcodes/dest/issues?state=all&per_page=100 --paginate")
+  "api repos/ajxcodes/dest/issues?state=all&per_page=100 --paginate --jq "*)
     cat "$GH_FIXTURES/issues.json" ;;
+  "api repos/ajxcodes/dest/issues/"*"/comments"*)
+    printf '%s\n' '[]' ;;
   "issue view 557 --repo ajxcodes/projects --json number,title,body,state,labels,milestone,comments")
     cat "$GH_FIXTURES/issue.json" ;;
   "api repos/ajxcodes/projects/issues/557/comments?per_page=100 --paginate")
@@ -186,6 +188,56 @@ describe('migrate-issue CLI (issue #557)', () => {
         false,
         'a dry run must not create a plan directory'
       );
+    } finally {
+      fs.rmSync(sandbox.dir, { recursive: true, force: true });
+    }
+  });
+
+  test('MIG-32: a dry run finds a destination marker inside a >1 MiB filtered issue payload', async () => {
+    const sandbox = makeMigrateSandbox();
+    try {
+      const entries = [
+        {
+          number: 42,
+          body: 'Migrated from ajxcodes/projects#557\n\n' + 'x'.repeat(1024 * 1024 + 256 * 1024)
+        }
+      ];
+      const payload = JSON.stringify(entries);
+      assert.ok(Buffer.byteLength(payload, 'utf8') > 1024 * 1024);
+      fs.writeFileSync(path.join(sandbox.fixtures, 'issues.json'), payload);
+      const sourceIssue = JSON.parse(
+        fs.readFileSync(path.join(sandbox.fixtures, 'issue.json'), 'utf8')
+      );
+      sourceIssue.comments = [];
+      fs.writeFileSync(
+        path.join(sandbox.fixtures, 'issue.json'),
+        JSON.stringify(sourceIssue)
+      );
+
+      const run = await runMigrate(sandbox, [
+        'migrate-issue',
+        '-i',
+        '557',
+        '-d',
+        'ajxcodes/dest',
+        '--source',
+        'ajxcodes/projects',
+        '--keep-source',
+        '--dry-run'
+      ]);
+
+      assert.strictEqual(run.code, 0, run.stderr);
+      assert.ok(run.stdout.includes('[migrate-issue] --dry-run'));
+      assert.ok(run.stdout.includes('already migrated to ajxcodes/dest#42 - skipping'));
+
+      const log = ghLog();
+      const issueCalls = log
+        .split('\n')
+        .filter((line) => line.includes('api repos/ajxcodes/dest/issues?state=all'));
+      assert.ok(issueCalls.length >= 1, 'destination issues were never queried');
+      assert.ok(issueCalls.every((line) => line.includes('--jq')));
+      assert.ok(issueCalls.some((line) => line.includes('Migrated from ajxcodes/projects#557')));
+      assert.ok(!/^issue (create|comment|close)\b/m.test(log));
     } finally {
       fs.rmSync(sandbox.dir, { recursive: true, force: true });
     }

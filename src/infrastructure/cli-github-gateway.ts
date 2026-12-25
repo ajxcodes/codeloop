@@ -333,6 +333,15 @@ function formatArgvForError(args: readonly string[]): string {
 }
 
 /**
+ * True when `execFileSync` failed because stdout exceeded its maxBuffer.
+ */
+function isBufferOverflowError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  return code === 'ENOBUFS' || code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+}
+
+/**
  * Parses the payload of a paginated `gh api` call.
  *
  * `gh api --paginate` returns every page of a REST list endpoint. Depending on
@@ -396,6 +405,23 @@ export function parsePaginatedJsonArray(raw: string): unknown[] {
   return merged;
 }
 
+/**
+ * Builds the server-side `--jq` filter for the migration marker lookup.
+ *
+ * Only non-PR entries whose body is exactly the marker or starts with the
+ * marker followed by a newline are selected, and only `{number, body}` travels
+ * back over the wire. `JSON.stringify` produces a valid jq string literal, so
+ * arbitrary marker text cannot break out of the program.
+ */
+export function buildIssueMarkerJqFilter(marker: string): string {
+  const exact = JSON.stringify(marker);
+  const withNewline = JSON.stringify(`${marker}\n`);
+  return (
+    `[.[] | select(.pull_request == null) ` +
+    `| select(((.body // "") == ${exact}) or ((.body // "") | startswith(${withNewline}))) ` +
+    `| {number, body}]`
+  );
+}
 
 export class CliGitHubGateway implements VcsPlatformGateway {
   public readonly platform = 'github' as const;
@@ -434,9 +460,17 @@ export class CliGitHubGateway implements VcsPlatformGateway {
         cwd,
         encoding: 'utf8',
         stdio: ['pipe', 'pipe', 'pipe'],
+        maxBuffer: GH_API_MAX_BUFFER_BYTES,
         env: { ...process.env, GITHUB_TOKEN: '' }
       }).trim();
     } catch (err: unknown) {
+      if (isBufferOverflowError(err)) {
+        throw new GitHubContextError(
+          `runGhArgs: ${formatArgvForError(args)} (gh output exceeded the ${GH_API_MAX_BUFFER_BYTES}-byte buffer)`,
+          { cwd, maxBufferBytes: GH_API_MAX_BUFFER_BYTES },
+          err
+        );
+      }
       throw new GitHubContextError(`runGhArgs: ${formatArgvForError(args)}`, { cwd }, err);
     }
   }
@@ -1129,7 +1163,13 @@ export class CliGitHubGateway implements VcsPlatformGateway {
     }
 
     const raw = this.runGhArgs(
-      ['api', `repos/${repo}/issues?state=all&per_page=100`, '--paginate'],
+      [
+        'api',
+        `repos/${repo}/issues?state=all&per_page=100`,
+        '--paginate',
+        '--jq',
+        buildIssueMarkerJqFilter(marker)
+      ],
       { cwd: options.cwd }
     );
     const entries = parsePaginatedJsonArray(raw) as Array<{
