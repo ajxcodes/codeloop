@@ -1,6 +1,6 @@
 {
   "name": "codeloop",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Multi-Subagent Development Lifecycle Orchestrator for Google Antigravity",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
