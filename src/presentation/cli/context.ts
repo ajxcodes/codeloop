@@ -1,8 +1,9 @@
 import { CliOptions } from './types';
 import { computePromptsAllowed } from './runtime-guards';
 import { FindingRefutation, TaskTokenLedger, resolveHostToolVocabulary } from '../../domain';
-import { FileStateRepository, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, CliEtherSandboxGateway, GithubEtherInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace, VcsGatewayFactory } from '../../infrastructure';
-import type { StateRepository, VcsPlatformGateway } from '../../ports';
+import { FileStateRepository, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, CliEtherSandboxGateway, GithubEtherInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace, VcsGatewayFactory, WorkspaceScopedConfigRepository, resolveWorkspaceScope } from '../../infrastructure';
+import type { ResolvedWorkspaceScope } from '../../infrastructure';
+import type { StateRepository, VcsPlatformGateway, ConfigRepository, WorkspacePackageConfig } from '../../ports';
 import { RunLifecycleUseCase, InferBaseBranchUseCase, ManageCritiqueUseCase, ManageIssueMigrationUseCase, EtherSandboxService } from '../../application';
 import type { AgentRunnerPort, CodeLoopConfig } from '../../ports';
 import type { HostToolVocabulary } from '../../domain';
@@ -21,10 +22,13 @@ export interface CliCommandContext {
   readonly effectiveCommand: string | null;
   readonly refutations: readonly FindingRefutation[];
   readonly lifecycleWorkspaceDir: string;
+  readonly stateRoot: string;
+  readonly workspacePackage: WorkspacePackageConfig | null;
+  readonly workspaceScope: ResolvedWorkspaceScope;
   readonly promptsAllowed: boolean;
   readonly stateRepo: FileStateRepository;
   readonly githubGateway: VcsPlatformGateway;
-  readonly configRepo: FileConfigRepository;
+  readonly configRepo: ConfigRepository;
   readonly modelCatalog: GeminiModelCatalog;
   readonly planGenerator: FilePlanGenerator;
   readonly promptRepo: FilePromptRepository;
@@ -66,13 +70,31 @@ export interface CliCommandContextParams {
  */
 export function createCommandContext(params: CliCommandContextParams): CliCommandContext {
   const { command, options, issueValue, effectiveCommand, refutations, lifecycleWorkspaceDir } = params;
-  const stateRepo = new FileStateRepository({ workspaceDir: options.workspaceDir, issue: issueValue });
-  const configRepo = new FileConfigRepository();
+  const rawConfigRepo = new FileConfigRepository();
+  const rawConfig = rawConfigRepo.loadConfig({
+    customPath: options.configPath,
+    model: options.model || undefined,
+    cwd: lifecycleWorkspaceDir
+  });
+  const workspaceScope = resolveWorkspaceScope({
+    cwd: process.cwd(),
+    workspaceDir: options.workspaceDir,
+    config: rawConfig
+  });
+  const scopedLifecycleWorkspaceDir = workspaceScope.workspaceDir;
+  const configRepo = new WorkspaceScopedConfigRepository({
+    inner: rawConfigRepo,
+    workspacePackage: workspaceScope.package
+  });
+  const stateRepo = new FileStateRepository({
+    workspaceDir: workspaceScope.stateRoot,
+    issue: issueValue
+  });
   const modelCatalog = new GeminiModelCatalog({ configRepo });
-  const planGenerator = new FilePlanGenerator();
+  const planGenerator = new FilePlanGenerator({ packageName: workspaceScope.plansPackage });
   const promptRepo = new FilePromptRepository();
   const commandExecutor = new ProcessCommandExecutor();
-  const buildDetector = new FileBuildDetector();
+  const buildDetector = new FileBuildDetector({ packagePath: workspaceScope.packagePath });
   const standardsRepo = new FileStandardsRepository();
   const critique = new CliCritiqueGateway();
   const critiqueInstaller = new GithubCritiqueInstallerGateway();
@@ -89,7 +111,11 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
     Boolean(process.stdout.isTTY)
   );
   const confirmationPrompt = new ReadlineConfirmationPrompt({ interactive: promptsAllowed });
-  const worktreeManager = new GitWorktreeManager(commandExecutor);
+  const worktreeManager = new GitWorktreeManager(commandExecutor, {
+    packageName: workspaceScope.packageName,
+    packagePath: workspaceScope.packagePath,
+    worktreesDir: workspaceScope.worktreesDir
+  });
 
   const config = configRepo.loadConfig({
     customPath: options.configPath,
@@ -99,7 +125,7 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
   const githubGateway = VcsGatewayFactory.create({
     config,
     env: process.env,
-    cwd: lifecycleWorkspaceDir
+    cwd: scopedLifecycleWorkspaceDir
   });
 
   // Issue #290: the host the role prompts describe. Resolved ONCE here, beside
@@ -145,7 +171,7 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
       confirmationPrompt,
       worktreeManager,
       gateReportRepo: new FileGateReportRepository({
-        workspaceDir: lifecycleWorkspaceDir,
+        workspaceDir: workspaceScope.stateRoot,
         issue: issueValue ?? null
       }),
       sourceFileReader: new FileSourceReader(),
@@ -165,7 +191,10 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
     issueValue,
     effectiveCommand,
     refutations,
-    lifecycleWorkspaceDir,
+    lifecycleWorkspaceDir: scopedLifecycleWorkspaceDir,
+    stateRoot: workspaceScope.stateRoot,
+    workspacePackage: workspaceScope.package,
+    workspaceScope,
     promptsAllowed,
     stateRepo,
     githubGateway,

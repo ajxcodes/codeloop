@@ -184,6 +184,11 @@ export class InitProjectUseCase {
       verification
     };
 
+    const workspaceConfig = scaffolder.buildWorkspaceConfig?.(markers, detected.commands);
+    if (workspaceConfig && workspaceConfig.packages.length > 0) {
+      generated.workspace = workspaceConfig;
+    }
+
     let migratedFrom: string | null = null;
     const legacy = scaffolder.detectLegacyLayout(workspaceDir);
     const legacyPath = existing !== null && !existingIsCodeloop ? existing : null;

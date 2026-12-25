@@ -3,7 +3,7 @@ import { parseArguments, printHelp } from './parsing';
 import { renderAbortDryRun, renderAbortQuarantine } from './renderers';
 import { installStreamErrorGuards } from './runtime-guards';
 import { decideSignalDisposition, AbortPipelineUseCase, recordedWorktreePath, resolveSignalAbortMode, SIGNAL_ABORT_ENV, EtherSandboxService } from '../../application';
-import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePlanGenerator, FileConfigRepository, CliEtherSandboxGateway, GithubEtherInstallerGateway } from '../../infrastructure';
+import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePlanGenerator, FileConfigRepository, CliEtherSandboxGateway, GithubEtherInstallerGateway, WorkspaceScopedConfigRepository, resolveWorkspaceScope } from '../../infrastructure';
 import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_USAGE_FILE, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS } from '../../domain';
 import * as fs from 'fs';
 import { formatPreservedTermination } from '../signal-termination';
@@ -83,6 +83,25 @@ function requestedTriageFlags(options: CliOptions): string[] {
   return flags;
 }
 
+/** Best-effort scope resolution for signal/abort handlers; never throws. */
+function resolveSignalWorkspace(parsedOptions: CliOptions | null) {
+  try {
+    const rawRepo = new FileConfigRepository();
+    const rawConfig = rawRepo.loadConfig({
+      customPath: parsedOptions?.configPath ?? null,
+      cwd: parsedOptions?.workspaceDir || process.cwd()
+    });
+    const scope = resolveWorkspaceScope({
+      cwd: process.cwd(),
+      workspaceDir: parsedOptions?.workspaceDir ?? null,
+      config: rawConfig
+    });
+    return { rawRepo, rawConfig, scope };
+  } catch {
+    return null;
+  }
+}
+
 export async function main(): Promise<void> {
   const rawArgs = process.argv.slice(2);
   let parsedOptions: CliOptions | null = null;
@@ -105,17 +124,28 @@ export async function main(): Promise<void> {
     disposition: ReturnType<typeof decideSignalDisposition>
   ): Promise<void> => {
     try {
+      const resolved = resolveSignalWorkspace(parsedOptions);
       const stateRepo = new FileStateRepository({
-        workspaceDir: parsedOptions?.workspaceDir,
+        workspaceDir: resolved?.scope.stateRoot ?? parsedOptions?.workspaceDir,
         issue: issueValue
       });
       const commandExecutor = new ProcessCommandExecutor();
       let config;
       try {
-        config = new FileConfigRepository().loadConfig({
-          customPath: parsedOptions?.configPath ?? null,
-          cwd: parsedOptions?.workspaceDir || process.cwd()
-        });
+        if (resolved) {
+          config = new WorkspaceScopedConfigRepository({
+            inner: resolved.rawRepo,
+            workspacePackage: resolved.scope.package
+          }).loadConfig({
+            customPath: parsedOptions?.configPath ?? null,
+            cwd: resolved.scope.workspaceDir
+          });
+        } else {
+          config = new FileConfigRepository().loadConfig({
+            customPath: parsedOptions?.configPath ?? null,
+            cwd: parsedOptions?.workspaceDir || process.cwd()
+          });
+        }
       } catch {
         config = undefined;
       }
@@ -126,11 +156,17 @@ export async function main(): Promise<void> {
       const abortUseCase = new AbortPipelineUseCase({
         stateRepo,
         commandExecutor,
-        worktreeManager: new GitWorktreeManager(),
-        planGenerator: new FilePlanGenerator()
+        worktreeManager: new GitWorktreeManager(commandExecutor, {
+          packageName: resolved?.scope.packageName ?? null,
+          packagePath: resolved?.scope.packagePath ?? null,
+          worktreesDir: resolved?.scope.worktreesDir ?? null
+        }),
+        planGenerator: new FilePlanGenerator({
+          packageName: resolved?.scope.plansPackage ?? null
+        })
       });
       const result = await abortUseCase.execute({
-        workspaceDir: parsedOptions?.workspaceDir,
+        workspaceDir: resolved?.scope.workspaceDir ?? parsedOptions?.workspaceDir,
         issue: issueValue,
         force: disposition.force,
         quarantine: parsedOptions?.quarantine === true,
@@ -162,8 +198,9 @@ export async function main(): Promise<void> {
 
     const parsedToken = parseIssueToken(parsedOptions?.issue);
     const issueValue = parsedToken.kind === 'valid' ? parsedToken.issue : undefined;
+    const resolved = resolveSignalWorkspace(parsedOptions);
     const stateRepo = new FileStateRepository({
-      workspaceDir: parsedOptions?.workspaceDir,
+      workspaceDir: resolved?.scope.stateRoot ?? parsedOptions?.workspaceDir,
       issue: issueValue
     });
 

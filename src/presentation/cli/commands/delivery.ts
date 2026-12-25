@@ -54,7 +54,7 @@ export async function runPromptCommand(cliContext: CliCommandContext): Promise<n
 }
 
 export async function runReleaseCommand(cliContext: CliCommandContext): Promise<number> {
-  const { worktreeManager, githubGateway, configRepo, commandExecutor, options } = cliContext;
+  const { worktreeManager, githubGateway, configRepo, commandExecutor, options, lifecycleWorkspaceDir } = cliContext;
 
   console.log('\n🚀 CodeLoop: Milestone Release PR Orchestrator');
   try {
@@ -71,7 +71,7 @@ export async function runReleaseCommand(cliContext: CliCommandContext): Promise<
       dryRun: options.dryRun,
       refresh: options.refresh,
       configPath: options.configPath,
-      workspaceDir: process.cwd()
+      workspaceDir: lifecycleWorkspaceDir
     });
 
     // Issue #315 (AC-30) / #339 (items 8/9): ANSI is for a terminal only.
@@ -135,7 +135,7 @@ export async function runReleaseCommand(cliContext: CliCommandContext): Promise<
 }
 
 export async function runCommitCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, options, commandExecutor, githubGateway, planGenerator, promptsAllowed, confirmationPrompt, worktreeManager } = cliContext;
+  const { stateRepo, issueValue, options, commandExecutor, githubGateway, planGenerator, promptsAllowed, confirmationPrompt, worktreeManager, lifecycleWorkspaceDir } = cliContext;
 
   console.log(`\n📦 CodeLoop: Semantic Conventional Commit Gate`);
   try {
@@ -145,7 +145,7 @@ export async function runCommitCommand(cliContext: CliCommandContext): Promise<n
     const ctx = await resolveCommandContext(stateRepo, issueValue);
     const snapshot = ctx.snapshot;
     const sm = snapshot ? StateMachine.fromSnapshot(snapshot) : null;
-    const rootWorkspaceDir = options.workspaceDir || process.cwd();
+    const rootWorkspaceDir = lifecycleWorkspaceDir;
     const effectiveWorkspaceDir = sm?.worktree?.worktreePath || rootWorkspaceDir;
 
     let finalMessage = options.message;

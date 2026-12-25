@@ -10,7 +10,9 @@ import * as os from 'os';
 import {
   ConfigRepository,
   CodeLoopConfig,
-  ConfigLoadOptions
+  ConfigLoadOptions,
+  VerificationConfig,
+  WorkspaceConfig
 } from '../ports';
 import {
   ModelTierName,
@@ -52,7 +54,8 @@ import {
   resolveEffectiveRoutingRole,
   ResolvedRunnerRoute,
   INGEST_SOURCE_NAME_PATTERN,
-  parseReadOnlyIngestCommand
+  parseReadOnlyIngestCommand,
+  validateWorkspaceConfigIdentity
 } from '../domain';
 
 export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
@@ -276,7 +279,124 @@ export class FileConfigRepository implements ConfigRepository {
     this.validateIngestConfig(resolved.ingest);
     validateRunnerRouting(resolved.routing);
 
+    if (resolved.workspace !== undefined) {
+      resolved = {
+        ...resolved,
+        workspace: this.validateAndNormalizeWorkspace(resolved.workspace)
+      };
+    }
+
     return resolved;
+  }
+
+  private validateAndNormalizeWorkspace(raw: unknown): WorkspaceConfig {
+    const identity = validateWorkspaceConfigIdentity(raw);
+    const rawRecord = raw as Record<string, unknown>;
+    const rawPackages = Array.isArray(rawRecord.packages)
+      ? (rawRecord.packages as readonly unknown[])
+      : [];
+
+    return {
+      defaultPackage: identity.defaultPackage,
+      packages: identity.packages.map((pkg, index) => {
+        const rawPkg =
+          rawPackages[index] && typeof rawPackages[index] === 'object'
+            ? (rawPackages[index] as Record<string, unknown>)
+            : {};
+        let verification: VerificationConfig | undefined;
+        if ('verification' in rawPkg && rawPkg.verification !== undefined) {
+          this.validatePackageVerification(
+            rawPkg.verification,
+            `workspace.packages[${index}].verification`
+          );
+          verification = rawPkg.verification as VerificationConfig;
+        }
+        return {
+          name: pkg.name,
+          path: pkg.path,
+          ...(pkg.collectorBranch ? { collectorBranch: pkg.collectorBranch } : {}),
+          ...(verification !== undefined ? { verification } : {})
+        };
+      })
+    };
+  }
+
+  private validatePackageVerification(raw: unknown, prefix: string): void {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new ValidationError(prefix, raw, 'Package verification must be a plain object.');
+    }
+    const verification = raw as Record<string, unknown>;
+    for (const key of ['gates', 'fastCheck'] as const) {
+      if (!(key in verification) || verification[key] === undefined) continue;
+      const list = verification[key];
+      if (!Array.isArray(list)) {
+        throw new ValidationError(`${prefix}.${key}`, list, `${key} must be an array.`);
+      }
+      for (let index = 0; index < list.length; index += 1) {
+        const entry = list[index];
+        if (typeof entry === 'string') {
+          if (!entry.trim()) {
+            throw new ValidationError(
+              `${prefix}.${key}[${index}]`,
+              entry,
+              'Each verification command must be a non-empty string or an object with a non-empty command.'
+            );
+          }
+          continue;
+        }
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          throw new ValidationError(
+            `${prefix}.${key}[${index}]`,
+            entry,
+            'Each verification command must be a non-empty string or an object with a non-empty command.'
+          );
+        }
+        const command = (entry as Record<string, unknown>).command;
+        if (typeof command !== 'string' || !command.trim()) {
+          throw new ValidationError(
+            `${prefix}.${key}[${index}].command`,
+            command,
+            'Verification command must be a non-empty string.'
+          );
+        }
+      }
+    }
+
+    if ('smoke' in verification && verification.smoke !== undefined) {
+      const smoke = verification.smoke;
+      if (!smoke || typeof smoke !== 'object' || Array.isArray(smoke)) {
+        throw new ValidationError(`${prefix}.smoke`, smoke, 'smoke must be a plain object.');
+      }
+      const smokeRecord = smoke as Record<string, unknown>;
+      for (const field of ['setup', 'teardown'] as const) {
+        if (smokeRecord[field] !== undefined && typeof smokeRecord[field] !== 'string') {
+          throw new ValidationError(`${prefix}.smoke.${field}`, smokeRecord[field], 'Must be a string.');
+        }
+      }
+      if (smokeRecord.steps !== undefined) {
+        if (!Array.isArray(smokeRecord.steps)) {
+          throw new ValidationError(`${prefix}.smoke.steps`, smokeRecord.steps, 'steps must be an array.');
+        }
+        for (let index = 0; index < smokeRecord.steps.length; index += 1) {
+          const step = smokeRecord.steps[index];
+          if (!step || typeof step !== 'object' || Array.isArray(step)) {
+            throw new ValidationError(
+              `${prefix}.smoke.steps[${index}]`,
+              step,
+              'Each smoke step must be an object with a non-empty command.'
+            );
+          }
+          const command = (step as Record<string, unknown>).command;
+          if (typeof command !== 'string' || !command.trim()) {
+            throw new ValidationError(
+              `${prefix}.smoke.steps[${index}].command`,
+              command,
+              'Smoke step command must be a non-empty string.'
+            );
+          }
+        }
+      }
+    }
   }
 
   public resolveRunnerRoute(

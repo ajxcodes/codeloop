@@ -38,7 +38,7 @@ function emitUsageJson(
 }
 
 export async function runUsageCommand(cliContext: CliCommandContext): Promise<number> {
-  const { options, stateRepo, configRepo, planGenerator, issueValue } = cliContext;
+  const { options, stateRepo, configRepo, planGenerator, issueValue, lifecycleWorkspaceDir } = cliContext;
 
   if (!options.usageFileRequested || options.usageFile === null) {
     console.error(`✗ 'usage' requires --usage-file <path|->.`);
@@ -67,7 +67,7 @@ export async function runUsageCommand(cliContext: CliCommandContext): Promise<nu
       issue: ctx.issue ?? issueValue ?? null,
       dryRun: options.dryRun === true,
       configPath: options.configPath,
-      workspaceDir: options.workspaceDir || process.cwd()
+      workspaceDir: lifecycleWorkspaceDir
     });
 
     if (!result.success) {

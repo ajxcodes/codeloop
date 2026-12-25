@@ -35,6 +35,8 @@ export interface RunPreFlightCheckParams {
   readonly workspaceDir?: string;
   readonly trackerRepo?: string;
   readonly config?: CodeLoopConfig;
+  /** Active workspace package name; narrows branch matching to package-qualified task branches. */
+  readonly workspacePackageName?: string | null;
 }
 
 export class RunPreFlightCheckUseCase {
@@ -277,7 +279,17 @@ export class RunPreFlightCheckUseCase {
     if (this.worktreeManager && this.worktreeManager.listBranches) {
       try {
         const branches = await this.worktreeManager.listBranches({ workspaceDir: cwd });
-        const branchPattern = new RegExp(`^(?:task|fix)/${issueId}(?:-[a-z0-9_-]+)?$`, 'i');
+        const packageName =
+          typeof params.workspacePackageName === 'string'
+            ? params.workspacePackageName.trim()
+            : '';
+        const escapedPackage = packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const branchPattern = packageName
+          ? new RegExp(
+              `^(?:task|fix)/${issueId}-${escapedPackage}(?:-[a-z0-9_-]+)?$`,
+              'i'
+            )
+          : new RegExp(`^(?:task|fix)/${issueId}(?:-[a-z0-9_-]+)?$`, 'i');
         const matched = branches.find((b) => branchPattern.test(b));
         if (matched) {
           existingBranch = matched;

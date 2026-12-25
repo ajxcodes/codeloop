@@ -212,6 +212,15 @@ describe('WorktreeDescriptor Value Object', () => {
     assert.strictEqual(WorktreeDescriptor.fromJSON({ ...fresh.toJSON(), reusedBranchCommit: undefined }).reusedBranchCommit, undefined);
   });
 
+  test('WTD-WS1 fromJSON infers the task id from a package-scoped worktree path', () => {
+    const descriptor = WorktreeDescriptor.fromJSON({
+      worktreePath: '/repo/.worktrees/web/611',
+      branch: 'task/611-web',
+      baseBranch: 'main'
+    });
+    assert.strictEqual(descriptor.taskId, '611');
+  });
+
   test('Worktree errors preserve codes and cause details', () => {
     const err = new WorktreeCreationError('createWorktree', 'git index lock found', { taskId: '87' });
     assert.strictEqual(err.code, ERR_WORKTREE);

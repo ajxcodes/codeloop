@@ -328,4 +328,65 @@ describe('FileProjectScaffolder - monorepo markers (#334)', () => {
     assert.ok(e2e, 'without a Playwright gate the e2e-smoke step must still exist');
     assert.strictEqual(e2e.command, 'cd apps/web && pnpm run test:e2e');
   });
+
+  test('FPS-WS1 buildWorkspaceConfig scaffolds pnpm package names and pnpm filter gates', async () => {
+    const m = await scaffolder.detectMarkers(dir);
+    const workspace = scaffolder.buildWorkspaceConfig(m, gates);
+    assert.ok(workspace);
+    assert.ok(
+      workspace.packages
+        .find((p: any) => p.name === 'web')
+        .verification.gates.some((g: any) => g.command === 'pnpm --filter web test')
+    );
+  });
+});
+
+describe('FileProjectScaffolder workspace config - polyglot monorepo', () => {
+  let dir: string;
+  const scaffolder = new FileProjectScaffolder();
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codeloop-scaffold-ws-polyglot-'));
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('FPS-WS2 buildWorkspaceConfig scaffolds polyglot project packages and per-project dotnet gates', async () => {
+    const write = (rel: string, content = ''): void => {
+      const target = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content, 'utf8');
+    };
+    write('docker-compose.yml', 'services: {}');
+    write(
+      'projects/angular/package.json',
+      JSON.stringify({ name: 'angular', scripts: { build: 'ng build', test: 'ng test' } })
+    );
+    write('projects/dotnet/App.sln', '<Solution></Solution>');
+    write('projects/dotnet/App.csproj', '<Project></Project>');
+    write(
+      'projects/react/package.json',
+      JSON.stringify({ name: 'react', scripts: { typecheck: 'tsc', test: 'vitest run' } })
+    );
+
+    const m = await scaffolder.detectMarkers(dir);
+    const workspace = scaffolder.buildWorkspaceConfig(m, [
+      { id: 'build:projects/angular', label: 'Build', command: 'cd projects/angular && npm run build' },
+      { id: 'test:projects/angular', label: 'Test', command: 'cd projects/angular && npm test' },
+      { id: 'dotnet-test:projects/dotnet', label: 'Dotnet test', command: 'dotnet test projects/dotnet/App.sln' },
+      { id: 'test:projects/react', label: 'Test', command: 'cd projects/react && npm test' }
+    ]);
+
+    assert.ok(workspace);
+    assert.deepStrictEqual(
+      workspace.packages.map((p: any) => p.path),
+      ['projects/angular', 'projects/dotnet', 'projects/react']
+    );
+    assert.ok(
+      workspace.packages
+        .find((p: any) => p.path === 'projects/dotnet')
+        .verification.gates.some((g: any) => g.command.includes('dotnet test projects/dotnet/App.sln'))
+    );
+  });
 });

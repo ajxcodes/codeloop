@@ -62,11 +62,13 @@ export class IssueNumber {
 
   /**
    * Infers an issue number from a worktree path.
-   * e.g., '.worktrees/45' or '/repo/.worktrees/45/src' -> 45
+   * Accepts both legacy '.worktrees/<id>' and package-scoped
+   * '.worktrees/<package>/<id>' layouts:
+   * e.g., '/repo/.worktrees/45/src' or '/repo/.worktrees/web/45' -> 45
    */
   public static inferFromPath(pathStr?: string | null): number | null {
     if (!pathStr) return null;
-    const match = pathStr.match(/\.worktrees[/\\](\d+)(?:[/\\]|$)/);
+    const match = pathStr.match(/\.worktrees[/\\](?:[^/\\]+[/\\])?(\d+)(?:[/\\]|$)/);
     if (match && match[1]) {
       const num = parseInt(match[1], 10);
       if (Number.isSafeInteger(num) && num > 0) {

@@ -7,7 +7,7 @@ import { FileGateReportRepository } from '../../../infrastructure';
 import type { CliCommandContext } from '../context';
 
 export async function runGateReportCommand(cliContext: CliCommandContext): Promise<number> {
-  const { options, stateRepo, issueValue, planGenerator } = cliContext;
+  const { options, stateRepo, issueValue, planGenerator, stateRoot, lifecycleWorkspaceDir } = cliContext;
 
   // The INBOUND CHANNEL for a dispatched GATE subagent's evidence
   // (issue #284). The gate emits a `GATE_REPORT_JSON:` block; until this
@@ -111,7 +111,7 @@ export async function runGateReportCommand(cliContext: CliCommandContext): Promi
     // filing would raise — and writes nothing in either case.
     const coverage = assessGateEvidenceCoverage({
       planGenerator,
-      workspaceDir: options.workspaceDir || process.cwd(),
+      workspaceDir: lifecycleWorkspaceDir,
       issue: ctx.issue ?? issueValue ?? null,
       planPath:
         ctx.snapshot?.planPath ??
@@ -212,7 +212,7 @@ export async function runGateReportCommand(cliContext: CliCommandContext): Promi
 
     const issueForEvidence = ctx.issue ?? issueValue ?? null;
     const gateReportRepo = new FileGateReportRepository({
-      workspaceDir: options.workspaceDir || process.cwd(),
+      workspaceDir: stateRoot,
       issue: issueForEvidence
     });
     // Issue #606: a repeated filing for the SAME gate round is idempotent —

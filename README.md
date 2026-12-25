@@ -353,6 +353,45 @@ Routing is opt-in and absent by default. Add a `routing` section to `.codeloop/c
 
 Each handoff is recorded as an audit-only `FAILOVER` event in the event ledger. `codeloop config` prints the resolved chains when routing is configured.
 
+### Monorepo Workspace Scoping (opt-in)
+
+Repositories with multiple independently-developed packages can declare a `workspace` section in `.codeloop/config.json`:
+
+```json
+{
+  "workspace": {
+    "defaultPackage": "web",
+    "packages": [
+      {
+        "name": "web",
+        "path": "apps/web",
+        "collectorBranch": "phase/7-web",
+        "verification": {
+          "gates": ["pnpm --filter web test"],
+          "fastCheck": ["pnpm --filter web run typecheck"]
+        }
+      },
+      {
+        "name": "api",
+        "path": "apps/api",
+        "verification": {
+          "gates": [
+            "dotnet test projects/dotnet/App.csproj",
+            "docker compose -f projects/compose/web.yml config"
+          ]
+        }
+      }
+    ]
+  }
+}
+```
+
+When the section is present, codeloop becomes package-scoped while the git root stays the repository/worktree root: checkpoints and gate evidence live under `<package>/.agyloop/`, plans under `artifacts/plans/<package>/`, and worktrees at `.worktrees/<package>/<taskId>` on package-qualified task branches (`task/<id>-<package>-<slug>`). Package verification commands are overlaid onto the effective config and are used by the quality gate when the approved plan does not declare its own Quality Gate Targets; a package's optional `collectorBranch` overrides repo-wide collector inference.
+
+Package selection precedence is (1) the invocation directory or `--workspace <dir>` inside a declared package path (longest match), then (2) the package segment of a linked worktree under `.worktrees/<package>/<taskId>`, then (3) `workspace.defaultPackage`. No new CLI flag is introduced. `codeloop init` detects pnpm workspaces and polyglot `projects/*` layouts and scaffolds the section automatically.
+
+**Zero-migration default:** a repository without a `workspace` section behaves exactly as before — the root `.agyloop/`, root `artifacts/plans/`, and `.worktrees/<taskId>` locations are unchanged.
+
 ---
 
 ## 📂 Persistent Workspace Layout

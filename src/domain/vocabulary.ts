@@ -1970,6 +1970,15 @@ export const INIT_GITIGNORE_RULES: readonly string[] = Object.freeze([
   '.agyloop/critique-update-cache.json',
   '.agyloop/phases/',  // first-class phase checkpoints (issue #593)
   '.agyloop/*.bak',
+  // Package-scoped state lives beside each package checkpoint in monorepos.
+  '**/.agyloop/state.json',
+  '**/.agyloop/tasks/',
+  '**/.agyloop/critique/',
+  '**/.agyloop/locks/',
+  '**/.agyloop/logs/',
+  '**/.agyloop/critique-update-cache.json',
+  '**/.agyloop/phases/',
+  '**/.agyloop/*.bak',
   '.worktrees/'
 ]);
 

@@ -5,7 +5,7 @@ import { RESUME_COMMAND } from '../parsing';
 import { formatStageBadge } from '../formatting';
 import { persistedHaltExitCode, lifecycleHaltExitCode } from '../runtime-guards';
 import { InitProjectUseCase, ResetPipelineUseCase, ResumePipelineUseCase, HaltPipelineUseCase, AbortPipelineUseCase, TransitionStageUseCase } from '../../../application';
-import { FileProjectScaffolder, FileGateReportRepository, FileSourceReader } from '../../../infrastructure';
+import { FileProjectScaffolder, FileGateReportRepository, FileSourceReader, FileBuildDetector } from '../../../infrastructure';
 import { buildGetNextActionUseCase } from '../next-action-factory';
 import { EXIT_CODE_SUCCESS, GATE_CIRCUIT_BREAKER, EXIT_CODE_FAILURE, EXIT_CODE_QUOTA_EXHAUSTED, QUOTA_RESUME_COMMAND, STAGES, StageName, MODE_STANDARD, GATE_APPROVAL, STAGE_APPROVAL, STAGE_INGEST, STAGE_INTERVIEW, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_INGEST_PENDING, NOTE_INTERVIEW_PENDING, NOTE_GATES_VACUOUS_STANDARD, VERDICT_SKIPPED, GATE_COMMIT, STAGE_COMMIT, STAGE_COMPLETED, MilestoneSealedError, CiWatch, TriageProposal, buildSimpleView } from '../../../domain';
 import { renderSimpleViewLines, simpleViewJson } from '../simple-view';
@@ -13,12 +13,12 @@ import { paint } from '../../color-policy';
 import type { CliCommandContext } from '../context';
 
 export async function runInitCommand(cliContext: CliCommandContext): Promise<number> {
-  const { options, commandExecutor, buildDetector, confirmationPrompt, configRepo, promptsAllowed } = cliContext;
+  const { options, commandExecutor, confirmationPrompt, configRepo, promptsAllowed } = cliContext;
 
   const workspaceDir = options.workspaceDir || process.cwd();
   const initUseCase = new InitProjectUseCase({
     commandExecutor,
-    buildDetector,
+    buildDetector: new FileBuildDetector(),
     scaffolder: new FileProjectScaffolder(),
     confirmationPrompt,
     configRepo
@@ -472,7 +472,7 @@ export async function runHaltCommand(cliContext: CliCommandContext): Promise<num
 }
 
 export async function runAbortCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, commandExecutor, worktreeManager, planGenerator, options, etherSandboxService, config } = cliContext;
+  const { stateRepo, issueValue, commandExecutor, worktreeManager, planGenerator, options, etherSandboxService, config, lifecycleWorkspaceDir } = cliContext;
 
   console.log('\n🛑 CodeLoop: Initiating Emergency Abort Protocol...');
   // The teardown must run even when the checkpoint is UNREADABLE: a corrupt
@@ -499,7 +499,7 @@ export async function runAbortCommand(cliContext: CliCommandContext): Promise<nu
   });
 
   const abortResult = await abortUseCase.execute({
-    workspaceDir: options.workspaceDir,
+    workspaceDir: lifecycleWorkspaceDir,
     issue: issueValue,
     force: options.force,
     quarantine: options.quarantine,
@@ -528,7 +528,7 @@ export async function runAbortCommand(cliContext: CliCommandContext): Promise<nu
 }
 
 export async function runTransitionCommand(cliContext: CliCommandContext): Promise<number> {
-  const { options, stateRepo, issueValue, worktreeManager, makeInferBaseBranchUseCase, planGenerator, commandExecutor } = cliContext;
+  const { options, stateRepo, issueValue, worktreeManager, makeInferBaseBranchUseCase, planGenerator, commandExecutor, stateRoot, lifecycleWorkspaceDir } = cliContext;
 
   if (!options.stageArg) {
     console.error('Error: Please specify target stage. Example: codeloop transition PLAN');
@@ -546,7 +546,7 @@ export async function runTransitionCommand(cliContext: CliCommandContext): Promi
       makeInferBaseBranchUseCase(ctx.repo),
       planGenerator,
       new FileGateReportRepository({
-        workspaceDir: options.workspaceDir || process.cwd(),
+        workspaceDir: stateRoot,
         issue: issueValue ?? null
       }),
       commandExecutor,
@@ -560,7 +560,7 @@ export async function runTransitionCommand(cliContext: CliCommandContext): Promi
       baseBranch: options.baseBranch,
       issue: issueValue,
       title: options.title,
-      workspaceDir: options.workspaceDir,
+      workspaceDir: lifecycleWorkspaceDir,
       skipInterview: options.skipInterview
     });
     console.log(

@@ -75,6 +75,24 @@ export class InferBaseBranchUseCase {
    * A config load failure is non-fatal — the caller keeps today's
    * `resolveBaseBranch` probe, exactly as before this option existed.
    */
+  private activeWorkspacePackage(): { name: string | null; collectorBranch: string | null } {
+    if (!this.configRepo || typeof this.configRepo.getActiveWorkspacePackage !== 'function') {
+      return { name: null, collectorBranch: null };
+    }
+    try {
+      const pkg = this.configRepo.getActiveWorkspacePackage();
+      if (!pkg) return { name: null, collectorBranch: null };
+      return {
+        name: pkg.name ?? null,
+        collectorBranch: typeof pkg.collectorBranch === 'string' && pkg.collectorBranch.trim()
+          ? pkg.collectorBranch.trim()
+          : null
+      };
+    } catch {
+      return { name: null, collectorBranch: null };
+    }
+  }
+
   private configuredBaseBranch(workspaceDir: string): string | null {
     if (!this.configRepo) return null;
     try {
@@ -91,6 +109,7 @@ export class InferBaseBranchUseCase {
     // A read-only caller (`branch-info`, issue #250) gets the INFERENCE without
     // any checkpoint write: no load, no save.
     const persist = params.persist !== false;
+    const activePackage = this.activeWorkspacePackage();
 
     // 1. If explicit base branch is supplied, honor it directly
     if (params.explicitBaseBranch && params.explicitBaseBranch.trim()) {
@@ -127,7 +146,9 @@ export class InferBaseBranchUseCase {
       const prefix = isBug ? 'fix/' : 'task/';
       const issuePart = params.issueNumber ? `${params.issueNumber}-` : '';
       const slug = WorktreeDescriptor.slugify(title || 'task');
-      const suggested = `${prefix}${issuePart}${slug}`;
+      const packageName = activePackage.name;
+      const packageSegment = packageName ? `${packageName}${slug ? '-' : ''}` : '';
+      const suggested = `${prefix}${issuePart}${packageSegment}${slug}`;
       const result: BranchInferenceResult = {
         baseBranch: explicit,
         taskBranchPrefix: prefix,
@@ -233,7 +254,9 @@ export class InferBaseBranchUseCase {
       milestoneTitle: params.milestoneTitle || issueData?.milestone?.title,
       availableBranches,
       mergedBranches,
-      defaultBranch
+      defaultBranch,
+      packageCollectorBranch: activePackage.collectorBranch,
+      packageName: activePackage.name
     });
 
     // 6. Handle Milestone Sealed Error

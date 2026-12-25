@@ -5,7 +5,7 @@
  * marker discovery, config persistence and .gitignore hygiene.
  */
 
-import { VerificationConfig } from './config-repository';
+import { VerificationConfig, WorkspaceConfig } from './config-repository';
 
 export interface SubprojectMarkers {
   /** Repo-relative POSIX directory, e.g. 'apps/web'. */
@@ -16,6 +16,8 @@ export interface SubprojectMarkers {
   readonly packageManager: string | null;
   /** That directory's own `package.json` scripts. */
   readonly scripts: Readonly<Record<string, string>>;
+  /** That directory's `package.json` name when valid, else null. */
+  readonly packageName?: string | null;
   readonly e2eTool: string | null;
   readonly migrationTool: string | null;
 }
@@ -58,6 +60,12 @@ export interface ProjectScaffolderPort {
 
   /** Derives a multi-tier verification profile from detected markers and gate commands. */
   buildVerificationProfile(markers: ProjectMarkers, ecosystem: string, gateCommands: readonly { id: string; label: string; command: string }[]): VerificationConfig;
+
+  /** Builds the opt-in workspace section for a detected monorepo, or undefined. */
+  buildWorkspaceConfig?(
+    markers: ProjectMarkers,
+    gateCommands: readonly { id: string; label: string; command: string }[]
+  ): WorkspaceConfig | undefined;
 
   /** Returns the existing config location (codeloop first, then legacy codeloop) or null. */
   findExistingConfig(workspaceDir: string): string | null;

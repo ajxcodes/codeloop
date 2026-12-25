@@ -26,6 +26,7 @@ export * from './quota-exhaustion';
 export * from './value-objects/stage';
 export * from './value-objects/simple-view';
 export * from './value-objects/issue-number';
+export * from './value-objects/workspace-config';
 export * from './value-objects/issue-token';
 export * from './value-objects/triage-disposition';
 export * from './value-objects/triage-evidence';

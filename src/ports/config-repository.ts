@@ -110,9 +110,21 @@ export interface VerificationConfig {
   readonly monorepo?: boolean;
   readonly markers?: VerificationMarkersConfig;
   readonly subprojects?: readonly VerificationSubprojectConfig[];
-  readonly fastCheck?: readonly VerificationCommandConfig[];
+  readonly fastCheck?: readonly (string | VerificationCommandConfig)[];
   readonly smoke?: SmokeSuiteConfig;
-  readonly gates?: readonly VerificationCommandConfig[];
+  readonly gates?: readonly (string | VerificationCommandConfig)[];
+}
+
+export interface WorkspacePackageConfig {
+  readonly name: string;
+  readonly path: string;
+  readonly collectorBranch?: string;
+  readonly verification?: VerificationConfig;
+}
+
+export interface WorkspaceConfig {
+  readonly defaultPackage: string;
+  readonly packages: readonly WorkspacePackageConfig[];
 }
 
 export interface TriageConfig {
@@ -155,6 +167,7 @@ export interface CodeLoopConfig {
   readonly routing?: RunnerRoutingConfig;
   readonly sandbox?: SandboxConfig;
   readonly ingest?: IngestConfig;
+  readonly workspace?: WorkspaceConfig;
 }
 
 export interface ConfigLoadOptions {
@@ -190,4 +203,10 @@ export interface ConfigRepository {
    * Resolves the configured runner chain for a role, if routing is configured.
    */
   resolveRunnerRoute?(role: string, config: CodeLoopConfig): ResolvedRunnerRoute | null;
+
+  /**
+   * Returns the active workspace package for a package-scoped config repository,
+   * or null when the repository is not workspace-scoped.
+   */
+  getActiveWorkspacePackage?(): WorkspacePackageConfig | null;
 }

@@ -8,6 +8,7 @@
 import { ValidationError } from '../errors';
 import { DEFAULT_WORKTREES_DIR } from '../defaults';
 import { DEFAULT_TASK_BRANCH_PREFIX } from '../defaults';
+import { IssueNumber } from './issue-number';
 
 export interface WorktreeDescriptorProps {
   readonly taskId: string | number;
@@ -162,8 +163,8 @@ export class WorktreeDescriptor {
       throw new ValidationError('worktree', json, 'WorktreeDescriptor json must be an object.');
     }
     const pathStr = typeof json.worktreePath === 'string' ? json.worktreePath : '';
-    const match = pathStr.match(/\.worktrees[/\\](\d+)(?:[/\\]|$)/);
-    const inferredId = match && match[1] ? match[1] : 'adhoc';
+    const inferredIssue = IssueNumber.inferFromPath(pathStr);
+    const inferredId = inferredIssue !== null ? String(inferredIssue) : 'adhoc';
     const reusedCommit =
       typeof json.reusedBranchCommit === 'string' && json.reusedBranchCommit.trim()
         ? json.reusedBranchCommit.trim()

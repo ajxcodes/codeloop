@@ -22,6 +22,10 @@ export interface BranchInferenceContext {
   readonly availableBranches?: readonly string[];
   readonly mergedBranches?: readonly string[];
   readonly defaultBranch?: string;
+  /** A workspace package's declared collector branch; overrides repo-wide inference. */
+  readonly packageCollectorBranch?: string | null;
+  /** Active workspace package name; qualifies the suggested task branch. */
+  readonly packageName?: string | null;
 }
 
 export interface BranchInferenceResult {
@@ -68,7 +72,93 @@ export class BranchInferenceEngine {
     const taskBranchPrefix = isBug ? DEFAULT_FIX_BRANCH_PREFIX : DEFAULT_TASK_BRANCH_PREFIX;
     const slug = WorktreeDescriptor.slugify(title || 'task');
     const issuePart = context.issueNumber ? `${context.issueNumber}-` : '';
-    const suggestedBranch = `${taskBranchPrefix}${issuePart}${slug}`;
+    const packageName = context.packageName ? String(context.packageName).trim() || null : null;
+    const packageSegment = packageName ? `${packageName}${slug ? '-' : ''}` : '';
+    const suggestedBranch = `${taskBranchPrefix}${issuePart}${packageSegment}${slug}`;
+
+    // A workspace package may declare its own collector branch. It overrides
+    // repo-wide phase/title inference while keeping the sealed-milestone and
+    // production-hotfix rules.
+    const declaredCollector = context.packageCollectorBranch
+      ? BranchInferenceEngine.cleanBranchRef(context.packageCollectorBranch.trim())
+      : '';
+    if (declaredCollector) {
+      const isMerged = mergedBranches.has(declaredCollector);
+      if (isMerged) {
+        if (isBug) {
+          return {
+            baseBranch: defaultBranch,
+            taskBranchPrefix: DEFAULT_FIX_BRANCH_PREFIX,
+            branchType: 'fix',
+            suggestedBranch,
+            isPhaseCollector: false,
+            isCollectorBranch: false,
+            isBug: true,
+            isHotfix: true,
+            isMilestoneSealed: false,
+            needsCreation: false,
+            autoCreatedBaseBranch: false,
+            autoCreateFrom: defaultBranch,
+            phaseIdentifier: null,
+            rationale: `Package collector branch '${declaredCollector}' is already merged into '${defaultBranch}'. Routing as production hotfix against '${defaultBranch}'.`
+          };
+        }
+        return {
+          baseBranch: defaultBranch,
+          taskBranchPrefix: DEFAULT_TASK_BRANCH_PREFIX,
+          branchType: 'task',
+          suggestedBranch,
+          isPhaseCollector: false,
+          isCollectorBranch: false,
+          isBug: false,
+          isHotfix: false,
+          isMilestoneSealed: true,
+          needsCreation: false,
+          autoCreatedBaseBranch: false,
+          autoCreateFrom: defaultBranch,
+          phaseIdentifier: null,
+          rationale: `Milestone sealed: Package collector branch '${declaredCollector}' is already merged into '${defaultBranch}'. Cannot add new task work to a completed milestone.`
+        };
+      }
+
+      if (availableBranches.includes(declaredCollector)) {
+        return {
+          baseBranch: declaredCollector,
+          taskBranchPrefix,
+          branchType,
+          suggestedBranch,
+          isPhaseCollector: true,
+          isCollectorBranch: true,
+          isBug,
+          isHotfix: false,
+          isMilestoneSealed: false,
+          needsCreation: false,
+          autoCreatedBaseBranch: false,
+          autoCreateFrom: defaultBranch,
+          phaseIdentifier: null,
+          rationale: isBug
+            ? `In-flight bug routing against package collector branch '${declaredCollector}'.`
+            : `Task routing against package collector branch '${declaredCollector}'.`
+        };
+      }
+
+      return {
+        baseBranch: declaredCollector,
+        taskBranchPrefix,
+        branchType,
+        suggestedBranch,
+        isPhaseCollector: true,
+        isCollectorBranch: true,
+        isBug,
+        isHotfix: false,
+        isMilestoneSealed: false,
+        needsCreation: true,
+        autoCreatedBaseBranch: true,
+        autoCreateFrom: defaultBranch,
+        phaseIdentifier: null,
+        rationale: `Package collector branch '${declaredCollector}' not found on remote or local. Auto-creating from '${defaultBranch}'.`
+      };
+    }
 
     // 2. Discover phase or feature identifier (label priority, then milestoneTitle, then title regex)
     const phaseInfo = BranchInferenceEngine.extractPhaseOrFeature(
@@ -116,7 +206,7 @@ export class BranchInferenceEngine {
             baseBranch: defaultBranch,
             taskBranchPrefix: DEFAULT_FIX_BRANCH_PREFIX,
             branchType: 'fix',
-            suggestedBranch: `${DEFAULT_FIX_BRANCH_PREFIX}${issuePart}${slug}`,
+            suggestedBranch,
             isPhaseCollector: false,
             isCollectorBranch: false,
             isBug: true,
