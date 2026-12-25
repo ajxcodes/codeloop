@@ -272,11 +272,23 @@ function isNameTooLongError(error: unknown): boolean {
 
 export class FilePlanGenerator implements PlanGeneratorPort {
   private readonly defaultTemplatesDir: string;
+  private readonly packageName: string | null;
 
-  constructor(options: { defaultTemplatesDir?: string } = {}) {
+  constructor(options: { defaultTemplatesDir?: string; packageName?: string | null } = {}) {
     this.defaultTemplatesDir =
       options.defaultTemplatesDir ||
       path.resolve(__dirname, '..', '..', DEFAULT_TEMPLATES_DIRNAME);
+    const pkg = typeof options.packageName === 'string' ? options.packageName.trim() : '';
+    this.packageName = pkg || null;
+  }
+
+  /** Base plans directory, partitioned by package name when scoped. */
+  private plansBase(projectRoot: string): string {
+    return path.resolve(
+      projectRoot,
+      DEFAULT_PLANS_DIR,
+      ...(this.packageName ? [this.packageName] : [])
+    );
   }
 
   public slugify(text: string): string {
@@ -295,7 +307,7 @@ export class FilePlanGenerator implements PlanGeneratorPort {
   }
 
   public ensurePlanDirectory(projectRoot: string = process.cwd()): string {
-    const plansDir = path.resolve(projectRoot, DEFAULT_PLANS_DIR);
+    const plansDir = this.plansBase(projectRoot);
     if (!fs.existsSync(plansDir)) {
       fs.mkdirSync(plansDir, { recursive: true });
     }
@@ -1555,7 +1567,7 @@ export class FilePlanGenerator implements PlanGeneratorPort {
     title?: string
   ): string | null {
     if (!issueNumber) return null;
-    const plansDir = path.resolve(projectRoot, DEFAULT_PLANS_DIR);
+    const plansDir = this.plansBase(projectRoot);
     if (!fs.existsSync(plansDir)) return null;
 
     try {

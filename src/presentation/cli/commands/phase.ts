@@ -65,9 +65,7 @@ const PHASE_USAGE = [
 ].join('\n');
 
 function workspaceDirOf(cliContext: CliCommandContext): string {
-  return cliContext.options.workspaceDir
-    ? cliContext.lifecycleWorkspaceDir
-    : cliContext.lifecycleWorkspaceDir;
+  return cliContext.lifecycleWorkspaceDir;
 }
 
 function printWouldWrite(wouldWrite: readonly string[]): void {

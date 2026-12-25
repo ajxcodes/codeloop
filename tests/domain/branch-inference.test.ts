@@ -171,4 +171,30 @@ describe('BranchInferenceEngine Value Object', () => {
     assert.strictEqual(result.baseBranch, 'phase/2-realtime');
     assert.strictEqual(result.phaseIdentifier, '2');
   });
+
+  test('BI-WS1 package collectorBranch overrides repo-wide inference and auto-creates when missing', () => {
+    const missing = BranchInferenceEngine.infer({
+      issueNumber: 611,
+      issueTitle: 'Monorepo support',
+      issueLabels: ['phase:99'],
+      availableBranches: ['main'],
+      packageCollectorBranch: 'phase/7-web',
+      packageName: 'web'
+    });
+
+    assert.strictEqual(missing.baseBranch, 'phase/7-web');
+    assert.strictEqual(missing.needsCreation, true);
+
+    const present = BranchInferenceEngine.infer({
+      issueNumber: 611,
+      issueTitle: 'Monorepo support',
+      issueLabels: ['phase:99'],
+      availableBranches: ['main', 'phase/7-web'],
+      packageCollectorBranch: 'phase/7-web',
+      packageName: 'web'
+    });
+
+    assert.strictEqual(present.baseBranch, 'phase/7-web');
+    assert.strictEqual(present.needsCreation, false);
+  });
 });

@@ -34,7 +34,6 @@ export function buildGetNextActionUseCase(
     makeInferBaseBranchUseCase,
     critique,
     commandExecutor,
-    options,
     etherSandboxService
   } = cliContext;
   return new GetNextActionUseCase(
@@ -48,7 +47,7 @@ export function buildGetNextActionUseCase(
     makeInferBaseBranchUseCase(repo),
     critique,
     new DetectImplementationDiffUseCase(commandExecutor),
-    new FileGateReportRepository({ workspaceDir: options.workspaceDir || process.cwd() }),
+    new FileGateReportRepository({ workspaceDir: cliContext.stateRoot }),
     new FileWorkspaceMutationProbe(commandExecutor),
     new CliCiLogDistiller({ commandExecutor }),
     etherSandboxService,
@@ -81,7 +80,7 @@ export function createPhaseIssueDirectiveReader(
         configPath: cliContext.options.configPath,
         issue,
         dryRun: options.dryRun,
-        workspaceDir: options.workspaceDir || cliContext.lifecycleWorkspaceDir
+        workspaceDir: cliContext.lifecycleWorkspaceDir
       });
     }
   };

@@ -9,7 +9,7 @@ import * as path from 'path';
 import type { CliCommandContext } from '../context';
 
 export async function runReviewCommand(cliContext: CliCommandContext): Promise<number> {
-  const { options, stateRepo, issueValue, configRepo, githubGateway, promptRepo, planGenerator, standardsRepo, critique, commandExecutor, critiqueInstaller, confirmationPrompt, refutations, promptsAllowed } = cliContext;
+  const { options, stateRepo, issueValue, configRepo, githubGateway, promptRepo, planGenerator, standardsRepo, critique, commandExecutor, critiqueInstaller, confirmationPrompt, refutations, promptsAllowed, stateRoot, lifecycleWorkspaceDir } = cliContext;
 
   // The INBOUND CHANNEL for a dispatched Reviewer subagent's verdict
   // (issue #269). The reviewer produces a `REVIEW_STATUS: APPROVED |
@@ -65,7 +65,7 @@ export async function runReviewCommand(cliContext: CliCommandContext): Promise<n
       // hop internally; it must certify through the same gate evidence
       // channel the `gate-report` command writes to.
       new FileGateReportRepository({
-        workspaceDir: options.workspaceDir || process.cwd(),
+        workspaceDir: stateRoot,
         issue: ctx.issue ?? issueValue ?? null
       })
     );
@@ -180,7 +180,7 @@ export async function runReviewCommand(cliContext: CliCommandContext): Promise<n
       configPath: options.configPath,
       dryRun: options.dryRun,
       interactive: promptsAllowed,
-      workspaceDir: options.workspaceDir || process.cwd()
+      workspaceDir: lifecycleWorkspaceDir
     });
 
     // Issue #349: BOTH exemptions are never silent, and both notes go to

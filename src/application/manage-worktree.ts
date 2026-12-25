@@ -136,13 +136,20 @@ export class ManageWorktreeUseCase {
   public async provision(
     params: ProvisionWorktreeParams
   ): Promise<WorktreeOperationResult<WorktreeDescriptor>> {
+    const scopedManager = this.worktreeManager as unknown as {
+      getDefaultWorktreesDir?: () => string;
+    };
+    const managerDefault =
+      typeof scopedManager.getDefaultWorktreesDir === 'function'
+        ? scopedManager.getDefaultWorktreesDir()
+        : DEFAULT_WORKTREES_DIR;
     const descriptor = await this.worktreeManager.createWorktree({
       taskId: params.taskId,
       baseBranch: params.baseBranch,
       title: params.title,
       slug: params.slug,
       workspaceDir: params.workspaceDir,
-      worktreesDir: params.worktreesDir || DEFAULT_WORKTREES_DIR,
+      worktreesDir: params.worktreesDir ?? managerDefault,
       branchPrefix: params.branchPrefix,
       linkNodeModules: params.linkNodeModules
     });

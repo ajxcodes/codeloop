@@ -8,6 +8,7 @@ export * from './cli-tea-gateway';
 export * from './cli-ci-log-distiller';
 export * from './vcs-gateway-factory';
 export * from './file-config-repository';
+export * from './workspace-scope';
 export * from './gemini-model-catalog';
 export * from './file-plan-generator';
 export * from './file-prompt-repository';

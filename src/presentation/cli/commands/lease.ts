@@ -11,7 +11,7 @@ import type { CliCommandContext } from '../context';
 
 /** `codeloop lease status|heartbeat` (issue #606). */
 export async function runLeaseCommand(cliContext: CliCommandContext): Promise<number> {
-  const { options, stateRepo, issueValue, config } = cliContext;
+  const { options, stateRepo, issueValue, config, lifecycleWorkspaceDir } = cliContext;
   const subcommand = options.leaseSubcommand ?? LEASE_SUBCOMMAND_STATUS;
   if (!LEASE_SUBCOMMANDS.includes(subcommand)) {
     console.error(
@@ -59,7 +59,7 @@ export async function runLeaseCommand(cliContext: CliCommandContext): Promise<nu
     const ttlSeconds = resolveLeaseConfig(config).leaseTtlSeconds;
     const result = await useCase.execute({
       issue: ctx.issue ?? issueValue ?? null,
-      workspaceDir: options.workspaceDir || process.cwd(),
+      workspaceDir: lifecycleWorkspaceDir,
       ttlSeconds,
       dryRun: options.dryRun === true
     });

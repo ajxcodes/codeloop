@@ -252,11 +252,11 @@ export class RunLifecycleUseCase {
     const activeIssueToCheck = effectiveIssue;
     let preflightResult = undefined;
     if (activeIssueToCheck && !params.dryRun && !isFinishedStandardRun) {
+      const activePackage = this.configRepo.getActiveWorkspacePackage?.() ?? null;
       preflightResult = await this.runPreFlightCheckUseCase.execute({
-        issueNumber: activeIssueToCheck,
-        workspaceDir: workspace,
-        trackerRepo: config.migration?.trackerRepo,
-        config
+        issueNumber: activeIssueToCheck, workspaceDir: workspace,
+        trackerRepo: config.migration?.trackerRepo, config,
+        workspacePackageName: activePackage?.name ?? null
       });
     }
 

@@ -113,7 +113,7 @@ export async function runBranchInfoCommand(cliContext: CliCommandContext): Promi
 }
 
 export async function runStatusCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, planGenerator, githubGateway, lifecycleWorkspaceDir, options, worktreeManager } = cliContext;
+  const { stateRepo, issueValue, planGenerator, githubGateway, lifecycleWorkspaceDir, options, worktreeManager, workspacePackage } = cliContext;
 
   // UNCHANGED except for the parsed issue: `status` resolves internally and
   // MUST keep the SAME repository the CLI constructed — re-resolving an
@@ -251,6 +251,12 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
             updatedAt: result.status.updatedAt,
             stateFilePath: result.stateFilePath,
             stateFileExists: checkpointExists,
+            ...(workspacePackage
+              ? {
+                  workspacePackage: workspacePackage.name,
+                  workspacePackagePath: workspacePackage.path
+                }
+              : {}),
             resolvedIssue: result.resolvedIssue,
             pausedAtGate: statusPause?.gate ?? null,
             pause: statusPause,
@@ -335,6 +341,9 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
     console.log(`Current Stage : ${formatStageBadge(result.status.currentStage)}`);
     console.log(`Execution Mode: ${result.status.mode}`);
     console.log(`Active Issue  : ${result.status.issue ? '#' + result.status.issue : 'None'}`);
+    if (workspacePackage) {
+      console.log(`Workspace Package: ${workspacePackage.name} (${workspacePackage.path})`);
+    }
     console.log(`Updated At    : ${result.status.updatedAt}`);
     console.log(`Checkpoint    : ${checkpointExists ? result.stateFilePath : '(not created yet)'}`);
     if (result.resolvedIssue !== null) {

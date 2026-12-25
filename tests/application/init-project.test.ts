@@ -352,4 +352,43 @@ describe('InitProjectUseCase - polyglot monorepos (#334)', () => {
       1
     );
   });
+
+  test('INIT-WS1 init scaffolds the workspace section for a pnpm monorepo and omits it for a single-stack repo', async () => {
+    write(
+      'package.json',
+      JSON.stringify({
+        name: 'root',
+        private: true,
+        workspaces: ['apps/*'],
+        scripts: { build: 'pnpm --filter web build' }
+      })
+    );
+    write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n');
+    write('pnpm-lock.yaml');
+    write(
+      'apps/web/package.json',
+      JSON.stringify({ name: 'web', scripts: { typecheck: 'tsc --noEmit', test: 'jest' } })
+    );
+    write('apps/api/Portfolio.sln', '<Solution></Solution>');
+
+    const res = await useCase().execute({ workspaceDir: dir, yes: true });
+    const written = JSON.parse(fs.readFileSync(res.configPath, 'utf8'));
+    assert.strictEqual(written.workspace.defaultPackage, 'web');
+    assert.ok(written.workspace.packages.some((p: any) => p.name === 'web' && p.path === 'apps/web'));
+
+    const singleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codeloop-init-334-single-'));
+    try {
+      const pkg = path.join(singleDir, 'package.json');
+      fs.writeFileSync(
+        pkg,
+        JSON.stringify({ name: 'single', scripts: { test: 'node --test' } }),
+        'utf8'
+      );
+      const singleRes = await useCase().execute({ workspaceDir: singleDir, dryRun: true });
+      const singleStack = singleRes.config as any;
+      assert.strictEqual('workspace' in singleStack, false);
+    } finally {
+      fs.rmSync(singleDir, { recursive: true, force: true });
+    }
+  });
 });
