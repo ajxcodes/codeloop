@@ -1,4 +1,5 @@
-import type { PreFlightCheckResult } from '../../domain';
+import type { PreFlightCheckResult, EtherPreflightSummary } from '../../domain';
+import type { EtherSandboxService } from '../ether-sandbox-service';
 import { ExecutionMode, GateCommandDefinition, StageName, StateMachine, GATE_APPROVAL, GATE_COMMIT, GATE_TRIAGE, GATE_CIRCUIT_BREAKER, WorktreeDescriptor } from '../../domain';
 import { StartPlanningResult, StartPlanningUseCase } from '../start-planning';
 import { StartImplementationResult, StartImplementationUseCase } from '../start-implementation';
@@ -153,6 +154,8 @@ export interface RunLifecycleResult {
    * "attempt N, still blank" instead of repeating the same text.
    */
   readonly implementationPlanParkCount?: number;
+  /** Optional additive Ether pre-flight diagnostics (issue #608). */
+  readonly sandboxPreflight?: EtherPreflightSummary;
 }
 
 export interface RunLifecycleDependencies {
@@ -192,6 +195,8 @@ export interface RunLifecycleDependencies {
    * dispatched gate files.
    */
   readonly gateReportRepo?: GateReportRepositoryPort;
+  /** Thin Ether sandbox provider integration (issue #608). */
+  readonly etherSandboxService?: EtherSandboxService;
 }
 
 /**

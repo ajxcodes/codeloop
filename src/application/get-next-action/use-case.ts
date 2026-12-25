@@ -19,6 +19,7 @@ import { buildCommitDirective } from './gate-directives';
 import { buildTriageDirective } from './gate-directives';
 import { buildCompletedDirective } from './gate-directives';
 import type { StageDirectiveContext } from './types';
+import type { EtherSandboxService } from '../ether-sandbox-service';
 import { evaluateAwaitCiGate, recheckCompletedCi, type AwaitCiOutcome } from '../await-ci';
 import { createCiCheckFetchCache, enrichCiEvidenceForTriage } from '../ci-evidence';
 import {
@@ -72,6 +73,9 @@ export class GetNextActionUseCase {
   /** The CI log distiller (issue #578). Optional; absence degrades to fallback. */
   readonly ciLogDistiller?: CiLogDistillerPort;
 
+  /** Optional Ether sandbox provider guidance for the dispatched gate (#608). */
+  readonly etherSandboxService?: EtherSandboxService;
+
   constructor(
     stateRepo: StateRepository,
     configRepo: ConfigRepository,
@@ -99,7 +103,9 @@ export class GetNextActionUseCase {
     workspaceMutationProbe?: WorkspaceMutationProbePort,
     // Issue #578: the CI log distiller. Optional; without it enrichment
     // records the name+URL fallback digest instead of blocking TRIAGE.
-    ciLogDistiller?: CiLogDistillerPort
+    ciLogDistiller?: CiLogDistillerPort,
+    // Issue #608: thin Ether sandbox provider guidance on the GATE directive.
+    etherSandboxService?: EtherSandboxService
   ) {
     this.stateRepo = stateRepo;
     this.configRepo = configRepo;
@@ -115,6 +121,7 @@ export class GetNextActionUseCase {
     this.gateReportRepo = gateReportRepo;
     this.workspaceMutationProbe = workspaceMutationProbe;
     this.ciLogDistiller = ciLogDistiller;
+    this.etherSandboxService = etherSandboxService;
   }
 
   public async execute(params: GetNextActionParams = {}): Promise<NextActionResult> {
@@ -522,7 +529,8 @@ export class GetNextActionUseCase {
       worktreePath,
       writesEnabled,
       wouldWrite,
-      leaseRecoveryPayload: selfCorrectionPayload
+      leaseRecoveryPayload: selfCorrectionPayload,
+      etherSandboxService: this.etherSandboxService
     };
 
     let directive: DirectiveResult;

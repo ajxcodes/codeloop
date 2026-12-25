@@ -57,6 +57,7 @@ import {
   calculateTokenSavings,
   StageTokenUsageSerialized,
   TokenSavingsSummary,
+  formatEtherEvidenceSummary,
   errorMessage
 } from '../domain';
 
@@ -215,6 +216,7 @@ const SUMMARY_METRIC_ORDER: readonly string[] = [
   'Smoke Checks',
   LABEL_SMOKE_PROTOCOL,
   'Not Run',
+  'Ether Sandbox',
   'CI Status'
 ];
 
@@ -1063,6 +1065,16 @@ export class FilePlanGenerator implements PlanGeneratorPort {
         // per-check verdict, `NOT_DECLARED` = no protocol declared, and
         // `not reported` = a report was filed without a verdict.
         content = setSummaryMetric(content, LABEL_SMOKE_PROTOCOL, updateData.smokeProtocol);
+      }
+
+      if (updateData.sandboxEvidence !== undefined) {
+        // Issue #608: additive Ether sandbox evidence line, omitted when absent.
+        const rendered = updateData.sandboxEvidence
+          ? formatEtherEvidenceSummary(updateData.sandboxEvidence)
+          : null;
+        if (rendered !== null) {
+          content = setSummaryMetric(content, 'Ether Sandbox', rendered);
+        }
       }
 
       if (updateData.gateSelfReport) {

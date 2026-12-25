@@ -40,6 +40,8 @@ export interface CliOptions {
   subagents: boolean;
   all: boolean;
   critiqueSubcommand: string | null;
+  /** `ether` subcommand (`status` default, or `install`/`update`; issue #608). */
+  etherSubcommand: string | null;
   opencodeSubcommand: string | null;
   /** `lease` subcommand (`status` default, or `heartbeat`; issue #606). */
   leaseSubcommand: string | null;

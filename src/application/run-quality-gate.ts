@@ -90,6 +90,10 @@ import {
   CMD_LABEL_PLAN_INTEGRITY,
   CMD_ID_GATE_TARGET_CONTRACT,
   CMD_LABEL_GATE_TARGET_CONTRACT,
+  CMD_ID_ETHER_SANDBOX,
+  CMD_LABEL_ETHER_SANDBOX,
+  formatEtherEvidenceSummary,
+  EtherSandboxEvidence,
   formatGateTargetContractViolations,
   isLintCommand,
   hasLintCommand,
@@ -135,6 +139,7 @@ import {
 import { ResolveSubagentUseCase } from './resolve-subagent';
 import { resolveGateVerification, GateVerification } from './resolve-gate-verification';
 import type { ImplementationDiff } from './detect-implementation-diff';
+import type { EtherSandboxService, EtherGateSandboxStartResult } from './ether-sandbox-service';
 
 export interface GateCommandReport {
   readonly id: string;
@@ -205,6 +210,8 @@ export interface QualityGateRunResult {
   /** `PASSED` | `FAILED` | `NOT DECLARED` | `TIMED_OUT` (issue #298). */
   readonly smokeStatus?: string;
   readonly smokeReport?: GateCommandReport;
+  /** Optional additive Ether sandbox evidence (issue #608). */
+  readonly sandboxEvidence?: EtherSandboxEvidence;
 }
 
 export class RunQualityGateUseCase {
@@ -220,6 +227,8 @@ export class RunQualityGateUseCase {
    * writes the summary itself, it just files no evidence for the transition.
    */
   private readonly gateReportRepo?: GateReportRepositoryPort;
+  /** Thin Ether sandbox provider integration (issue #608). */
+  private readonly etherSandboxService?: EtherSandboxService;
 
   constructor(
     stateRepo: StateRepository,
@@ -228,7 +237,8 @@ export class RunQualityGateUseCase {
     commandExecutor: CommandExecutorPort,
     buildDetector?: BuildDetectorPort,
     resolveSubagentUseCase?: ResolveSubagentUseCase,
-    gateReportRepo?: GateReportRepositoryPort
+    gateReportRepo?: GateReportRepositoryPort,
+    etherSandboxService?: EtherSandboxService
   ) {
     this.stateRepo = stateRepo;
     this.configRepo = configRepo;
@@ -238,6 +248,7 @@ export class RunQualityGateUseCase {
     this.resolveSubagentUseCase =
       resolveSubagentUseCase ?? new ResolveSubagentUseCase(configRepo);
     this.gateReportRepo = gateReportRepo;
+    this.etherSandboxService = etherSandboxService;
   }
 
   public async execute(params: QualityGateRunParams = {}): Promise<QualityGateRunResult> {
@@ -378,6 +389,7 @@ export class RunQualityGateUseCase {
     let buildStatus: string = STATUS_PASSED;
     let testsStatus: string = STATUS_PASSED;
     let testsMetricSummary = '';
+    let sandboxEvidence: EtherSandboxEvidence | undefined;
 
     const preflightFailure = this.buildPreflightFailure(verification);
     if (preflightFailure) {
@@ -391,10 +403,45 @@ export class RunQualityGateUseCase {
         smokeReport = preflightFailure.report;
       }
     } else {
+      let sandboxEnv: Record<string, string> | undefined;
+      let sandboxHandle: Extract<EtherGateSandboxStartResult, { status: 'started' }> | null = null;
+      let sandboxStartFailed = false;
+      if (this.etherSandboxService) {
+        const startResult = await this.etherSandboxService.startGateSandbox({
+          workspaceDir: executionCwd,
+          worktreeId: String(activeIssue ?? sm.worktree?.taskId ?? ''),
+          config
+        });
+        if (startResult.status === 'failed') {
+          allPassed = false;
+          buildStatus = STATUS_FAILED;
+          testsStatus = STATUS_SKIPPED;
+          sandboxStartFailed = true;
+          if (startResult.evidence) {
+            sandboxEvidence = startResult.evidence;
+          }
+          reports.push(
+            this.buildSyntheticReport(
+              CMD_ID_ETHER_SANDBOX,
+              CMD_LABEL_ETHER_SANDBOX,
+              'ether up',
+              `Ether sandbox start failed (${startResult.error.code}): ${startResult.error.message}`
+            )
+          );
+        } else if (startResult.status === 'started') {
+          sandboxHandle = startResult;
+          sandboxEnv = startResult.env;
+          sandboxEvidence = startResult.evidence;
+        }
+      }
+
+      if (!sandboxStartFailed) {
+        try {
       for (const cmdDef of commandDefinitions) {
         const execResult = await this.commandExecutor.execute(cmdDef.command, {
           cwd: executionCwd,
-          timeoutMs
+          timeoutMs,
+          ...(sandboxEnv !== undefined ? { env: sandboxEnv } : {})
         });
 
         totalDurationMs += execResult.durationMs;
@@ -508,7 +555,12 @@ export class RunQualityGateUseCase {
       // command passed; a non-zero exit, a timeout, a printed FAIL line or a
       // missing check marker is a gate failure naming check + plan line.
       if (allPassed) {
-        const smokeOutcome = await this.runSmokeProtocol(verification, executionCwd, timeoutMs);
+        const smokeOutcome = await this.runSmokeProtocol(
+          verification,
+          executionCwd,
+          timeoutMs,
+          sandboxEnv
+        );
         if (smokeOutcome) {
           totalDurationMs += smokeOutcome.report.durationMs;
           reports.push(smokeOutcome.report);
@@ -516,6 +568,21 @@ export class RunQualityGateUseCase {
           smokeStatus = smokeOutcome.status;
           if (!smokeOutcome.report.passed) {
             allPassed = false;
+          }
+        }
+      }
+        } finally {
+          if (sandboxHandle) {
+            try {
+              const updated = await sandboxHandle.teardown();
+              const wrapped = updated as EtherSandboxEvidence & {
+                readonly evidence?: EtherSandboxEvidence;
+              };
+              sandboxEvidence = wrapped.evidence ?? wrapped;
+            } catch {
+              // Teardown is guaranteed to be attempted; the service records its
+              // own sanitized failures inside the evidence.
+            }
           }
         }
       }
@@ -652,7 +719,8 @@ export class RunQualityGateUseCase {
             // A timed-out smoke protocol is a failure, never "not declared".
             : 'FAILED',
       notRun: [],
-      gateRound
+      gateRound,
+      sandbox: sandboxEvidence ?? null
     });
 
     if (!params.dryRun) {
@@ -706,7 +774,8 @@ export class RunQualityGateUseCase {
           executedCommands: reports.map((r) => r.command),
           smokeChecks,
           smokeProtocol: evidence.smokeProtocol ?? SMOKE_PROTOCOL_NOT_REPORTED,
-          notRun: []
+          notRun: [],
+          ...(sandboxEvidence ? { sandboxEvidence } : {})
         });
       }
     }
@@ -733,9 +802,12 @@ export class RunQualityGateUseCase {
     // adds the base-freshness advisory and the unmeasurable-branch warning to
     // the same block. The block is purely additive: when there is nothing to
     // add, the report is byte-identical to what it always was.
-    const summaryReport = injectedDiff
-      ? this.withImplementationEvidence(contractReport, injectedDiff)
-      : contractReport;
+    const summaryReport = this.withSandboxEvidence(
+      injectedDiff
+        ? this.withImplementationEvidence(contractReport, injectedDiff)
+        : contractReport,
+      sandboxEvidence
+    );
 
     return {
       passed: allPassed,
@@ -757,7 +829,8 @@ export class RunQualityGateUseCase {
       commandSourceDetail,
       planIntegrityStatus,
       smokeStatus,
-      smokeReport
+      smokeReport,
+      ...(sandboxEvidence ? { sandboxEvidence } : {})
     };
   }
 
@@ -847,6 +920,30 @@ export class RunQualityGateUseCase {
 
     reportLines.splice(verdictIndex + 1, 0, ...lines);
     return reportLines.join('\n');
+  }
+
+  /**
+   * Inserts the additive Ether sandbox evidence block (issue #608). Returns
+   * the report unchanged when no sandbox evidence exists.
+   */
+  private withSandboxEvidence(
+    summaryReport: string,
+    evidence: EtherSandboxEvidence | undefined
+  ): string {
+    if (!evidence) return summaryReport;
+    const addedLines = [
+      `Ether Sandbox   : ${formatEtherEvidenceSummary(evidence)}`
+    ];
+    if (evidence.warnings.length > 0) {
+      addedLines.push(`  Ether warnings  : ${evidence.warnings.join('; ')}`);
+    }
+    const lines = summaryReport.split('\n');
+    const verdictIndex = lines.findIndex((line) => line.startsWith(LABEL_OVERALL_VERDICT));
+    if (verdictIndex === -1) {
+      return `${summaryReport}\n${addedLines.join('\n')}`;
+    }
+    lines.splice(verdictIndex + 1, 0, ...addedLines);
+    return lines.join('\n');
   }
 
   /**
@@ -1046,7 +1143,8 @@ export class RunQualityGateUseCase {
   private async runSmokeProtocol(
     verification: GateVerification,
     executionCwd: string,
-    timeoutMs: number
+    timeoutMs: number,
+    sandboxEnv?: Record<string, string>
   ): Promise<{ status: string; report: GateCommandReport } | null> {
     const smoke = verification.smoke;
     const script = smoke.toScript();
@@ -1057,7 +1155,10 @@ export class RunQualityGateUseCase {
     const execResult = await this.commandExecutor.execute(script, {
       cwd: executionCwd,
       timeoutMs,
-      env: { [ENV_AGYLOOP_SMOKE]: ENV_FLAG_ENABLED }
+      env: {
+        ...(sandboxEnv ?? {}),
+        [ENV_AGYLOOP_SMOKE]: ENV_FLAG_ENABLED
+      }
     });
     const output = execResult.combinedOutput ?? '';
     const failure = smoke.attributeFailure(output);

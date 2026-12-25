@@ -29,6 +29,7 @@ import { runStandardMode } from './modes/standard-mode';
 import { rollbackRefusedNewCheckpoint } from './checkpoint-writes';
 import { persistCheckpoint } from './checkpoint-writes';
 import { assessTokenBudget, CB_BREAKER_TOKEN_BUDGET } from '../token-budget-breaker';
+import type { EtherSandboxService } from '../ether-sandbox-service';
 
 export class RunLifecycleUseCase {
   readonly stateRepo: StateRepository;
@@ -41,6 +42,7 @@ export class RunLifecycleUseCase {
   readonly critique?: CritiquePort;
   readonly confirmationPrompt?: ConfirmationPromptPort;
   readonly worktreeManager?: WorktreeManagerPort;
+  readonly etherSandboxService?: EtherSandboxService;
 
   readonly startPlanningUseCase: StartPlanningUseCase;
   readonly startImplementationUseCase: StartImplementationUseCase;
@@ -63,6 +65,7 @@ export class RunLifecycleUseCase {
     this.critique = deps.critique ?? deps.aiReviewer;
     this.confirmationPrompt = deps.confirmationPrompt;
     this.worktreeManager = deps.worktreeManager;
+    this.etherSandboxService = deps.etherSandboxService;
 
     const resolveSubagentUseCase = new ResolveSubagentUseCase(
       this.configRepo,
@@ -105,7 +108,8 @@ export class RunLifecycleUseCase {
         this.commandExecutor,
         this.buildDetector,
         resolveSubagentUseCase,
-        deps.gateReportRepo
+        deps.gateReportRepo,
+        deps.etherSandboxService
       );
 
     this.runReviewUseCase =
@@ -147,7 +151,12 @@ export class RunLifecycleUseCase {
 
     this.runPreFlightCheckUseCase =
       deps.runPreFlightCheckUseCase ??
-      new RunPreFlightCheckUseCase(this.githubGateway, this.worktreeManager, this.stateRepo);
+      new RunPreFlightCheckUseCase(
+        this.githubGateway,
+        this.worktreeManager,
+        this.stateRepo,
+        deps.etherSandboxService
+      );
 
     this.detectImplementationDiffUseCase =
       deps.detectImplementationDiffUseCase ??
@@ -246,7 +255,8 @@ export class RunLifecycleUseCase {
       preflightResult = await this.runPreFlightCheckUseCase.execute({
         issueNumber: activeIssueToCheck,
         workspaceDir: workspace,
-        trackerRepo: config.migration?.trackerRepo
+        trackerRepo: config.migration?.trackerRepo,
+        config
       });
     }
 
@@ -320,8 +330,16 @@ export class RunLifecycleUseCase {
     // run. This is the single chokepoint every mode flows through, so one check
     // covers `plan`, `implement`, `yolo`, `commit` and the default loop.
     const persistedPauseAdvisory = buildPersistedPauseAdvisory(this, sm);
-    const withAdvisory = (result: RunLifecycleResult): RunLifecycleResult =>
-      persistedPauseAdvisory ? { ...result, persistedPauseAdvisory } : result;
+    const withAdvisory = (result: RunLifecycleResult): RunLifecycleResult => {
+      let out = result;
+      if (persistedPauseAdvisory) {
+        out = { ...out, persistedPauseAdvisory };
+      }
+      if (preflightResult?.sandbox) {
+        out = { ...out, sandboxPreflight: preflightResult.sandbox };
+      }
+      return out;
+    };
 
     // Issue #604: token-budget circuit breaker at lifecycle entry, reading the
     // ledger already persisted in the checkpoint. Under-budget / ledger-free

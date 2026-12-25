@@ -46,6 +46,7 @@ import {
   DEFAULT_CI_INTERVAL_SECONDS,
   DEFAULT_CI_GRACE_SECONDS,
   DEFAULT_CI_TIMEOUT_SECONDS,
+  ETHER_MIN_VERSION,
   validateRunnerRouting,
   resolveRunnerRoute as resolveConfiguredRunnerRoute,
   resolveEffectiveRoutingRole,
@@ -86,6 +87,16 @@ export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
     intervalSeconds: DEFAULT_CI_INTERVAL_SECONDS,
     graceSeconds: DEFAULT_CI_GRACE_SECONDS,
     timeoutSeconds: DEFAULT_CI_TIMEOUT_SECONDS
+  }),
+  sandbox: Object.freeze({
+    ether: Object.freeze({
+      enabled: true,
+      required: false,
+      minVersion: ETHER_MIN_VERSION,
+      gateHook: true,
+      teardown: true,
+      cloudSignals: true
+    })
   })
 });
 
@@ -240,12 +251,21 @@ export class FileConfigRepository implements ConfigRepository {
         ...(resolved.circuitBreakers || {})
       },
       triage: { ...DEFAULT_CONFIG.triage, ...(resolved.triage || {}) },
-      ci: { ...DEFAULT_CONFIG.ci, ...(resolved.ci || {}) }
+      ci: { ...DEFAULT_CONFIG.ci, ...(resolved.ci || {}) },
+      sandbox: {
+        ...DEFAULT_CONFIG.sandbox,
+        ...(resolved.sandbox || {}),
+        ether: {
+          ...DEFAULT_CONFIG.sandbox?.ether,
+          ...(resolved.sandbox?.ether || {})
+        }
+      }
     };
 
     this.validateCircuitBreakers(resolved.circuitBreakers);
     this.validateTriageConfig(resolved.triage);
     this.validateCiConfig(resolved.ci);
+    this.validateSandboxConfig(resolved.sandbox);
     validateRunnerRouting(resolved.routing);
 
     return resolved;
@@ -376,6 +396,38 @@ export class FileConfigRepository implements ConfigRepository {
         (typeof value !== 'number' || !Number.isFinite(value) || value <= 0)
       ) {
         throw new ValidationError(`ci.${field}`, value, 'Must be a positive number');
+      }
+    }
+  }
+
+  private validateSandboxConfig(sandbox?: CodeLoopConfig['sandbox']): void {
+    const ether = sandbox?.ether;
+    if (!ether) return;
+    for (const field of ['enabled', 'required', 'gateHook', 'teardown', 'cloudSignals'] as const) {
+      const value = ether[field];
+      if (value !== undefined && typeof value !== 'boolean') {
+        throw new ValidationError(`sandbox.ether.${field}`, value, 'Must be a boolean');
+      }
+    }
+    if (ether.etherBinary !== undefined) {
+      if (typeof ether.etherBinary !== 'string' || ether.etherBinary.trim().length === 0) {
+        throw new ValidationError(
+          'sandbox.ether.etherBinary',
+          ether.etherBinary,
+          'Must be a non-empty string path'
+        );
+      }
+    }
+    if (ether.minVersion !== undefined) {
+      if (
+        typeof ether.minVersion !== 'string' ||
+        !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(ether.minVersion.trim())
+      ) {
+        throw new ValidationError(
+          'sandbox.ether.minVersion',
+          ether.minVersion,
+          'Must be a SemVer version such as 0.1.5'
+        );
       }
     }
   }

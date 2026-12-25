@@ -2,8 +2,8 @@ import { CliOptions } from './types';
 import { parseArguments, printHelp } from './parsing';
 import { renderAbortDryRun, renderAbortQuarantine } from './renderers';
 import { installStreamErrorGuards } from './runtime-guards';
-import { decideSignalDisposition, AbortPipelineUseCase, recordedWorktreePath, resolveSignalAbortMode, SIGNAL_ABORT_ENV } from '../../application';
-import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePlanGenerator } from '../../infrastructure';
+import { decideSignalDisposition, AbortPipelineUseCase, recordedWorktreePath, resolveSignalAbortMode, SIGNAL_ABORT_ENV, EtherSandboxService } from '../../application';
+import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePlanGenerator, FileConfigRepository, CliEtherSandboxGateway, GithubEtherInstallerGateway } from '../../infrastructure';
 import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_USAGE_FILE, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS } from '../../domain';
 import * as fs from 'fs';
 import { formatPreservedTermination } from '../signal-termination';
@@ -109,9 +109,23 @@ export async function main(): Promise<void> {
         workspaceDir: parsedOptions?.workspaceDir,
         issue: issueValue
       });
+      const commandExecutor = new ProcessCommandExecutor();
+      let config;
+      try {
+        config = new FileConfigRepository().loadConfig({
+          customPath: parsedOptions?.configPath ?? null,
+          cwd: parsedOptions?.workspaceDir || process.cwd()
+        });
+      } catch {
+        config = undefined;
+      }
+      const etherSandboxService = new EtherSandboxService(
+        new CliEtherSandboxGateway({ commandExecutor }),
+        new GithubEtherInstallerGateway({ commandExecutor })
+      );
       const abortUseCase = new AbortPipelineUseCase({
         stateRepo,
-        commandExecutor: new ProcessCommandExecutor(),
+        commandExecutor,
         worktreeManager: new GitWorktreeManager(),
         planGenerator: new FilePlanGenerator()
       });
@@ -122,7 +136,9 @@ export async function main(): Promise<void> {
         quarantine: parsedOptions?.quarantine === true,
         noQuarantine: !disposition.quarantine,
         dryRun: parsedOptions?.dryRun === true,
-        reason: disposition.reason
+        reason: disposition.reason,
+        etherSandboxService,
+        config
       });
       if (result.dryRun) {
         renderAbortDryRun(result);
@@ -295,6 +311,7 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
     yolo: options.yolo,
     worktreeSubcommand: options.worktreeSubcommand,
     critiqueSubcommand: options.critiqueSubcommand,
+    etherSubcommand: options.etherSubcommand,
     opencodeSubcommand: options.opencodeSubcommand,
     phaseSubcommand: options.phaseSubcommand,
     leaseSubcommand: options.leaseSubcommand,

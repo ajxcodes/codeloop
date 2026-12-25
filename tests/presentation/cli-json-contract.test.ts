@@ -143,6 +143,9 @@ const CASES: Record<string, { args: string[]; seed?: (dir: string) => void }> = 
   'critique:status': { args: ['critique', 'status', '--json'] },
   'critique:install': { args: ['critique', 'install', '--json'] },
   'critique:update': { args: ['critique', 'update', '--json'] },
+  'ether:status': { args: ['ether', 'status', '--json'] },
+  'ether:install': { args: ['ether', 'install', '--json'] },
+  'ether:update': { args: ['ether', 'update', '--json'] },
   'opencode:install': { args: ['opencode', 'install', '--json'] },
   triage: {
     args: ['triage', '--issue', '901', '--json'],

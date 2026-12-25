@@ -1,9 +1,9 @@
 import { CliOptions } from './types';
 import { computePromptsAllowed } from './runtime-guards';
 import { FindingRefutation, TaskTokenLedger, resolveHostToolVocabulary } from '../../domain';
-import { FileStateRepository, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace, VcsGatewayFactory } from '../../infrastructure';
+import { FileStateRepository, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, CliEtherSandboxGateway, GithubEtherInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace, VcsGatewayFactory } from '../../infrastructure';
 import type { StateRepository, VcsPlatformGateway } from '../../ports';
-import { RunLifecycleUseCase, InferBaseBranchUseCase, ManageCritiqueUseCase, ManageIssueMigrationUseCase } from '../../application';
+import { RunLifecycleUseCase, InferBaseBranchUseCase, ManageCritiqueUseCase, ManageIssueMigrationUseCase, EtherSandboxService } from '../../application';
 import type { AgentRunnerPort, CodeLoopConfig } from '../../ports';
 import type { HostToolVocabulary } from '../../domain';
 
@@ -33,6 +33,7 @@ export interface CliCommandContext {
   readonly standardsRepo: FileStandardsRepository;
   readonly critique: CliCritiqueGateway;
   readonly critiqueInstaller: GithubCritiqueInstallerGateway;
+  readonly etherSandboxService: EtherSandboxService;
   readonly confirmationPrompt: ReadlineConfirmationPrompt;
   readonly worktreeManager: GitWorktreeManager;
   readonly config: CodeLoopConfig;
@@ -75,6 +76,10 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
   const standardsRepo = new FileStandardsRepository();
   const critique = new CliCritiqueGateway();
   const critiqueInstaller = new GithubCritiqueInstallerGateway();
+  const etherSandboxService = new EtherSandboxService(
+    new CliEtherSandboxGateway({ commandExecutor }),
+    new GithubEtherInstallerGateway({ commandExecutor })
+  );
   // Single source of truth for prompt permission (issue #218 AC6). Computed once and
   // reused by every prompt-issuing call site; also handed to the readline adapter so
   // a non-interactive session cannot block even if a caller forgets to gate.
@@ -143,7 +148,8 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
         workspaceDir: lifecycleWorkspaceDir,
         issue: issueValue ?? null
       }),
-      sourceFileReader: new FileSourceReader()
+      sourceFileReader: new FileSourceReader(),
+      etherSandboxService
     });
 
   const makeInferBaseBranchUseCase = (repo: StateRepository): InferBaseBranchUseCase =>
@@ -172,6 +178,7 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
     standardsRepo,
     critique,
     critiqueInstaller,
+    etherSandboxService,
     confirmationPrompt,
     worktreeManager,
     config,

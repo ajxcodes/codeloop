@@ -385,6 +385,9 @@ export const COMMAND_CAPABILITIES: Readonly<Record<string, CommandCapability>> =
   'critique:status': { dryRun: 'refused', json: 'supported' },
   'critique:install': { dryRun: 'supported', json: 'refused' },
   'critique:update': { dryRun: 'supported', json: 'refused' },
+  'ether:status': { dryRun: 'refused', json: 'supported' },
+  'ether:install': { dryRun: 'supported', json: 'refused' },
+  'ether:update': { dryRun: 'supported', json: 'refused' },
   // `opencode install` WRITES two files (the skill asset under
   // `~/.config/opencode/skills/codeloop/` and the `/codeloop` command entry in
   // `opencode.json`), so calling it read-only was false (#339 item 4). The
@@ -442,6 +445,7 @@ export interface CapabilitySubject {
   readonly yolo: boolean;
   readonly worktreeSubcommand: string | null;
   readonly critiqueSubcommand: string | null;
+  readonly etherSubcommand?: string | null;
   readonly opencodeSubcommand: string | null;
   readonly phaseSubcommand?: string | null;
   readonly leaseSubcommand?: string | null;
@@ -459,6 +463,9 @@ export function capabilityKey(subject: CapabilitySubject): string {
   }
   if (command === 'critique') {
     return `critique:${subject.critiqueSubcommand ?? 'status'}`;
+  }
+  if (command === 'ether') {
+    return `ether:${subject.etherSubcommand ?? 'status'}`;
   }
   if (command === 'opencode') {
     return `opencode:${subject.opencodeSubcommand ?? 'install'}`;

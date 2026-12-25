@@ -1,6 +1,6 @@
 import { resolveCommandContext } from '../scope';
 import { persistedHaltExitCode, lifecycleHaltExitCode } from '../runtime-guards';
-import { printSuppliedPlanSummary, printPlanScaffoldSummary } from '../renderers';
+import { printSuppliedPlanSummary, printPlanScaffoldSummary, renderEtherPreflight } from '../renderers';
 import { formatStageBadge } from '../formatting';
 import { MODE_PLAN, STAGE_INITIALIZED, STAGE_DISCOVERY, STAGE_PLAN, GATE_APPROVAL, STAGE_APPROVAL, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, EXIT_CODE_SUCCESS, MilestoneSealedError, EXIT_CODE_FAILURE, MODE_IMPLEMENT, STAGE_IMPLEMENT } from '../../../domain';
 import type { CliCommandContext } from '../context';
@@ -29,6 +29,7 @@ export async function runPlanCommand(cliContext: CliCommandContext): Promise<num
       onProgress: (message) => console.error(message),
       interactive: promptsAllowed
     });
+    renderEtherPreflight(result.sandboxPreflight);
 
     const planBreakerHalt = persistedHaltExitCode(result);
     if (planBreakerHalt !== null) {
@@ -203,6 +204,7 @@ export async function runImplementCommand(cliContext: CliCommandContext): Promis
       planDir: options.planDir,
       interactive: promptsAllowed
     });
+    renderEtherPreflight(result.sandboxPreflight);
 
     const implementBreakerHalt = persistedHaltExitCode(result);
     if (implementBreakerHalt !== null) {

@@ -160,6 +160,15 @@ codeloop critique install
 codeloop critique status
 ```
 
+### 5. Optional Ether Sandbox Provider (Pre-flight, Quality Gates, Abort)
+CodeLoop is a thin consumer of [Ether](https://github.com/ajxcodes/ether) (`>= 0.1.5`): Ether owns runtime detection, MiniStack, nested services, and sandbox cleanup. Resolve `ether` via `sandbox.ether.etherBinary`, `ETHER_BIN`, the managed install path, or `PATH`; manage it with:
+```bash
+codeloop ether status [--json]
+codeloop ether install [--dry-run]
+codeloop ether update [--dry-run]
+```
+Pre-flight surfaces `ether doctor` health/warnings without failing when Ether is absent; eligible projects (`.ether.toml` or cloud signals) run `ether --json --worktree <task-id> up` before quality gates, merge every `data.env` binding into gate commands and the frozen smoke protocol, and always teardown with `down` + sandbox-scoped `prune --sandbox <id>`. Emergency abort delegates orphan cleanup to Ether (`abort --dry-run` plans without mutation). See [`docs/sandbox-integration.md`](docs/sandbox-integration.md) and Ether's consumer contract [`docs/codeloop-smoke-hooks.md`](https://github.com/ajxcodes/ether/blob/main/docs/codeloop-smoke-hooks.md).
+
 ---
 
 ## 🚀 Operational Modes & CLI Reference
@@ -213,6 +222,7 @@ codeloop commit --issue 320 --create-pr
 | `codeloop release [branch] [--dry-run]` | Compile deliverable changelog and open a SemVer-labeled (`release:*`) PR to `main` |
 | `codeloop phase <subcommand> [...]` | First-class phase orchestration: `init`, `status`, `next`, `prompt`, `merge`, `sync`, `release`, `merge-release`, `verify-release`, `post-release`, `record-check`, `reset`, `resume`. `phase status`/`phase next` support `--json`; mutating subcommands support `--dry-run`; `phase prompt` renders one deterministic orchestrator prompt from the definition plus a shared invariant template and writes only with explicit `--out` (never in `--dry-run`) |
 | `codeloop worktree [list\|clean\|prune\|remove <id>]` | Manage isolated `.worktrees/<id>` checkouts (`--prune-stale`, `--subagents`, `--all`) |
+| `codeloop ether [status\|install\|update]` | Manage the Ether sandbox provider (`>= 0.1.5`), checksum-verified managed install, doctor diagnostics, and pre-flight/gate/abort integration ([docs](docs/sandbox-integration.md)) |
 | `codeloop resume [--issue <n>]` | Clear a persisted gate pause (e.g. `CIRCUIT_BREAKER`) and bank human/quota wait duration |
 | `codeloop halt --reason quota [--issue <n>]` | Record an external HTTP `429` / quota exhaustion at `CIRCUIT_BREAKER` and exit with code `2` |
 | `codeloop abort [--issue <n>] [--quarantine]` | Emergency stop: terminate subagents, clear locks, and quarantine dirty task worktrees |

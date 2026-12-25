@@ -249,6 +249,9 @@ export const COMMAND_LEASE = 'lease' as const;
 /** The file/stdin payload flag for `codeloop usage` (issue #604). */
 export const FLAG_USAGE_FILE = '--usage-file' as const;
 
+/** Managed Ether sandbox provider surface (issue #608). */
+export const COMMAND_ETHER = 'ether' as const;
+
 
 /**
  * The first-class cross-repo issue migration command (issue #557).
@@ -412,6 +415,7 @@ export const CLI_COMMANDS = Object.freeze({
   REBUILD_STATE: COMMAND_REBUILD_STATE,
   USAGE: COMMAND_USAGE,
   LEASE: COMMAND_LEASE,
+  ETHER: COMMAND_ETHER,
   MIGRATE_ISSUE: COMMAND_MIGRATE_ISSUE,
   ABORT: COMMAND_ABORT,
   HALT: COMMAND_HALT,

@@ -1,6 +1,6 @@
 import { resolveCommandContext } from '../scope';
 import { persistedHaltExitCode, lifecycleHaltExitCode } from '../runtime-guards';
-import { printSuppliedPlanSummary, printPlanScaffoldSummary, printImplementerDirective } from '../renderers';
+import { printSuppliedPlanSummary, printPlanScaffoldSummary, printImplementerDirective, renderEtherPreflight } from '../renderers';
 import { formatStageBadge } from '../formatting';
 import { RESUME_COMMAND } from '../parsing';
 import { MODE_YOLO, EXIT_CODE_SUCCESS, NOTE_IMPLEMENTATION_EVIDENCE_MISSING, NOTE_IMPLEMENTATION_UNMEASURABLE, NOTE_IMPLEMENTATION_PARK_UNCHANGED, NOTE_IMPLEMENTATION_STALE_WORKTREE, NOTE_IMPLEMENTATION_PARK_DISPATCH, PLAN_EMPTY_PARK_REPEAT_THRESHOLD, NOTE_IMPLEMENTATION_PLAN_EMPTY_REPEAT, NOTE_IMPLEMENTATION_PLAN_EMPTY, NOTE_IMPLEMENTATION_PLAN_EMPTY_NEXT, NOTE_IMPLEMENTATION_PARK_NEXT, EXIT_CODE_FAILURE, NOTE_GATES_VACUOUS_YOLO, VERDICT_SKIPPED, STAGE_COMMIT, MilestoneSealedError, InvalidTransitionError } from '../../../domain';
@@ -39,6 +39,7 @@ export async function runYoloCommand(cliContext: CliCommandContext): Promise<num
       baseBranch: options.baseBranch || undefined,
       interactive: promptsAllowed
     });
+    renderEtherPreflight(result.sandboxPreflight);
 
     const yoloBreakerHalt = persistedHaltExitCode(result);
     if (yoloBreakerHalt !== null) {

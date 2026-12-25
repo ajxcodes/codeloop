@@ -1,5 +1,5 @@
 import { ParsedCliArgs, CliOptions } from './types';
-import { CLI_VERSION, ROOT_BUILD_PROHIBITION_SENTENCE, BASELINE_COMMAND_CWD_CONTRACT, formatTriageActionList, formatTriageActionSideEffects, FLAG_REFUTE, PLAN_DEVIATION_EXAMPLE, PLAN_DEVIATION_PROSE_LABELS, TOKEN_TEST_METRICS, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_VERDICT_FILE, FLAG_REVIEW_OUTPUT, FLAG_VERDICT_STDIN, FLAG_CRITIQUE_REPORT, CRITIQUE_REPORT_STDIN, FLAG_REPORT_FILE, FLAG_REPORT_STDIN, FLAG_DEVIATION_FILE, FLAG_DEVIATION_STDIN, FLAG_ACK, FLAG_REASON, FLAG_USAGE_FILE, REGEX_POSITIONAL_ISSUE_ID, COMMAND_LEASE, LEASE_SUBCOMMAND_STATUS } from '../../domain';
+import { CLI_VERSION, ROOT_BUILD_PROHIBITION_SENTENCE, BASELINE_COMMAND_CWD_CONTRACT, formatTriageActionList, formatTriageActionSideEffects, FLAG_REFUTE, PLAN_DEVIATION_EXAMPLE, PLAN_DEVIATION_PROSE_LABELS, TOKEN_TEST_METRICS, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_VERDICT_FILE, FLAG_REVIEW_OUTPUT, FLAG_VERDICT_STDIN, FLAG_CRITIQUE_REPORT, CRITIQUE_REPORT_STDIN, FLAG_REPORT_FILE, FLAG_REPORT_STDIN, FLAG_DEVIATION_FILE, FLAG_DEVIATION_STDIN, FLAG_ACK, FLAG_REASON, FLAG_USAGE_FILE, REGEX_POSITIONAL_ISSUE_ID, COMMAND_LEASE, LEASE_SUBCOMMAND_STATUS, COMMAND_ETHER } from '../../domain';
 
 /**
  * Command that clears a persisted gate pause (issue #218 AC4).
@@ -79,6 +79,7 @@ Pipeline Management:
       Legacy {COMPLETED, pausedAtGate: COMMIT} checkpoints: 'transition' cleanses the stale pause when it reopens the run; 'implement' fails first at the plan gate and leaves it in place.
   worktree [cmd]     Manage isolated git worktrees (list | clean | prune | remove <id>)
   critique [cmd]     Manage Critique CLI installation (status | install | update)
+  ether [cmd]        Manage the Ether sandbox provider (status | install | update); pins Ether >= 0.1.5
   opencode [cmd]     Manage OpenCode integration assets (install: skill + /codeloop command)
   triage [action]    Triage PR review comments and route pipeline (${formatTriageActionList('|')}); ${formatTriageActionSideEffects()}
   triage propose     Propose a triage disposition at TRIAGE without transitioning: requires --action <action> and optional --notes "<text>" (-m fallback; required for dismiss); a human then approves
@@ -135,7 +136,7 @@ Operational Flags:
       --subagents    Prune external Antigravity subagent worktrees (used with worktree prune/clean)
       --all          Include/prune all worktrees (used with worktree list/prune/clean)
       --prune-stale  Clear the checkpoint descriptor of a worktree whose directory no longer exists (used with worktree remove <id>)
-      --json         Machine-readable JSON (supported by: init, next, branch-info, status, resume, halt, usage, lease status, lease heartbeat, critique status, triage, review, gate-report, deviation, phase status, phase next)
+      --json         Machine-readable JSON (supported by: init, next, branch-info, status, resume, halt, usage, lease status, lease heartbeat, critique status, ether status, triage, review, gate-report, deviation, phase status, phase next)
       --out <path>   Explicit output file path (only supported by phase prompt; without it the prompt goes to stdout; --dry-run writes nothing)
       --usage-file <path|->  Read a per-stage token usage JSON payload from a file (or '-' for stdin) (codeloop usage)
       --simple       Concise status output (Step / Flag; status command only)
@@ -190,6 +191,10 @@ Examples:
   codeloop critique status               Inspect critique resolution, installed version, and update status
   codeloop critique install              Install latest critique CLI into user data directory
   codeloop critique update               Update critique CLI to latest release
+  codeloop ether status                  Inspect Ether binary resolution, version, doctor health, and warnings
+  codeloop ether install                 Install Ether >= 0.1.5 into the managed user data directory (checksum-verified)
+  codeloop ether update                  Update the managed Ether binary to the latest release (>= 0.1.5)
+  codeloop ether install --dry-run       Preview the managed install target without writing anything
   codeloop release phase/1-bridge-arch   Generate milestone release PR to main with SemVer label
   codeloop release --dry-run             Preview calculated SemVer bump and compiled changelog
   codeloop yolo                          Unattended fast-path (auto-approves plan gate, runs gates and review)
@@ -234,6 +239,7 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     subagents: false,
     all: false,
     critiqueSubcommand: null,
+    etherSubcommand: null,
     opencodeSubcommand: null,
     leaseSubcommand: null,
     model: null,
@@ -809,6 +815,8 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
         options.phaseBranch = cmdIndex + 1 < positional.length ? positional[cmdIndex + 1] : null;
       } else if (command === 'critique') {
         options.critiqueSubcommand = cmdIndex + 1 < positional.length ? positional[cmdIndex + 1].toLowerCase() : 'status';
+      } else if (command === COMMAND_ETHER) {
+        options.etherSubcommand = cmdIndex + 1 < positional.length ? positional[cmdIndex + 1].toLowerCase() : 'status';
       } else if (command === COMMAND_LEASE) {
         options.leaseSubcommand =
           cmdIndex + 1 < positional.length

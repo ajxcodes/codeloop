@@ -9,6 +9,7 @@ import { BuildDetectorPort, GateReportRepositoryPort, GitHubGateway, PlanGenerat
 import type { ImplementationProbe } from '../detect-implementation-diff';
 import { ResolveSubagentUseCase } from '../resolve-subagent';
 import type { CodeLoopConfig } from '../../ports';
+import type { EtherSandboxService } from '../ether-sandbox-service';
 
 export interface GetNextActionParams {
   readonly workspaceDir?: string;
@@ -249,6 +250,8 @@ export interface StageDirectiveContext {
   readonly wouldWrite: string[];
   /** Lease-recovery diagnostics appended when a lease is reclaimed (#606). */
   readonly leaseRecoveryPayload?: string | null;
+  /** Optional Ether sandbox service for dispatched gate guidance (#608). */
+  readonly etherSandboxService?: EtherSandboxService;
 }
 
 /**
@@ -265,4 +268,5 @@ export interface GetNextActionRunner {
   readonly resolveSubagentUseCase: ResolveSubagentUseCase;
   readonly stateRepo: StateRepository;
   readonly workspaceMutationProbe?: WorkspaceMutationProbePort;
+  readonly etherSandboxService?: EtherSandboxService;
 }
