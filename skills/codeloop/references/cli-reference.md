@@ -45,6 +45,30 @@ the Tier 2 reviewer checks delivered evidence against each `SCn` criterion,
 naming every unmet or unverified one in `UNFULFILLED_AC`. `--skip-discovery`
 does not skip `INTERVIEW` unless `--skip-interview` is also passed.
 
+## Clean Room Input Restriction
+
+`--clean-room` limits what agents may read during reimplementation work. It is
+accepted by `plan`, `implement`, `yolo`, and the default continuous run, and is
+refused on every other command. Supply at least one `--clean-room-allow <path>`
+(permitted specs, screenshots, or public behaviour references) and at least one
+`--clean-room-forbid <path>` (the reference source tree that must not be read);
+both flags are repeatable and support `--flag=<value>`.
+
+The policy is stored on the task checkpoint under `cleanRoom` as
+`{ "enabled": true, "allowedInputs": [...], "forbiddenPaths": [...] }` and is
+recorded in the event ledger via `CONTEXT` snapshot payloads. The planner,
+implementer, gate, and reviewer prompts all carry the allowed and forbidden
+lists. The reviewer reports forbidden-path access with
+`CLEAN_ROOM_VIOLATION: <forbidden-path> | <evidence>`; `codeloop review` then
+forces `REVIEW_STATUS: CHANGES_REQUESTED`, exposes `cleanRoomViolations` in
+`review --json`, and appends audit-only `CLEAN_ROOM_VIOLATION` ledger events.
+
+**This is a policy, not an OS sandbox.** CodeLoop does not enforce filesystem
+permissions, intercept tool calls, or block reads; detection relies on the
+reviewer's inspection and explicit marker reporting. Use OS permissions,
+containers, or a separate checkout without the reference tree for hard
+isolation. See [`docs/clean-room.md`](../../../docs/clean-room.md).
+
 ## Cross-Repo Issue Migration
 
 `codeloop migrate-issue` is the first-class, typed, tested replacement for the

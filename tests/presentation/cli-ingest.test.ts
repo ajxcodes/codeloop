@@ -325,8 +325,8 @@ describe('ingest CLI surface (issue #609)', () => {
   test('ingest flag vocabulary and MCP classification remain in sync', () => {
     assert.ok(Object.isFrozen(KNOWN_LONG_FLAGS));
     assert.ok(Object.isFrozen(KNOWN_CLI_FLAGS));
-    assert.strictEqual(KNOWN_LONG_FLAGS.length, 75);
-    assert.strictEqual(KNOWN_CLI_FLAGS.length, 83);
+    assert.strictEqual(KNOWN_LONG_FLAGS.length, 78);
+    assert.strictEqual(KNOWN_CLI_FLAGS.length, 86);
     assert.strictEqual(new Set(KNOWN_CLI_FLAGS).size, KNOWN_CLI_FLAGS.length);
     for (const flag of ['--no-ingest', '--ingest-source', '--ingest-status', '--digest-file']) {
       assert.ok(KNOWN_LONG_FLAGS.includes(flag), `${flag} must be a known long flag`);

@@ -163,7 +163,8 @@ export async function buildImplementAction(runner: GetNextActionRunner,
     config,
     prReviewComments: sm.triagePayload,
     selfCorrectionPayload:
-      selfCorrectionBlocks.length > 0 ? selfCorrectionBlocks.join('\n\n') : null
+      selfCorrectionBlocks.length > 0 ? selfCorrectionBlocks.join('\n\n') : null,
+    cleanRoom: sm.cleanRoom
   });
 
   const invocationPayload: SubagentInvocationPayload = {

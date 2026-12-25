@@ -9,7 +9,7 @@ import { paint } from '../../color-policy';
 import type { CliCommandContext } from '../context';
 
 export async function runYoloCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed, configRepo, planGenerator, githubGateway, worktreeManager, buildDetector, makeInferBaseBranchUseCase, commandExecutor, critique } = cliContext;
+  const { stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed, cleanRoomPolicy, configRepo, planGenerator, githubGateway, worktreeManager, buildDetector, makeInferBaseBranchUseCase, commandExecutor, critique } = cliContext;
 
   console.log(`\n⚡ Starting CodeLoop [YOLO] Fast-Path Mode`);
   try {
@@ -39,6 +39,7 @@ export async function runYoloCommand(cliContext: CliCommandContext): Promise<num
       noSync: options.noSync,
       noIngest: options.noIngest,
       baseBranch: options.baseBranch || undefined,
+      cleanRoom: cleanRoomPolicy,
       interactive: promptsAllowed
     });
     renderEtherPreflight(result.sandboxPreflight);

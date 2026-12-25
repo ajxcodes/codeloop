@@ -7,7 +7,7 @@ import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePl
 import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_USAGE_FILE, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS } from '../../domain';
 import * as fs from 'fs';
 import { formatPreservedTermination } from '../signal-termination';
-import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope, validateSimpleFlagScope, validateOutFlagScope, validateUsageFileScope, validateIngestFlagScope, validateIngestValueFlags, validateInterviewFlagScope, validateInterviewValueFlags, validateModeFlagScope } from '../cli-flags';
+import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope, validateSimpleFlagScope, validateOutFlagScope, validateUsageFileScope, validateIngestFlagScope, validateIngestValueFlags, validateInterviewFlagScope, validateInterviewValueFlags, validateModeFlagScope, validateCleanRoomFlagScope } from '../cli-flags';
 import * as path from 'path';
 import { createCommandContext } from './context';
 import { dispatch } from './dispatch';
@@ -529,6 +529,24 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
       : [];
   if (interviewFlagViolations.length > 0 || interviewValueViolations.length > 0) {
     for (const line of [...interviewFlagViolations, ...interviewValueViolations]) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #614: clean-room flags are scoped to task-executing commands, need
+  // both lists, and every present-but-valueless list flag is refused loudly.
+  const cleanRoomViolations = validateCleanRoomFlagScope({
+    command: effectiveCommand,
+    cleanRoom: options.cleanRoom,
+    cleanRoomAllowRequested: options.cleanRoomAllowRequested,
+    cleanRoomForbidRequested: options.cleanRoomForbidRequested,
+    allowedInputs: options.cleanRoomAllowedInputs,
+    forbiddenPaths: options.cleanRoomForbiddenPaths,
+    valuelessFlags: options.cleanRoomValuelessFlags
+  });
+  if (cleanRoomViolations.length > 0) {
+    for (const line of cleanRoomViolations) {
       console.error(line);
     }
     return EXIT_CODE_FAILURE;

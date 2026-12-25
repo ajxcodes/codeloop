@@ -1,5 +1,5 @@
 import { PlanningTaskPromptParams } from '../types';
-import { IssueNumber, formatToolProse, TOOL_CAPABILITY_READ, TOOL_CAPABILITY_SEARCH, TOOL_CAPABILITY_LIST, TOOL_CAPABILITY_WRITE, TOOL_CAPABILITY_EDIT, HEADING_QUALITY_GATE_TARGETS, HEADING_MANUAL_SMOKE_TEST_PROTOCOL, NOTE_SMOKE_BLOCK_SANDBOX_RULE, NOTE_SMOKE_FIXTURE_ISSUE_RULE, HEADING_BASELINE_EVIDENCE, BASELINE_DECLARED_SHAPE_SENTENCE, ROOT_BUILD_PROHIBITION_SENTENCE, BASELINE_COMMAND_CWD_CONTRACT, HEADING_TEST_REGISTER, ANTI_INCEPTION_GUARDRAIL } from '../../../domain';
+import { IssueNumber, formatToolProse, TOOL_CAPABILITY_READ, TOOL_CAPABILITY_SEARCH, TOOL_CAPABILITY_LIST, TOOL_CAPABILITY_WRITE, TOOL_CAPABILITY_EDIT, HEADING_QUALITY_GATE_TARGETS, HEADING_MANUAL_SMOKE_TEST_PROTOCOL, NOTE_SMOKE_BLOCK_SANDBOX_RULE, NOTE_SMOKE_FIXTURE_ISSUE_RULE, HEADING_BASELINE_EVIDENCE, BASELINE_DECLARED_SHAPE_SENTENCE, ROOT_BUILD_PROHIBITION_SENTENCE, BASELINE_COMMAND_CWD_CONTRACT, HEADING_TEST_REGISTER, ANTI_INCEPTION_GUARDRAIL, formatCleanRoomPolicySection } from '../../../domain';
 import { formatIssueForPrompt } from '../../../ports';
 import type { PromptBuilderDeps } from '../deps';
 import { vocabularyFor } from '../deps';
@@ -114,6 +114,10 @@ export function buildPlanningTaskPrompt(deps: PromptBuilderDeps, params: Plannin
   prompt += `- **\`### ${HEADING_TEST_REGISTER}\`** (issue #432): one \`- **<row-id>**\` bullet per pinned assertion, with EITHER \`**Pins:** \`path\` :: \`test title\`\` (an existing test) OR \`**New test:** \`path\` :: \`test title\`\` (a genuinely new case), plus at least one \`**Asserts:** \`assertion\`\`. A row that pins an existing test MUST restate its literal exactly: the approval guard refuses a row whose expected value contradicts the pinned subject, naming \`file:line\`. Run the existing suite before you declare a literal — a plan literal that contradicts a pinned test cannot be approved.\n`;
   prompt += `- **Delivered-evidence rule** (issue #432, AC4/AC6): an Acceptance Criterion or checklist step must not target a commit-excluded path (\`artifacts/\`, \`.agyloop/\`, \`node_modules/\`) or a path outside the workspace. The approval gate refuses such a plan and names the path. If a correction is deliberately NOT delivered, say so with a \`- **Out of Scope:** <reason>\` bullet under Context & Objectives instead of instructing an edit to a gitignored file.\n`;
   prompt += `- **Acceptance Criteria bullets** (issue #432): write each criterion as a PLAIN \`- AC<n>: …\` bullet. A bold-labelled bullet (\`- **AC1:** …\`) stops the reviewer's extractor, so the criterion would never reach the verdict.\n\n`;
+
+  if (params.cleanRoom) {
+    prompt += `${formatCleanRoomPolicySection(params.cleanRoom)}\n\n`;
+  }
 
   prompt += `${ANTI_INCEPTION_GUARDRAIL}\n`;
 

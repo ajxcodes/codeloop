@@ -1,6 +1,6 @@
 import { ImplementationTaskPromptParams } from '../types';
 import { formatImplementerSmokeSection } from '../prompt-helpers';
-import { formatToolProse, TOOL_CAPABILITY_EDIT, TOOL_CAPABILITY_WRITE, TOOL_CAPABILITY_SHELL, NOTE_WORKTREE_GUARD_ESCAPE_HATCH, IssueNumber, TOOL_CAPABILITY_READ, PLAN_DEFAULT_SPECIFICATION_TITLE, SmokeProtocol, DiagnosticSnippet, SECTION_SELF_CORRECTION_TITLE, PLAN_DEVIATION_MARKER, PLAN_DEVIATION_EXAMPLE, formatPlanDeviationChannelNote, ANTI_INCEPTION_GUARDRAIL } from '../../../domain';
+import { formatToolProse, TOOL_CAPABILITY_EDIT, TOOL_CAPABILITY_WRITE, TOOL_CAPABILITY_SHELL, NOTE_WORKTREE_GUARD_ESCAPE_HATCH, IssueNumber, TOOL_CAPABILITY_READ, PLAN_DEFAULT_SPECIFICATION_TITLE, SmokeProtocol, DiagnosticSnippet, SECTION_SELF_CORRECTION_TITLE, PLAN_DEVIATION_MARKER, PLAN_DEVIATION_EXAMPLE, formatPlanDeviationChannelNote, ANTI_INCEPTION_GUARDRAIL, formatCleanRoomPolicySection } from '../../../domain';
 import { formatIssueForPrompt } from '../../../ports';
 import type { PromptBuilderDeps } from '../deps';
 import { vocabularyFor } from '../deps';
@@ -127,6 +127,10 @@ export function buildImplementationTaskPrompt(deps: PromptBuilderDeps, params: I
   prompt += '```\n' + PLAN_DEVIATION_EXAMPLE + '\n```\n';
   prompt += `   The four required keys are "planSection", "planLiteral", "implementedAssertion" and "reason"; "files" is optional. Never change a literal silently and never edit the plan — a test that disagrees with a frozen assertion is a defect in the test until the deviation is acknowledged.\n`;
   prompt += `   ${formatPlanDeviationChannelNote(effectiveIssue)}\n\n`;
+
+  if (params.cleanRoom) {
+    prompt += `${formatCleanRoomPolicySection(params.cleanRoom)}\n\n`;
+  }
 
   prompt += `${ANTI_INCEPTION_GUARDRAIL}\n`;
 

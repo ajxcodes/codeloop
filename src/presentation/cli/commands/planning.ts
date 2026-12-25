@@ -6,7 +6,7 @@ import { MODE_PLAN, STAGE_INITIALIZED, STAGE_INGEST, STAGE_INTERVIEW, STAGE_DISC
 import type { CliCommandContext } from '../context';
 
 export async function runPlanCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed } = cliContext;
+  const { stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed, cleanRoomPolicy } = cliContext;
 
   console.log(`\n🚀 Starting CodeLoop [PLAN-ONLY] Mode`);
   try {
@@ -28,6 +28,7 @@ export async function runPlanCommand(cliContext: CliCommandContext): Promise<num
       // operator report and `--json` consumers may parse it.
       noSync: options.noSync,
       noIngest: options.noIngest,
+      cleanRoom: cleanRoomPolicy,
       onProgress: (message) => console.error(message),
       interactive: promptsAllowed
     });
@@ -190,7 +191,7 @@ export async function runPlanCommand(cliContext: CliCommandContext): Promise<num
 }
 
 export async function runImplementCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed } = cliContext;
+  const { stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed, cleanRoomPolicy } = cliContext;
 
   console.log(`\n🚀 Resuming CodeLoop Implementation`);
   try {
@@ -210,6 +211,7 @@ export async function runImplementCommand(cliContext: CliCommandContext): Promis
       baseBranch: options.baseBranch || undefined,
       planPath: options.planPath,
       planDir: options.planDir,
+      cleanRoom: cleanRoomPolicy,
       interactive: promptsAllowed
     });
     renderEtherPreflight(result.sandboxPreflight);

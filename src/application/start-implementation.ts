@@ -528,7 +528,8 @@ export class StartImplementationUseCase {
       workspaceDir: sm.worktree?.worktreePath || workspace,
       config,
       failureDiagnostics,
-      selfCorrectionPayload
+      selfCorrectionPayload,
+      cleanRoom: sm.cleanRoom
     });
 
     // 6b. Issue #525 (#490): does this call really instruct a dispatch?

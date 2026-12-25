@@ -1,4 +1,4 @@
-import { ValidationError, PreFlightHaltError, InvalidTransitionError, STAGE_INITIALIZED, StateMachine } from '../../domain';
+import { ValidationError, PreFlightHaltError, InvalidTransitionError, STAGE_INITIALIZED, StateMachine, CleanRoomPolicy } from '../../domain';
 import type { LifecycleModeRunner } from './types';
 
 /**
@@ -32,6 +32,23 @@ export async function rollbackRefusedNewCheckpoint(runner: LifecycleModeRunner, 
     await runner.stateRepo.resetTask(issue);
   } catch {
     // Swallow: the refusal remains the operator's message.
+  }
+}
+
+/**
+ * Applies and persists a clean-room policy before mode dispatch (issue #614).
+ * `--dry-run` keeps the policy in memory for previewed prompts but writes nothing.
+ */
+export async function applyCleanRoomPolicy(
+  runner: LifecycleModeRunner,
+  sm: StateMachine,
+  cleanRoom: CleanRoomPolicy | null | undefined,
+  dryRun?: boolean
+): Promise<void> {
+  if (!cleanRoom) return;
+  const changed = sm.setCleanRoomPolicy(cleanRoom);
+  if (changed && !dryRun) {
+    await runner.stateRepo.save(sm.toSnapshot());
   }
 }
 

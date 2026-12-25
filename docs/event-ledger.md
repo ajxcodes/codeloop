@@ -53,6 +53,7 @@ unsupported version (naming the first bad `seq`) rather than guess.
 | `REFUTATION` | no (audit) | Applied refutation record | One operator `--refute` applied during `review`. |
 | `DEVIATION` | yes | `{ snapshot }` | Plan deviation filed or acknowledged. |
 | `TRIAGE_DISPOSITION` | yes | `{ snapshot }` | `triageDisposition` changed. |
+| `CLEAN_ROOM_VIOLATION` | no (audit) | `{ path, evidence, issue }` | Reviewer reported a forbidden-path access under an active clean-room policy (issue #614). |
 | `FAILOVER` | no (audit) | `{ from, to, attempt, trigger, breaker, action, retryAfterSeconds, provider, model? }` | Runner handoff decision (quota or token budget). |
 | `RESET` | yes | `{ scope, issue, snapshot: null }` | Explicit reset; derived state becomes `null`. History is never truncated. |
 | `REFUSED` | no (audit) | `{ subject, argv, message }` | Stale-build refusal logged by the launcher before exit 1. |
@@ -72,7 +73,7 @@ unsupported version (naming the first bad `seq`) rather than guess.
 | `FLEET_BUDGET_EXCEEDED` | no (audit) | `{ runKey, milestone, tokenBudget, spentTokens, action, message }` | The aggregate fleet token ledger exceeded the resolved fleet budget. |
 
 Audit-only events (`GATE_REPORT`, `REFUTATION`, `FAILOVER`, `REFUSED`,
-`SWARM_RUN_STARTED`, `SWARM_ISSUE_DISPATCHED`, `SWARM_ISSUE_COMPLETED`,
+`CLEAN_ROOM_VIOLATION`, `SWARM_RUN_STARTED`, `SWARM_ISSUE_DISPATCHED`, `SWARM_ISSUE_COMPLETED`,
 `SWARM_ISSUE_FAILED`, `SWARM_LEASE_ACQUIRED`, `SWARM_LEASE_HEARTBEAT`,
 `SWARM_LEASE_RECLAIMED`, `SWARM_LEASE_RELEASED`, `SWARM_RUN_STOPPED`,
 `FLEET_BUDGET_EXCEEDED`) never change replayed state, even if a payload

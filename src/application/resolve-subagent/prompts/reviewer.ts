@@ -1,7 +1,7 @@
 import { ReviewerTaskPromptParams } from '../types';
 import { formatCritiqueTierOneCommand, normalizeUntrackedFiles, formatUntrackedContentCommand } from '../prompt-helpers';
 import { ManageCritiqueUseCase } from '../../manage-critique';
-import { DIFF_EXCLUDE_ARGS, formatToolProse, TOOL_CAPABILITY_READ, TOOL_CAPABILITY_SEARCH, TOOL_CAPABILITY_LIST, TOOL_CAPABILITY_SHELL, NOTE_CRITIQUE_TIER_ONE_UNRESOLVED, formatCritiqueEvidenceReturnNote, IssueNumber, DiffAnalyzer, MAX_INLINE_DIFF_LINES, PLAN_DEVIATION_MARKER, PLAN_DEVIATION_EXAMPLE, AC_EVIDENCE_MARKER, REVIEWER_AC_EVIDENCE_STATUS_CONTRACT, formatAcEvidenceExample, REVIEWER_AC_EVIDENCE_SENTENCE, NOTE_REVIEW_VERDICT_RETURN, ANTI_INCEPTION_GUARDRAIL } from '../../../domain';
+import { DIFF_EXCLUDE_ARGS, formatToolProse, TOOL_CAPABILITY_READ, TOOL_CAPABILITY_SEARCH, TOOL_CAPABILITY_LIST, TOOL_CAPABILITY_SHELL, NOTE_CRITIQUE_TIER_ONE_UNRESOLVED, formatCritiqueEvidenceReturnNote, IssueNumber, DiffAnalyzer, MAX_INLINE_DIFF_LINES, PLAN_DEVIATION_MARKER, PLAN_DEVIATION_EXAMPLE, AC_EVIDENCE_MARKER, REVIEWER_AC_EVIDENCE_STATUS_CONTRACT, formatAcEvidenceExample, REVIEWER_AC_EVIDENCE_SENTENCE, NOTE_REVIEW_VERDICT_RETURN, ANTI_INCEPTION_GUARDRAIL, formatCleanRoomPolicySection } from '../../../domain';
 import { formatIssueForPrompt } from '../../../ports';
 import type { PromptBuilderDeps } from '../deps';
 import { vocabularyFor } from '../deps';
@@ -229,6 +229,10 @@ export function buildReviewerTaskPrompt(deps: PromptBuilderDeps, params: Reviewe
   prompt += `${NOTE_REVIEW_VERDICT_RETURN}\n`;
   prompt += `Emit the block with your own values, in this exact shape, as the LAST thing in your response. Do not wrap the \`REVIEW_STATUS:\` line\n`;
   prompt += `in anything else.\n\n`;
+
+  if (params.cleanRoom) {
+    prompt += `${formatCleanRoomPolicySection(params.cleanRoom, { reviewer: true })}\n\n`;
+  }
 
   prompt += `${ANTI_INCEPTION_GUARDRAIL}\n`;
 

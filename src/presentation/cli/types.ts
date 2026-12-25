@@ -249,6 +249,13 @@ export interface CliOptions {
   notes: string | null;
   /** True when `--notes` was PRESENT, whether or not a value followed. */
   notesRequested: boolean;
+  /** Per-task clean-room input restriction policy (issue #614). */
+  cleanRoom: boolean;
+  cleanRoomAllowedInputs: string[];
+  cleanRoomForbiddenPaths: string[];
+  cleanRoomAllowRequested: boolean;
+  cleanRoomForbidRequested: boolean;
+  cleanRoomValuelessFlags: string[];
 }
 
 export interface ParsedCliArgs {

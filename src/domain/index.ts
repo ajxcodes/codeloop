@@ -77,6 +77,7 @@ export * from './value-objects/host-tool-vocabulary';
 export * from './value-objects/shell-quoting';
 export * from './value-objects/quality-gate-targets';
 export * from './value-objects/visual-parity';
+export * from './value-objects/clean-room-policy';
 export * from './value-objects/smoke-heading';
 export * from './value-objects/smoke-sandbox';
 export * from './value-objects/smoke-protocol';

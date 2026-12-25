@@ -1,5 +1,5 @@
 import { CodeLoopConfig, GitHubIssueData, BuildDetectorPort } from '../../ports';
-import type { HostToolVocabulary, RecordedPlanDeviation, ResolvedRunnerRoute } from '../../domain';
+import type { HostToolVocabulary, RecordedPlanDeviation, ResolvedRunnerRoute, CleanRoomPolicy } from '../../domain';
 import { SmokeProtocol, DiagnosticSnippet, GateCommandSource, GateCommandComposition } from '../../domain';
 import type { PlanIntegrityVerdict } from '../resolve-gate-verification';
 
@@ -73,6 +73,8 @@ export interface PlanningTaskPromptParams {
   readonly specPath?: string | null;
   readonly specHash?: string | null;
   readonly specCriteria?: readonly string[] | null;
+  /** Per-task clean-room input restriction policy (issue #614). */
+  readonly cleanRoom?: CleanRoomPolicy | null;
 }
 
 /** Parameters for an isolated per-source ingest operator (issue #609). */
@@ -111,6 +113,8 @@ export interface ImplementationTaskPromptParams {
   readonly selfCorrectionPayload?: string | null;
   readonly critiqueFailureSnippet?: string | null;
   readonly prReviewComments?: readonly string[] | string | null;
+  /** Per-task clean-room input restriction policy (issue #614). */
+  readonly cleanRoom?: CleanRoomPolicy | null;
 }
 
 export interface GateTaskPromptParams {
@@ -135,6 +139,8 @@ export interface GateTaskPromptParams {
   readonly planIntegrity?: PlanIntegrityVerdict;
   /** Optional additive Ether sandbox hook guidance (issue #608). */
   readonly sandboxHookGuidance?: string | null;
+  /** Per-task clean-room input restriction policy (issue #614). */
+  readonly cleanRoom?: CleanRoomPolicy | null;
 }
 
 export interface ReviewerTaskPromptParams {
@@ -189,6 +195,8 @@ export interface ReviewerTaskPromptParams {
   readonly specPath?: string | null;
   /** Recorded spec.md sha256 (issue #610). */
   readonly specHash?: string | null;
+  /** Per-task clean-room input restriction policy (issue #614). */
+  readonly cleanRoom?: CleanRoomPolicy | null;
 }
 
 export interface TriageTaskPromptParams {

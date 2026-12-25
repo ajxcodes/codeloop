@@ -47,7 +47,8 @@ const REVIEW_METADATA_KEYS = [
   'reviewerVerdict',
   'reviewRefutations',
   'reviewAcEvidence',
-  'reviewCritiqueProvenance'
+  'reviewCritiqueProvenance',
+  'cleanRoomViolations'
 ] as const;
 
 const CONTEXT_EXCLUDED_KEYS = new Set([

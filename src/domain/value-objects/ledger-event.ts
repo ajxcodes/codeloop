@@ -42,7 +42,8 @@ export const LEDGER_EVENT_TYPES = Object.freeze([
   'SWARM_LEASE_RECLAIMED',
   'SWARM_LEASE_RELEASED',
   'SWARM_RUN_STOPPED',
-  'FLEET_BUDGET_EXCEEDED'
+  'FLEET_BUDGET_EXCEEDED',
+  'CLEAN_ROOM_VIOLATION'
 ] as const);
 
 export type LedgerEventType = typeof LEDGER_EVENT_TYPES[number];
@@ -62,7 +63,8 @@ export const LEDGER_AUDIT_ONLY_TYPES: readonly LedgerEventType[] = Object.freeze
   'SWARM_LEASE_RECLAIMED',
   'SWARM_LEASE_RELEASED',
   'SWARM_RUN_STOPPED',
-  'FLEET_BUDGET_EXCEEDED'
+  'FLEET_BUDGET_EXCEEDED',
+  'CLEAN_ROOM_VIOLATION'
 ]);
 
 export interface LedgerEvent {
