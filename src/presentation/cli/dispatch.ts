@@ -1,4 +1,4 @@
-import { COMMAND_INIT, COMMAND_RESUME, COMMAND_HALT, COMMAND_GATE_REPORT, COMMAND_DEVIATION, COMMAND_REVIEW, COMMAND_SYNC, COMMAND_VERIFY, COMMAND_REBUILD_STATE, COMMAND_USAGE, COMMAND_INGEST, COMMAND_INTERVIEW, COMMAND_LEASE, COMMAND_MIGRATE_ISSUE, COMMAND_OPENCODE, COMMAND_PHASE, COMMAND_MCP, COMMAND_ETHER, COMMAND_SWARM, EXIT_CODE_FAILURE } from '../../domain';
+import { COMMAND_INIT, COMMAND_RESUME, COMMAND_HALT, COMMAND_GATE_REPORT, COMMAND_DEVIATION, COMMAND_REVIEW, COMMAND_SYNC, COMMAND_VERIFY, COMMAND_REBUILD_STATE, COMMAND_USAGE, COMMAND_INGEST, COMMAND_INTERVIEW, COMMAND_LEASE, COMMAND_AWAIT_CI, COMMAND_MIGRATE_ISSUE, COMMAND_OPENCODE, COMMAND_PHASE, COMMAND_MCP, COMMAND_ETHER, COMMAND_SWARM, EXIT_CODE_FAILURE } from '../../domain';
 import type { CliCommandContext } from './context';
 import { runInitCommand, runNextCommand, runResetCommand, runResumeCommand, runHaltCommand, runAbortCommand, runTransitionCommand, runDefaultCommand } from './commands/lifecycle';
 import { runBranchInfoCommand, runStatusCommand, runConfigCommand, runModelsCommand } from './commands/inspection';
@@ -19,6 +19,7 @@ import { runOpencodeCommand } from './commands/opencode';
 import { runPhaseCommand } from './commands/phase';
 import { runSwarmCommand } from './commands/swarm';
 import { runLeaseCommand } from './commands/lease';
+import { runAwaitCiCommand } from './commands/await-ci';
 import { runMcpCommand } from './commands/mcp';
 import { runEtherCommand } from './commands/ether';
 
@@ -152,6 +153,10 @@ export async function dispatch(ctx: CliCommandContext): Promise<number> {
 
     case COMMAND_LEASE: {
       return await runLeaseCommand(ctx);
+    }
+
+    case COMMAND_AWAIT_CI: {
+      return await runAwaitCiCommand(ctx);
     }
 
     case COMMAND_MIGRATE_ISSUE: {

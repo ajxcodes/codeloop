@@ -34,6 +34,7 @@ export * from './draft-commit';
 export * from './detect-implementation-diff';
 export * from './execute-commit';
 export * from './await-ci';
+export * from './ci-poller';
 export * from './run-lifecycle';
 export * from './manage-worktree';
 export * from './run-preflight-check';
@@ -57,14 +58,22 @@ export {
   actionableReviewFeedback,
   classifyPrFeedback,
   ciCheckEvidenceKey,
+  critiqueSeverityOfComment,
   feedbackKeyOf,
   feedbackKeysOf,
   isAutomatedSummaryPost,
+  isCritiqueReviewComment,
   isToolOwnedPrReply,
   normaliseOperatorNoteText,
-  operatorNoteEvidenceKey
+  operatorNoteEvidenceKey,
+  partitionCritiqueEvidence
 } from './triage-feedback';
-export type { PrFeedbackClassification, PrFeedbackLike } from './triage-feedback';
+export type {
+  CritiqueEvidencePartition,
+  CritiqueFeedbackLike,
+  PrFeedbackClassification,
+  PrFeedbackLike
+} from './triage-feedback';
 export * from './sync';
 export * from './token-budget-breaker';
 export * from './record-token-usage';

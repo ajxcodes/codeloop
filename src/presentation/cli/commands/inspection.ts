@@ -4,7 +4,7 @@ import { readPersistedGatePause } from '../gate-pause';
 import { formatStageBadge } from '../formatting';
 import { RESUME_COMMAND } from '../parsing';
 import type { RecordedPullRequest } from '../../../domain';
-import { StateMachine, IssueNumber, EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TriageDisposition, TriageProposal, TriageEntry, CiWatch, hydrateTriageEvidence, buildSimpleView, isInterviewSpecAnswered, STAGE_COMPLETED, STAGE_INTERVIEW, formatTriageDispositionLine, formatCiTimeoutWarning, GATE_CIRCUIT_BREAKER, LABEL_REVIEW_DISPATCHES, LABEL_DISCOVERY_DISPATCHES, LABEL_PLAN_DISPATCHES, LABEL_IMPLEMENT_DISPATCHES, LABEL_PLAN_EMPTY_PARKS, LABEL_TRIAGE_EVIDENCE, ROUTABLE_ROLES } from '../../../domain';
+import { StateMachine, IssueNumber, EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TriageDisposition, TriageProposal, TriageEntry, CiWatch, hydrateTriageEvidence, buildSimpleView, isInterviewSpecAnswered, STAGE_COMPLETED, STAGE_INTERVIEW, formatTriageDispositionLine, formatCiTimeoutWarning, formatCiPollStatusLine, formatCiCritiqueStateLine, GATE_CIRCUIT_BREAKER, LABEL_REVIEW_DISPATCHES, LABEL_DISCOVERY_DISPATCHES, LABEL_PLAN_DISPATCHES, LABEL_IMPLEMENT_DISPATCHES, LABEL_PLAN_EMPTY_PARKS, LABEL_TRIAGE_EVIDENCE, ROUTABLE_ROLES } from '../../../domain';
 import { renderSimpleViewLines, simpleViewJson } from '../simple-view';
 import { GetPipelineStatusUseCase, assessApprovedPlanIntegrity, ListModelsUseCase } from '../../../application';
 import * as fs from 'fs';
@@ -389,6 +389,14 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
               : ciWatch.lastError
           }`
         );
+      }
+      // Issue #601: additive poll/Critique lines render only when recorded,
+      // so legacy ciWatch text output stays byte-identical.
+      if (ciWatch.poll) {
+        console.log(formatCiPollStatusLine(ciWatch.poll));
+      }
+      if (ciWatch.critique) {
+        console.log(formatCiCritiqueStateLine(ciWatch.critique));
       }
     }
 

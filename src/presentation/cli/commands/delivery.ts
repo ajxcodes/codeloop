@@ -3,6 +3,7 @@ import { formatStageBadge } from '../formatting';
 import { ROLE_PLANNER, SUBAGENT_ROLES, EXIT_CODE_FAILURE, DEFAULT_PROMPTS_DIR, EXIT_CODE_SUCCESS, NOTE_RELEASE_NOTES_DEPENDENCY, MilestoneReleaseError, StateMachine, STAGE_AWAIT_CI } from '../../../domain';
 import { ResolveSubagentUseCase, MilestoneReleaseUseCase, DraftCommitUseCase, ExecuteCommitUseCase } from '../../../application';
 import { paint } from '../../color-policy';
+import { ensureCiPollerAfterCommand } from '../ci-poller-bootstrap';
 import * as fs from 'fs';
 import type { CliCommandContext } from '../context';
 
@@ -234,6 +235,13 @@ export async function runCommitCommand(cliContext: CliCommandContext): Promise<n
     });
 
     if (execResult.confirmed && execResult.success) {
+      if (execResult.currentStage === STAGE_AWAIT_CI) {
+        // Issue #601: entering AWAIT_CI ensures the durable background poller.
+        await ensureCiPollerAfterCommand(cliContext, ctx.repo, issueValue ?? ctx.issue, {
+          dryRun: options.dryRun,
+          configPath: options.configPath
+        });
+      }
       console.log(`\n✓ Successfully committed: ${paint('1', String(execResult.commitHash))}`);
       // Issue #315 (AC-24): a terminal stage is not the same claim as
       // delivery. When the checkpoint recorded no PR, say so on the advance

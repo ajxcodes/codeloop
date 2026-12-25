@@ -17,5 +17,6 @@ module.exports = {
   ...require('./confirmation-prompt.ts'),
   ...require('./detect-implementation-diff.ts'),
   ...require('./event-ledger.ts'),
-  ...require('./ether-sandbox.ts')
+  ...require('./ether-sandbox.ts'),
+  ...require('./ci-poller.ts')
 };

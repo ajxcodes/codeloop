@@ -22,29 +22,57 @@ import {
   CiWatch,
   CiWatchStatus,
   CiCheckStatus,
+  CiCritiqueState,
+  CiCritiqueStatus,
+  CiPollJobStatus,
+  CiPollState,
   TriageEntry,
   TriageEvidence,
   TriageEvidenceSerialized,
   NOTE_CI_NO_EVIDENCE_COMPLETED,
   NOTE_AWAIT_CI_GATE_TITLE,
   NOTE_PAUSED_TRIAGE_GATE,
+  NOTE_CI_CRITIQUE_UNAVAILABLE_WARNING,
+  NOTE_CI_CRITIQUE_FAILED_TITLE,
+  NOTE_CI_CRITIQUE_SKIPPED_TITLE,
+  NOTE_CI_CRITIQUE_CANCELLED_TITLE,
   SUMMARY_STAGE_AWAIT_CI,
   SUMMARY_STATUS_COMPLETED,
   SUMMARY_STATUS_FAILED,
   DEFAULT_CI_INTERVAL_SECONDS,
   DEFAULT_CI_GRACE_SECONDS,
   DEFAULT_CI_TIMEOUT_SECONDS,
+  DEFAULT_CI_POLL_LEASE_SECONDS,
   formatCiTimeoutWarning,
   formatCiPrTerminalReason,
   formatCiEntryGateDescription,
+  formatCiCritiqueOutcomeDescription,
+  formatCiCritiqueWarningSummary,
   normaliseCiChecks,
   hasPendingCiBucket,
-  isFailureCiBucket
+  isFailureCiBucket,
+  critiqueCheckStatusFor,
+  isCritiqueCheckName,
+  ciPollJobId,
+  CI_POLL_OUTCOME_PENDING,
+  CI_POLL_OUTCOME_PASSED,
+  CI_POLL_OUTCOME_CI_FAILED,
+  CI_POLL_OUTCOME_ACTIONABLE_FEEDBACK,
+  CI_POLL_OUTCOME_CRITIQUE_UNAVAILABLE,
+  CI_POLL_OUTCOME_CRITIQUE_FAILED,
+  CI_POLL_OUTCOME_CRITIQUE_SKIPPED,
+  CI_POLL_OUTCOME_CRITIQUE_CANCELLED,
+  CI_POLL_OUTCOME_TIMED_OUT,
+  CI_POLL_OUTCOME_PR_MISSING,
+  CI_POLL_OUTCOME_PR_MERGED,
+  CI_POLL_OUTCOME_PR_CLOSED,
+  CI_POLL_OUTCOME_NONE
 } from '../domain';
 import type { CodeLoopConfig, GitHubGateway, GitHubPullRequestData } from '../ports';
-import { ciCheckEvidenceKey } from './triage-feedback';
+import { ciCheckEvidenceKey, partitionCritiqueEvidence } from './triage-feedback';
 import { detectTriageEvidence } from './get-next-action/review-context';
 import type {
+  CiOutcomeView,
   GetNextActionRunner,
   StageDirectiveContext
 } from './get-next-action/types';
@@ -60,16 +88,18 @@ export interface AwaitCiOutcome {
   readonly prNumber?: number | null;
   readonly headSha?: string | null;
   readonly changed?: boolean;
+  /** Machine-readable CI/Critique outcome (issue #601, additive). */
+  readonly ciOutcome?: CiOutcomeView;
 }
 
-interface CiSettings {
+export interface CiSettings {
   readonly requiredOnly: boolean;
   readonly intervalMs: number;
   readonly graceMs: number;
   readonly timeoutMs: number;
 }
 
-function resolveSettings(config: CodeLoopConfig): CiSettings {
+export function resolveCiSettings(config: CodeLoopConfig): CiSettings {
   const ci = config.ci;
   return {
     requiredOnly: ci?.requiredOnly === true,
@@ -107,6 +137,8 @@ function cloneWatch(
     timedOut: boolean;
     fetchedAt: string | null;
     lastError: string | null;
+    critique: CiCritiqueState | null;
+    poll: CiPollState | null;
   }>
 ): CiWatch {
   return new CiWatch({
@@ -118,7 +150,10 @@ function cloneWatch(
       overrides.completedAt !== undefined ? overrides.completedAt : watch.completedAt,
     timedOut: overrides.timedOut !== undefined ? overrides.timedOut : watch.timedOut,
     fetchedAt: overrides.fetchedAt !== undefined ? overrides.fetchedAt : watch.fetchedAt,
-    lastError: overrides.lastError !== undefined ? overrides.lastError : watch.lastError
+    lastError: overrides.lastError !== undefined ? overrides.lastError : watch.lastError,
+    critique:
+      overrides.critique !== undefined ? overrides.critique : watch.critique,
+    poll: overrides.poll !== undefined ? overrides.poll : watch.poll
   });
 }
 
@@ -359,11 +394,17 @@ function buildGateOutcome(
   const failedNames = actionable
     .filter((evidence) => evidence.source === 'ci-check')
     .map((evidence) => String(evidence.meta.name ?? evidence.summary));
-  const commentCount = actionable.filter((evidence) => evidence.source === 'pr-comment').length;
+  const commentEvidence = actionable.filter((evidence) => evidence.source === 'pr-comment');
+  const commentCount = commentEvidence.length;
   const noteCount = actionable.filter((evidence) => evidence.source === 'operator-note').length;
+  const commentSummaries = commentEvidence
+    .map((evidence) => evidence.summary.replace(/\s+/g, ' ').trim())
+    .filter((summary) => summary.length > 0);
   const evidenceSummary = `Actionable triage evidence: failed checks: ${
     failedNames.length > 0 ? failedNames.join(', ') : 'none'
-  }; PR comments: ${commentCount}; operator notes: ${noteCount}.`;
+  }; PR comments: ${commentCount}${
+    commentSummaries.length > 0 ? ` [${commentSummaries.join(' | ')}]` : ''
+  }; operator notes: ${noteCount}.`;
   const description = formatCiEntryGateDescription(
     evidenceSummary,
     'codeloop transition TRIAGE',
@@ -435,32 +476,649 @@ async function completeGate(
   };
 }
 
-async function evaluateTransientFailure(
-  runner: Pick<GetNextActionRunner, 'planGenerator' | 'githubGateway'>,
+function makeCritiqueState(
+  status: CiCritiqueStatus,
+  partial: Partial<Omit<CiCritiqueState, 'status'>> = {}
+): CiCritiqueState {
+  return Object.freeze({
+    status,
+    outcome: partial.outcome ?? null,
+    checkName: partial.checkName ?? null,
+    runUrl: partial.runUrl ?? null,
+    actionableCount: partial.actionableCount ?? 0,
+    skippedCount: partial.skippedCount ?? 0,
+    detail: partial.detail ?? null,
+    evaluatedAt: partial.evaluatedAt ?? null
+  });
+}
+
+function assemblePollState(params: {
+  readonly existing: CiPollState | null;
+  readonly watchStartedAt: string;
+  readonly issue: number | null;
+  readonly headSha: string | null;
+  readonly terminal: boolean;
+  readonly outcome: string;
+  readonly nowIso: string;
+  readonly nowMs: number;
+  readonly leaseTtlMs: number;
+  readonly recordPoll: boolean;
+  readonly stopReason: string | null;
+  readonly detail: string | null;
+  readonly failedChecks: readonly string[];
+}): CiPollState | null {
+  const terminalStatus: CiPollJobStatus =
+    params.outcome === CI_POLL_OUTCOME_TIMED_OUT ? 'timed_out' : 'completed';
+  const status: CiPollJobStatus = params.terminal ? terminalStatus : 'running';
+  if (!params.recordPoll) {
+    if (!params.existing) {
+      return null;
+    }
+    return Object.freeze({
+      ...params.existing,
+      status,
+      outcome: params.outcome,
+      detail: params.detail,
+      stopReason: params.terminal ? params.stopReason : null,
+      finishedAt: params.terminal
+        ? (params.existing.finishedAt ?? params.nowIso)
+        : null,
+      failedChecks: Object.freeze([...params.failedChecks])
+    });
+  }
+  const jobId =
+    params.existing?.jobId ?? ciPollJobId(params.issue ?? 0, params.headSha);
+  return Object.freeze({
+    jobId,
+    status,
+    outcome: params.outcome,
+    startedAt: params.existing?.startedAt ?? params.watchStartedAt,
+    heartbeatAt: params.nowIso,
+    leaseExpiresAt: new Date(params.nowMs + params.leaseTtlMs).toISOString(),
+    lastPollAt: params.nowIso,
+    finishedAt: params.terminal
+      ? (params.existing?.finishedAt ?? params.nowIso)
+      : null,
+    stopReason: params.terminal ? params.stopReason : null,
+    attempts: (params.existing?.attempts ?? 0) + 1,
+    detail: params.detail,
+    failedChecks: Object.freeze([...params.failedChecks])
+  });
+}
+
+/** Projects the additive machine-readable CI outcome carried by `next --json`. */
+export function buildCiOutcomeView(
+  watch: CiWatch | null,
+  fallbackOutcome?: string | null
+): CiOutcomeView | undefined {
+  if (!watch) {
+    return undefined;
+  }
+  const poll = watch.poll;
+  const critique = watch.critique;
+  const failedChecks =
+    poll?.failedChecks ??
+    watch.checks
+      .filter(
+        (check) => isFailureCiBucket(check.bucket) && !isCritiqueCheckName(check.name)
+      )
+      .map((check) => check.name);
+  return {
+    status: watch.status,
+    outcome: poll?.outcome ?? fallbackOutcome ?? critique?.outcome ?? null,
+    pollJobId: poll?.jobId ?? null,
+    pollStatus: poll?.status ?? null,
+    critiqueStatus: critique?.status ?? null,
+    critiqueOutcome: critique?.outcome ?? null,
+    failedChecks: [...failedChecks],
+    actionableCritiqueCount: critique?.actionableCount ?? 0,
+    skippedCritiqueCount: critique?.skippedCount ?? 0
+  };
+}
+
+export interface AwaitCiObservation {
+  readonly watch: CiWatch;
+  readonly prResolution: 'open' | 'missing' | 'terminal' | 'error';
+  readonly prState?: 'MERGED' | 'CLOSED';
+  readonly prNumber: number | null;
+  readonly headSha: string | null;
+  readonly failedChecks: readonly CiCheckStatus[];
+  readonly actionableEvidence: readonly TriageEvidence[];
+  readonly persistedEvidence: readonly TriageEvidence[];
+  readonly critiqueActionableCount: number;
+  readonly critiqueSkippedCount: number;
+  readonly outcome: string;
+  readonly terminal: boolean;
+  readonly stopReason: string | null;
+  readonly warning?: string;
+  readonly retryAfterSeconds?: number;
+  readonly evidenceEvaluated: boolean;
+  readonly pr?: GitHubPullRequestData;
+  readonly fetchAttempted?: boolean;
+  readonly fetchError?: string | null;
+}
+
+export interface ObserveAwaitCiOptions {
+  readonly recordPoll?: boolean;
+  readonly includeEvidence?: boolean;
+  readonly leaseTtlMs?: number;
+}
+
+/**
+ * Observes the open PR's checks and Critique findings without mutating the
+ * PR or advancing the lifecycle. `pollCiTick` is the only caller that passes
+ * `recordPoll: true`; `next`/recheck only refresh poll outcome fields.
+ */
+export async function observeAwaitCi(
+  runner: Pick<GetNextActionRunner, 'githubGateway'>,
   ctx: StageDirectiveContext,
-  nowMs: number,
-  message: string,
-  settings: CiSettings
-): Promise<AwaitCiOutcome> {
+  nowMs: number = Date.now(),
+  options: ObserveAwaitCiOptions = {}
+): Promise<AwaitCiObservation> {
   const sm = ctx.sm;
+  const cwd = ctx.cwd;
   const nowIso = new Date(nowMs).toISOString();
-  let watch = ensureWatch(sm.ciWatch, sm.ciWatch?.headSha ?? null, nowIso);
-  watch = cloneWatch(watch, { fetchedAt: nowIso, lastError: message });
-  sm.setCiWatch(watch);
+  const settings = resolveCiSettings(ctx.config);
+  const recordPoll = options.recordPoll === true;
+  const includeEvidence = options.includeEvidence !== false;
+  const leaseTtlMs =
+    options.leaseTtlMs ??
+    Math.max(settings.intervalMs * 3, DEFAULT_CI_POLL_LEASE_SECONDS * 1000);
+  const issue = ctx.activeIssue ?? sm.issue;
+  const existingEvidence = sm.triageEvidence;
+
+  const finalize = (params: {
+    readonly watch: CiWatch;
+    readonly prResolution: 'open' | 'missing' | 'terminal' | 'error';
+    readonly prState?: 'MERGED' | 'CLOSED';
+    readonly prNumber: number | null;
+    readonly headSha: string | null;
+    readonly failedChecks: readonly CiCheckStatus[];
+    readonly actionableEvidence: readonly TriageEvidence[];
+    readonly persistedEvidence: readonly TriageEvidence[];
+    readonly critique: CiCritiqueState;
+    readonly critiqueActionableCount: number;
+    readonly critiqueSkippedCount: number;
+    readonly outcome: string;
+    readonly terminal: boolean;
+    readonly stopReason: string | null;
+    readonly warning?: string;
+    readonly retryAfterSeconds?: number;
+    readonly evidenceEvaluated: boolean;
+    readonly pr?: GitHubPullRequestData;
+    readonly fetchAttempted?: boolean;
+    readonly fetchError?: string | null;
+  }): AwaitCiObservation => {
+    const detail =
+      params.warning ??
+      params.critique.detail ??
+      (params.outcome.length > 0 ? `outcome=${params.outcome}` : null);
+    const poll = assemblePollState({
+      existing: params.watch.poll,
+      watchStartedAt: params.watch.startedAt,
+      issue,
+      headSha: params.headSha,
+      terminal: params.terminal,
+      outcome: params.outcome,
+      nowIso,
+      nowMs,
+      leaseTtlMs,
+      recordPoll,
+      stopReason: params.stopReason,
+      detail,
+      failedChecks: params.failedChecks.map((check) => check.name)
+    });
+    const watch = cloneWatch(params.watch, {
+      critique: params.critique,
+      poll
+    });
+    return {
+      watch,
+      prResolution: params.prResolution,
+      ...(params.prState ? { prState: params.prState } : {}),
+      prNumber: params.prNumber,
+      headSha: params.headSha,
+      failedChecks: params.failedChecks,
+      actionableEvidence: params.actionableEvidence,
+      persistedEvidence: params.persistedEvidence,
+      critiqueActionableCount: params.critiqueActionableCount,
+      critiqueSkippedCount: params.critiqueSkippedCount,
+      outcome: params.outcome,
+      terminal: params.terminal,
+      stopReason: params.stopReason,
+      ...(params.warning ? { warning: params.warning } : {}),
+      ...(params.retryAfterSeconds !== undefined
+        ? { retryAfterSeconds: params.retryAfterSeconds }
+        : {}),
+      evidenceEvaluated: params.evidenceEvaluated,
+      ...(params.pr ? { pr: params.pr } : {}),
+      ...(params.fetchAttempted !== undefined
+        ? { fetchAttempted: params.fetchAttempted }
+        : {}),
+      ...(params.fetchError !== undefined ? { fetchError: params.fetchError } : {})
+    };
+  };
+
+  const resolved = await resolvePullRequest(runner.githubGateway, sm, issue, cwd);
+
+  if (resolved.kind === 'error') {
+    let watch = ensureWatch(sm.ciWatch, sm.ciWatch?.headSha ?? null, nowIso);
+    watch = cloneWatch(watch, { fetchedAt: nowIso, lastError: resolved.message });
+    const elapsed = elapsedMs(watch.startedAt, nowMs);
+    const pending = hasPendingCiBucket(watch.checks);
+    const empty = watch.checks.length === 0;
+    if (elapsed >= settings.timeoutMs && (pending || empty)) {
+      const timed = terminalWatch(watch, 'timed_out', nowIso, true);
+      const timedCritique = makeCritiqueState('timed_out', {
+        outcome: 'critique_timed_out',
+        detail: 'CI watch timed out before the Critique check completed',
+        evaluatedAt: nowIso
+      });
+      return finalize({
+        watch: timed,
+        prResolution: 'error',
+        prNumber: sm.pullRequest?.number ?? null,
+        headSha: timed.headSha,
+        failedChecks: [],
+        actionableEvidence: [],
+        persistedEvidence: existingEvidence,
+        critique: timedCritique,
+        critiqueActionableCount: 0,
+        critiqueSkippedCount: 0,
+        outcome: CI_POLL_OUTCOME_TIMED_OUT,
+        terminal: true,
+        stopReason: 'timeout',
+        warning: formatCiTimeoutWarning('timed_out', timed.lastError),
+        evidenceEvaluated: false
+      });
+    }
+    return finalize({
+      watch,
+      prResolution: 'error',
+      prNumber: sm.pullRequest?.number ?? null,
+      headSha: watch.headSha,
+      failedChecks: [],
+      actionableEvidence: [],
+      persistedEvidence: existingEvidence,
+      critique: makeCritiqueState('pending', {
+        outcome: 'critique_pending',
+        detail: 'PR resolution failed; Critique not evaluated yet',
+        evaluatedAt: nowIso
+      }),
+      critiqueActionableCount: 0,
+      critiqueSkippedCount: 0,
+      outcome: CI_POLL_OUTCOME_PENDING,
+      terminal: false,
+      stopReason: null,
+      warning: `CI watch could not resolve the pull request: ${resolved.message}`,
+      retryAfterSeconds: computeRetrySeconds(watch, nowMs, settings),
+      evidenceEvaluated: false
+    });
+  }
+
+  if (resolved.kind === 'missing') {
+    const existing = sm.ciWatch ?? freshWatch(null, nowIso);
+    const watch = terminalWatch(existing, 'pr_missing', nowIso, false);
+    const critique = makeCritiqueState('unavailable', {
+      outcome: 'critique_unavailable',
+      detail: 'No delivery pull request exists to inspect Critique findings',
+      evaluatedAt: nowIso
+    });
+    return finalize({
+      watch,
+      prResolution: 'missing',
+      prNumber: null,
+      headSha: watch.headSha,
+      failedChecks: [],
+      actionableEvidence: [],
+      persistedEvidence: existingEvidence,
+      critique,
+      critiqueActionableCount: 0,
+      critiqueSkippedCount: 0,
+      outcome: CI_POLL_OUTCOME_PR_MISSING,
+      terminal: true,
+      stopReason: 'pr_terminal',
+      evidenceEvaluated: false
+    });
+  }
+
+  if (resolved.kind === 'terminal') {
+    const existing =
+      sm.ciWatch ?? freshWatch(resolved.pr.headRefOid ?? null, nowIso);
+    const status: CiWatchStatus =
+      resolved.state === 'MERGED' ? 'pr_merged' : 'pr_closed';
+    const watch = terminalWatch(existing, status, nowIso, false);
+    const critique = makeCritiqueState('unavailable', {
+      outcome: 'critique_unavailable',
+      detail: `Delivery pull request is ${resolved.state}; Critique findings are no longer actionable`,
+      evaluatedAt: nowIso
+    });
+    return finalize({
+      watch,
+      prResolution: 'terminal',
+      prState: resolved.state,
+      prNumber: resolved.pr.number ?? null,
+      headSha: watch.headSha,
+      failedChecks: [],
+      actionableEvidence: [],
+      persistedEvidence: existingEvidence,
+      critique,
+      critiqueActionableCount: 0,
+      critiqueSkippedCount: 0,
+      outcome:
+        resolved.state === 'MERGED'
+          ? CI_POLL_OUTCOME_PR_MERGED
+          : CI_POLL_OUTCOME_PR_CLOSED,
+      terminal: true,
+      stopReason: 'pr_terminal',
+      pr: resolved.pr,
+      evidenceEvaluated: false
+    });
+  }
+
+  const pr = resolved.pr;
+  const issueNumber = issue ?? sm.issue;
+  const headSha = pr.headRefOid ?? sm.ciWatch?.headSha ?? null;
+  let watch = ensureWatch(sm.ciWatch, headSha, nowIso);
+  const fetchAttempted = isFetchDue(watch, nowMs, settings.intervalMs);
+  if (fetchAttempted) {
+    watch = await fetchIntoWatch(runner.githubGateway, watch, pr.number, cwd, nowIso, settings);
+  }
+  const fetchError = fetchAttempted ? watch.lastError : null;
+
   const elapsed = elapsedMs(watch.startedAt, nowMs);
   const pending = hasPendingCiBucket(watch.checks);
   const empty = watch.checks.length === 0;
-  if (elapsed >= settings.timeoutMs && (pending || empty)) {
+  const timedOutByClock = elapsed >= settings.timeoutMs && (pending || empty);
+
+  if (timedOutByClock) {
     const timed = terminalWatch(watch, 'timed_out', nowIso, true);
-    return completeGate(runner, ctx, timed, 'CI watch timed out', {
-      warning: formatCiTimeoutWarning('timed_out', timed.lastError)
+    const critique =
+      watch.critique?.status === 'completed'
+        ? watch.critique
+        : makeCritiqueState('timed_out', {
+            outcome: 'critique_timed_out',
+            checkName: watch.critique?.checkName ?? null,
+            runUrl: watch.critique?.runUrl ?? null,
+            detail: 'CI watch timed out before the Critique check completed',
+            evaluatedAt: nowIso
+          });
+    return finalize({
+      watch: timed,
+      prResolution: 'open',
+      prNumber: pr.number ?? null,
+      headSha,
+      failedChecks: [],
+      actionableEvidence: [],
+      persistedEvidence: existingEvidence,
+      critique,
+      critiqueActionableCount: 0,
+      critiqueSkippedCount: 0,
+      outcome: CI_POLL_OUTCOME_TIMED_OUT,
+      terminal: true,
+      stopReason: 'timeout',
+      warning: formatCiTimeoutWarning('timed_out', timed.lastError),
+      pr,
+      fetchAttempted,
+      fetchError,
+      evidenceEvaluated: false
     });
   }
-  return {
-    kind: 'wait',
-    retryAfterSeconds: computeRetrySeconds(watch, nowMs, settings),
-    warning: `CI watch could not resolve the pull request: ${message}`
-  };
+
+  if (pending) {
+    return finalize({
+      watch,
+      prResolution: 'open',
+      prNumber: pr.number ?? null,
+      headSha,
+      failedChecks: [],
+      actionableEvidence: [],
+      persistedEvidence: existingEvidence,
+      critique: makeCritiqueState('pending', {
+        outcome: 'critique_pending',
+        detail: 'CI checks are still pending; Critique not evaluated yet',
+        evaluatedAt: nowIso
+      }),
+      critiqueActionableCount: 0,
+      critiqueSkippedCount: 0,
+      outcome: CI_POLL_OUTCOME_PENDING,
+      terminal: false,
+      stopReason: null,
+      retryAfterSeconds: computeRetrySeconds(watch, nowMs, settings),
+      pr,
+      fetchAttempted,
+      fetchError,
+      evidenceEvaluated: false
+    });
+  }
+
+  if (empty) {
+    if (watch.lastError === null && elapsed >= settings.graceMs) {
+      const none = terminalWatch(watch, 'none', nowIso, false);
+      const critique = makeCritiqueState('unavailable', {
+        outcome: 'critique_unavailable',
+        detail: 'No CI checks and no Critique check are present',
+        evaluatedAt: nowIso
+      });
+      return finalize({
+        watch: none,
+        prResolution: 'open',
+        prNumber: pr.number ?? null,
+        headSha,
+        failedChecks: [],
+        actionableEvidence: [],
+        persistedEvidence: existingEvidence,
+        critique,
+        critiqueActionableCount: 0,
+        critiqueSkippedCount: 0,
+        outcome: CI_POLL_OUTCOME_NONE,
+        terminal: true,
+        stopReason: 'no_checks',
+        pr,
+        fetchAttempted,
+        fetchError,
+        evidenceEvaluated: false
+      });
+    }
+    const timeToGrace =
+      watch.lastError === null ? Math.max(0, settings.graceMs - elapsed) : undefined;
+    return finalize({
+      watch,
+      prResolution: 'open',
+      prNumber: pr.number ?? null,
+      headSha,
+      failedChecks: [],
+      actionableEvidence: [],
+      persistedEvidence: existingEvidence,
+      critique: makeCritiqueState('pending', {
+        outcome: 'critique_pending',
+        detail: 'Waiting for CI checks to appear',
+        evaluatedAt: nowIso
+      }),
+      critiqueActionableCount: 0,
+      critiqueSkippedCount: 0,
+      outcome: CI_POLL_OUTCOME_PENDING,
+      terminal: false,
+      stopReason: null,
+      ...(watch.lastError
+        ? { warning: `CI check fetch failed: ${watch.lastError}` }
+        : {}),
+      retryAfterSeconds: computeRetrySeconds(watch, nowMs, settings, timeToGrace),
+      pr,
+      fetchAttempted,
+      fetchError,
+      evidenceEvaluated: false
+    });
+  }
+
+  // All checks are terminal: primary checks decide pass/fail; Critique is
+  // classified separately and never counted as a primary CI failure.
+  const primaryChecks = watch.checks.filter((check) => !isCritiqueCheckName(check.name));
+  const failedPrimary = primaryChecks.filter((check) => isFailureCiBucket(check.bucket));
+  const primaryStatus: CiWatchStatus = failedPrimary.length > 0 ? 'failed' : 'passed';
+  watch = cloneWatch(watch, {
+    status: primaryStatus,
+    completedAt: nowIso,
+    timedOut: false
+  });
+
+  const critiqueInfo = critiqueCheckStatusFor(watch.checks);
+  const ciEvidence = buildCiEvidence(
+    failedPrimary,
+    watch.headSha ?? '',
+    issueNumber ?? 0,
+    pr.number ?? null,
+    nowIso
+  );
+
+  const canInspectComments =
+    includeEvidence &&
+    Boolean(issueNumber) &&
+    (critiqueInfo.status === 'completed' || critiqueInfo.status === 'unavailable');
+
+  const detection = canInspectComments
+    ? await detectTriageEvidence(
+        runner,
+        issueNumber as number,
+        cwd,
+        sm.triageDisposition,
+        [...sm.triageEvidence, ...ciEvidence],
+        { fetchChecks: false }
+      )
+    : null;
+
+  const partitionedEvidence = partitionCritiqueEvidence(detection?.evidence ?? []);
+  const ciActionable = ciEvidence.filter((evidence) => !declinedCovers(sm, evidence.key));
+  const commentActionable = partitionedEvidence.actionable.filter(
+    (evidence) => evidence.source !== 'ci-check' && !declinedCovers(sm, evidence.key)
+  );
+  const actionableEvidence = mergeTriageEvidence(ciActionable, commentActionable);
+
+  const existingFiltered = partitionCritiqueEvidence(sm.triageEvidence).actionable;
+  const detectedActionable = partitionCritiqueEvidence(detection?.detected ?? []).actionable;
+  const persistedEvidence = mergeTriageEvidence(
+    existingFiltered,
+    ciEvidence,
+    detectedActionable
+  );
+
+  const critiqueActionableCount = partitionedEvidence.actionable.filter((evidence) => {
+    if (evidence.source !== 'pr-comment') return false;
+    const meta = evidence.meta as Record<string, unknown>;
+    return meta.critiqueSource === true;
+  }).length;
+  const critiqueSkippedCount = partitionedEvidence.skipped.length;
+
+  let critique: CiCritiqueState;
+  if (critiqueInfo.status === 'completed') {
+    critique = makeCritiqueState('completed', {
+      outcome:
+        critiqueActionableCount > 0 ? 'critique_warnings' : 'critique_clean',
+      checkName: critiqueInfo.checkName,
+      runUrl: critiqueInfo.runUrl,
+      actionableCount: critiqueActionableCount,
+      skippedCount: critiqueSkippedCount,
+      detail: critiqueInfo.detail,
+      evaluatedAt: nowIso
+    });
+  } else if (critiqueInfo.status === 'failed') {
+    critique = makeCritiqueState('failed', {
+      outcome: 'critique_failed',
+      checkName: critiqueInfo.checkName,
+      runUrl: critiqueInfo.runUrl,
+      detail: critiqueInfo.detail,
+      evaluatedAt: nowIso
+    });
+  } else if (critiqueInfo.status === 'skipped') {
+    critique = makeCritiqueState('skipped', {
+      outcome: 'critique_skipped',
+      checkName: critiqueInfo.checkName,
+      runUrl: critiqueInfo.runUrl,
+      detail: critiqueInfo.detail,
+      evaluatedAt: nowIso
+    });
+  } else if (critiqueInfo.status === 'cancelled') {
+    critique = makeCritiqueState('cancelled', {
+      outcome: 'critique_cancelled',
+      checkName: critiqueInfo.checkName,
+      runUrl: critiqueInfo.runUrl,
+      detail: critiqueInfo.detail,
+      evaluatedAt: nowIso
+    });
+  } else if (critiqueInfo.status === 'pending') {
+    critique = makeCritiqueState('pending', {
+      outcome: 'critique_pending',
+      checkName: critiqueInfo.checkName,
+      runUrl: critiqueInfo.runUrl,
+      detail: critiqueInfo.detail,
+      evaluatedAt: nowIso
+    });
+  } else {
+    critique = makeCritiqueState('unavailable', {
+      outcome: 'critique_unavailable',
+      checkName: critiqueInfo.checkName,
+      runUrl: critiqueInfo.runUrl,
+      detail: critiqueInfo.detail,
+      evaluatedAt: nowIso
+    });
+  }
+
+  let outcome: string;
+  let stopReason: string | null;
+  if (failedPrimary.length > 0) {
+    outcome = CI_POLL_OUTCOME_CI_FAILED;
+    stopReason = 'ci_failed';
+  } else if (critiqueInfo.status === 'failed') {
+    outcome = CI_POLL_OUTCOME_CRITIQUE_FAILED;
+    stopReason = 'critique_non_success';
+  } else if (critiqueInfo.status === 'skipped') {
+    outcome = CI_POLL_OUTCOME_CRITIQUE_SKIPPED;
+    stopReason = 'critique_non_success';
+  } else if (critiqueInfo.status === 'cancelled') {
+    outcome = CI_POLL_OUTCOME_CRITIQUE_CANCELLED;
+    stopReason = 'critique_non_success';
+  } else if (actionableEvidence.length > 0) {
+    outcome = CI_POLL_OUTCOME_ACTIONABLE_FEEDBACK;
+    stopReason = 'actionable_feedback';
+  } else if (critiqueInfo.status === 'unavailable') {
+    outcome = CI_POLL_OUTCOME_CRITIQUE_UNAVAILABLE;
+    stopReason = 'critique_unavailable';
+  } else if (critiqueInfo.status === 'pending') {
+    outcome = CI_POLL_OUTCOME_PENDING;
+    stopReason = null;
+  } else {
+    outcome = CI_POLL_OUTCOME_PASSED;
+    stopReason = 'checks_passed';
+  }
+  const terminal = outcome !== CI_POLL_OUTCOME_PENDING;
+  const warning =
+    critiqueInfo.status === 'unavailable'
+      ? NOTE_CI_CRITIQUE_UNAVAILABLE_WARNING
+      : undefined;
+
+  return finalize({
+    watch,
+    prResolution: 'open',
+    prNumber: pr.number ?? null,
+    headSha,
+    failedChecks: failedPrimary,
+    actionableEvidence,
+    persistedEvidence,
+    critique,
+    critiqueActionableCount,
+    critiqueSkippedCount,
+    outcome,
+    terminal,
+    stopReason,
+    ...(warning ? { warning } : {}),
+    ...(terminal
+      ? {}
+      : { retryAfterSeconds: computeRetrySeconds(watch, nowMs, settings) }),
+    pr,
+    fetchAttempted,
+    fetchError,
+    evidenceEvaluated: true
+  });
 }
 
 export async function evaluateAwaitCiGate(
@@ -469,158 +1127,169 @@ export async function evaluateAwaitCiGate(
   nowMs: number = Date.now()
 ): Promise<AwaitCiOutcome> {
   const sm = ctx.sm;
-  const cwd = ctx.cwd;
-  const nowIso = new Date(nowMs).toISOString();
-  const settings = resolveSettings(ctx.config);
-  const issue = ctx.activeIssue ?? sm.issue;
-
-  const resolved = await resolvePullRequest(runner.githubGateway, sm, issue, cwd);
-
-  if (resolved.kind === 'error') {
-    return evaluateTransientFailure(runner, ctx, nowMs, resolved.message, settings);
+  const settings = resolveCiSettings(ctx.config);
+  const observation = await observeAwaitCi(runner, ctx, nowMs, { recordPoll: false });
+  const watch = observation.watch;
+  const ciOutcome = buildCiOutcomeView(watch, observation.outcome);
+  sm.setCiWatch(watch);
+  if (observation.evidenceEvaluated) {
+    sm.setTriageEvidence(observation.persistedEvidence);
   }
+  const attach = (outcome: AwaitCiOutcome): AwaitCiOutcome => ({
+    ...outcome,
+    ...(ciOutcome ? { ciOutcome } : {})
+  });
 
-  if (resolved.kind === 'missing') {
-    const existing = sm.ciWatch ?? freshWatch(null, nowIso);
-    const watch = terminalWatch(existing, 'pr_missing', nowIso, false);
-    return completeGate(runner, ctx, watch, 'Delivery pull request is missing', {
-      reason: formatCiPrTerminalReason('MISSING')
-    });
-  }
-
-  if (resolved.kind === 'terminal') {
-    if (resolved.state === 'MERGED') {
-      updateRecordedPrMerged(sm, resolved.pr);
+  if (observation.prResolution === 'error') {
+    if (observation.outcome === CI_POLL_OUTCOME_TIMED_OUT) {
+      return attach(
+        await completeGate(runner, ctx, watch, 'CI watch timed out', {
+          warning:
+            observation.warning ??
+            formatCiTimeoutWarning('timed_out', watch.lastError)
+        })
+      );
     }
-    const existing = sm.ciWatch ?? freshWatch(resolved.pr.headRefOid ?? null, nowIso);
-    const status: CiWatchStatus =
-      resolved.state === 'MERGED' ? 'pr_merged' : 'pr_closed';
-    const watch = terminalWatch(existing, status, nowIso, false);
-    return completeGate(runner, ctx, watch, formatCiPrTerminalReason(resolved.state), {
-      reason: formatCiPrTerminalReason(resolved.state)
+    return attach({
+      kind: 'wait',
+      retryAfterSeconds:
+        observation.retryAfterSeconds ?? computeRetrySeconds(watch, nowMs, settings),
+      ...(observation.warning ? { warning: observation.warning } : {})
     });
   }
 
-  const pr = resolved.pr;
-  const issueNumber = issue ?? sm.issue;
-  const headSha = pr.headRefOid ?? sm.ciWatch?.headSha ?? null;
-  let watch = ensureWatch(sm.ciWatch, headSha, nowIso);
-  if (isFetchDue(watch, nowMs, settings.intervalMs)) {
-    watch = await fetchIntoWatch(
-      runner.githubGateway,
-      watch,
-      pr.number,
-      cwd,
-      nowIso,
-      settings
+  if (observation.prResolution === 'missing') {
+    const reason = formatCiPrTerminalReason('MISSING');
+    return attach(
+      await completeGate(runner, ctx, watch, 'Delivery pull request is missing', {
+        reason
+      })
     );
   }
-  sm.setCiWatch(watch);
 
-  const elapsed = elapsedMs(watch.startedAt, nowMs);
-  const pending = hasPendingCiBucket(watch.checks);
-  if (pending) {
-    if (elapsed >= settings.timeoutMs) {
-      const timed = terminalWatch(watch, 'timed_out', nowIso, true);
-      return completeGate(runner, ctx, timed, 'CI watch timed out', {
-        warning: formatCiTimeoutWarning('timed_out', timed.lastError)
-      });
+  if (observation.prResolution === 'terminal') {
+    if (observation.prState === 'MERGED' && observation.pr) {
+      updateRecordedPrMerged(sm, observation.pr);
     }
-    return {
-      kind: 'wait',
-      retryAfterSeconds: computeRetrySeconds(watch, nowMs, settings)
-    };
+    const reason = formatCiPrTerminalReason(observation.prState ?? 'CLOSED');
+    return attach(await completeGate(runner, ctx, watch, reason, { reason }));
   }
 
-  if (watch.checks.length === 0) {
-    if (elapsed >= settings.timeoutMs) {
-      const timed = terminalWatch(watch, 'timed_out', nowIso, true);
-      return completeGate(runner, ctx, timed, 'CI watch timed out', {
-        warning: formatCiTimeoutWarning('timed_out', timed.lastError)
-      });
-    }
-    if (watch.lastError === null && elapsed >= settings.graceMs) {
-      const none = terminalWatch(watch, 'none', nowIso, false);
-      return completeGate(runner, ctx, none, NOTE_CI_NO_EVIDENCE_COMPLETED);
-    }
-    const timeToGrace =
-      watch.lastError === null ? Math.max(0, settings.graceMs - elapsed) : undefined;
-    return {
-      kind: 'wait',
-      retryAfterSeconds: computeRetrySeconds(watch, nowMs, settings, timeToGrace),
-      ...(watch.lastError
-        ? { warning: `CI check fetch failed: ${watch.lastError}` }
-        : {})
-    };
+  if (observation.outcome === CI_POLL_OUTCOME_TIMED_OUT) {
+    return attach(
+      await completeGate(runner, ctx, watch, 'CI watch timed out', {
+        warning: formatCiTimeoutWarning('timed_out', watch.lastError)
+      })
+    );
   }
 
-  const failed = watch.checks.filter((check) => isFailureCiBucket(check.bucket));
-  const passedStatus: CiWatchStatus = failed.length > 0 ? 'failed' : 'passed';
-  watch = cloneWatch(watch, {
-    status: passedStatus,
-    completedAt: nowIso,
-    timedOut: false
-  });
-  sm.setCiWatch(watch);
+  if (observation.outcome === CI_POLL_OUTCOME_PENDING) {
+    return attach({
+      kind: 'wait',
+      retryAfterSeconds:
+        observation.retryAfterSeconds ?? computeRetrySeconds(watch, nowMs, settings),
+      ...(observation.warning ? { warning: observation.warning } : {})
+    });
+  }
 
-  const ciEvidence = buildCiEvidence(
-    failed,
-    watch.headSha ?? '',
-    issueNumber ?? 0,
-    pr.number ?? null,
-    nowIso
-  );
-  const detection = issueNumber
-    ? await detectTriageEvidence(
-        runner,
-        issueNumber,
-        cwd,
-        sm.triageDisposition,
-        [...sm.triageEvidence, ...ciEvidence],
-        { fetchChecks: false }
-      )
-    : null;
-  const merged = mergeTriageEvidence(
-    sm.triageEvidence,
-    ciEvidence,
-    detection?.detected ?? []
-  );
-  sm.setTriageEvidence(merged);
-  const actionable = (detection?.evidence ?? []).filter(
-    (evidence) => !declinedCovers(sm, evidence.key)
-  );
+  if (observation.outcome === CI_POLL_OUTCOME_NONE) {
+    return attach(
+      await completeGate(runner, ctx, watch, NOTE_CI_NO_EVIDENCE_COMPLETED, {
+        ...(observation.warning ? { warning: observation.warning } : {})
+      })
+    );
+  }
+
+  const critique = watch.critique;
+  const actionable = observation.actionableEvidence;
+  const isCritiqueNonSuccess =
+    critique !== null &&
+    (critique.status === 'failed' ||
+      critique.status === 'skipped' ||
+      critique.status === 'cancelled');
+  if (isCritiqueNonSuccess && actionable.length === 0) {
+    const title =
+      critique!.status === 'failed'
+        ? NOTE_CI_CRITIQUE_FAILED_TITLE
+        : critique!.status === 'skipped'
+          ? NOTE_CI_CRITIQUE_SKIPPED_TITLE
+          : NOTE_CI_CRITIQUE_CANCELLED_TITLE;
+    const description = formatCiCritiqueOutcomeDescription(
+      critique!.status,
+      critique!.outcome,
+      critique!.detail
+    );
+    const humanSummary = `Waiting on you to decide TRIAGE entry for the non-successful Critique run. ${description}`;
+    sm.pauseAtGate(GATE_AWAIT_CI);
+    updateSummaryForCi(runner, ctx, watch, false);
+    return attach({
+      kind: 'human_gate',
+      title,
+      description,
+      humanSummary,
+      changed: true
+    });
+  }
 
   if (actionable.length === 0) {
-    return completeGate(runner, ctx, watch, NOTE_CI_NO_EVIDENCE_COMPLETED);
+    const unavailableWarning =
+      watch.critique?.status === 'unavailable'
+        ? (observation.warning ?? NOTE_CI_CRITIQUE_UNAVAILABLE_WARNING)
+        : undefined;
+    return attach(
+      await completeGate(runner, ctx, watch, NOTE_CI_NO_EVIDENCE_COMPLETED, {
+        ...(unavailableWarning ? { warning: unavailableWarning } : {})
+      })
+    );
   }
 
-  sm.setTriagePayload(
-    actionable.map((evidence) => evidence.summary).join('\n')
-  );
+  sm.setTriagePayload(actionable.map((evidence) => evidence.summary).join('\n'));
+  const critiqueSummary =
+    watch.critique && watch.critique.status === 'completed'
+      ? formatCiCritiqueWarningSummary(
+          watch.critique.actionableCount,
+          watch.critique.skippedCount
+        )
+      : '';
 
   if (sm.mode === MODE_YOLO) {
     sm.setTriageEntry(
       new TriageEntry({
         decision: 'accepted',
         evidenceKeys: actionable.map((evidence) => evidence.key),
-        recordedAt: nowIso
+        recordedAt: new Date(nowMs).toISOString()
       })
     );
     if (sm.currentStage === STAGE_AWAIT_CI) {
       sm.transition(STAGE_TRIAGE, {
         note: NOTE_PAUSED_TRIAGE_GATE,
-        prNumber: pr.number,
-        commentsCount: actionable.filter((evidence) => evidence.source === 'pr-comment').length
+        prNumber: observation.prNumber,
+        commentsCount: actionable.filter((evidence) => evidence.source === 'pr-comment')
+          .length
       });
     }
     sm.pauseAtGate(GATE_TRIAGE);
     updateSummaryForCi(runner, ctx, watch, false);
-    return { kind: 'triage', prNumber: pr.number, headSha: watch.headSha, changed: true };
+    return attach({
+      kind: 'triage',
+      prNumber: observation.prNumber,
+      headSha: watch.headSha,
+      changed: true
+    });
   }
 
   const gate = buildGateOutcome(sm, actionable);
   updateSummaryForCi(runner, ctx, watch, false);
-  return { ...gate, prNumber: pr.number };
+  return attach({
+    ...gate,
+    prNumber: observation.prNumber,
+    ...(critiqueSummary
+      ? {
+          description: `${gate.description} ${critiqueSummary}`,
+          humanSummary: `${gate.humanSummary} ${critiqueSummary}`
+        }
+      : {})
+  });
 }
 
 /**
@@ -651,85 +1320,41 @@ export async function recheckCompletedCi(
     return null;
   }
 
-  const cwd = ctx.cwd;
   const nowIso = new Date(nowMs).toISOString();
-  const settings = resolveSettings(ctx.config);
-  const issue = ctx.activeIssue ?? sm.issue;
-  const resolved = await resolvePullRequest(runner.githubGateway, sm, issue, cwd);
-  if (resolved.kind === 'error' || resolved.kind === 'missing') {
+  const observation = await observeAwaitCi(runner, ctx, nowMs, { recordPoll: false });
+  const watch = observation.watch;
+
+  if (observation.prResolution === 'error' || observation.prResolution === 'missing') {
     return null;
   }
-  if (resolved.kind === 'terminal') {
-    if (resolved.state === 'MERGED') {
-      updateRecordedPrMerged(sm, resolved.pr);
+  if (observation.prResolution === 'terminal') {
+    if (observation.prState === 'MERGED' && observation.pr) {
+      updateRecordedPrMerged(sm, observation.pr);
     }
     const status: CiWatchStatus =
-      resolved.state === 'MERGED' ? 'pr_merged' : 'pr_closed';
-    const watch = terminalWatch(existing, status, nowIso, false);
-    sm.setCiWatch(watch);
+      observation.prState === 'MERGED' ? 'pr_merged' : 'pr_closed';
+    const terminal = terminalWatch(existing, status, nowIso, false);
+    sm.setCiWatch(terminal);
     return { kind: 'unchanged', changed: true };
   }
-
-  const pr = resolved.pr;
-  const issueNumber = issue ?? sm.issue;
-  const headSha = pr.headRefOid ?? existing.headSha ?? null;
-  let watch = ensureWatch(existing, headSha, nowIso);
-  if (isFetchDue(watch, nowMs, settings.intervalMs)) {
-    const fetched = await fetchIntoWatch(
-      runner.githubGateway,
-      watch,
-      pr.number,
-      cwd,
-      nowIso,
-      settings
-    );
-    if (fetched.lastError !== null) {
-      // Offline/failure: keep the recorded watch unchanged.
-      return null;
-    }
-    watch = fetched;
+  if (observation.fetchAttempted && observation.fetchError) {
+    // Offline/failure: keep the recorded watch unchanged.
+    return null;
   }
 
   if (hasPendingCiBucket(watch.checks) || watch.checks.length === 0) {
-    const changed = watch !== existing;
+    const changed = JSON.stringify(existing.toJSON()) !== JSON.stringify(watch.toJSON());
     if (changed) {
       sm.setCiWatch(watch);
     }
     return changed ? { kind: 'unchanged', changed: true } : null;
   }
 
-  const failed = watch.checks.filter((check) => isFailureCiBucket(check.bucket));
-  const status: CiWatchStatus = failed.length > 0 ? 'failed' : 'passed';
-  watch = cloneWatch(watch, {
-    status,
-    completedAt: nowIso,
-    timedOut: false
-  });
   sm.setCiWatch(watch);
-
-  const ciEvidence = buildCiEvidence(
-    failed,
-    watch.headSha ?? '',
-    issueNumber ?? 0,
-    pr.number ?? null,
-    nowIso
-  );
-  const detection = issueNumber
-    ? await detectTriageEvidence(
-        runner,
-        issueNumber,
-        cwd,
-        sm.triageDisposition,
-        [...sm.triageEvidence, ...ciEvidence],
-        { fetchChecks: false }
-      )
-    : null;
-  sm.setTriageEvidence(
-    mergeTriageEvidence(sm.triageEvidence, ciEvidence, detection?.detected ?? [])
-  );
-  const actionable = (detection?.evidence ?? []).filter(
-    (evidence) => !declinedCovers(sm, evidence.key)
-  );
+  if (observation.evidenceEvaluated) {
+    sm.setTriageEvidence(observation.persistedEvidence);
+  }
+  const actionable = observation.actionableEvidence;
   if (actionable.length === 0) {
     return { kind: 'unchanged', changed: true };
   }
@@ -746,15 +1371,20 @@ export async function recheckCompletedCi(
     );
     sm.transition(STAGE_TRIAGE, {
       note: NOTE_PAUSED_TRIAGE_GATE,
-      prNumber: pr.number,
+      prNumber: observation.prNumber,
       commentsCount: actionable.filter((evidence) => evidence.source === 'pr-comment').length
     });
     sm.pauseAtGate(GATE_TRIAGE);
     updateSummaryForCi(runner, ctx, watch, false);
-    return { kind: 'triage', prNumber: pr.number, headSha: watch.headSha, changed: true };
+    return {
+      kind: 'triage',
+      prNumber: observation.prNumber,
+      headSha: watch.headSha,
+      changed: true
+    };
   }
 
   const gate = buildGateOutcome(sm, actionable);
   updateSummaryForCi(runner, ctx, watch, false);
-  return { ...gate, prNumber: pr.number };
+  return { ...gate, prNumber: observation.prNumber };
 }

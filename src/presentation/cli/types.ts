@@ -67,6 +67,8 @@ export interface CliOptions {
   opencodeSubcommand: string | null;
   /** `lease` subcommand (`status` default, or `heartbeat`; issue #606). */
   leaseSubcommand: string | null;
+  /** `await-ci` subcommand (`status` default, `tick`, or `poll`; issue #601). */
+  awaitCiSubcommand: string | null;
   model: string | null;
   force: boolean;
   triageAction: string | null;

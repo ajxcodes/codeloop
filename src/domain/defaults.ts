@@ -16,6 +16,9 @@ export const DEFAULT_CI_GRACE_SECONDS = 30 as const;
 
 export const DEFAULT_CI_TIMEOUT_SECONDS = 900 as const;
 
+/** Default lock lease for the AWAIT_CI background poller (issue #601). */
+export const DEFAULT_CI_POLL_LEASE_SECONDS = 90 as const;
+
 /** Failed CI log bound before distillation (issue #578). */
 export const DEFAULT_CI_LOG_MAX_BYTES = 64 * 1024;
 

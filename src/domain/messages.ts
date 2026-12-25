@@ -303,6 +303,58 @@ export const NOTE_AWAIT_CI_GATE_TITLE = 'CI / Review Evidence — Enter TRIAGE?'
 
 export const NOTE_WAITING_FOR_CI_DIRECTIVE_TITLE = 'Waiting for CI Checks' as const;
 
+/** AWAIT_CI background poller + Critique outcome notes (issue #601). */
+export const NOTE_CI_POLLER_ALREADY_RUNNING =
+  'CI poller already running for this watch' as const;
+
+export const NOTE_CI_CRITIQUE_UNAVAILABLE_WARNING =
+  'Critique review is unavailable (outcome=critique_unavailable); CI settled but Critique findings were not inspected.' as const;
+
+export const NOTE_CI_CRITIQUE_FAILED_TITLE = 'Critique Review Failed — Enter TRIAGE?' as const;
+
+export const NOTE_CI_CRITIQUE_SKIPPED_TITLE = 'Critique Review Skipped — Enter TRIAGE?' as const;
+
+export const NOTE_CI_CRITIQUE_CANCELLED_TITLE = 'Critique Review Cancelled — Enter TRIAGE?' as const;
+
+/** Names a non-successful Critique run without ever claiming it approved. */
+export function formatCiCritiqueOutcomeDescription(
+  status: string,
+  outcome: string | null,
+  detail?: string | null
+): string {
+  const named = outcome ?? `critique_${String(status || 'unknown').toLowerCase()}`;
+  const extra = detail && detail.trim().length > 0 ? ` ${detail.trim()}` : '';
+  return `Critique review did not complete successfully (outcome=${named}, status=${status}).${extra} Run \`codeloop transition TRIAGE\` to review the finding or \`codeloop transition COMPLETED\` to record the outcome.`;
+}
+
+export function formatCiCritiqueWarningSummary(
+  actionableCount: number,
+  skippedCount: number
+): string {
+  return `Critique findings: ${actionableCount} actionable (warning or higher), ${skippedCount} skipped (suggestion/info).`;
+}
+
+export function formatCiPollStatusLine(poll: {
+  readonly status: string;
+  readonly outcome: string | null;
+  readonly jobId: string;
+  readonly attempts: number;
+  readonly heartbeatAt: string;
+  readonly stopReason?: string | null;
+}): string {
+  const stop = poll.stopReason ? `, stopReason=${poll.stopReason}` : '';
+  return `CI Poll       : status=${poll.status}, outcome=${poll.outcome ?? 'none'}, jobId=${poll.jobId}, attempts=${poll.attempts}, heartbeatAt=${poll.heartbeatAt}${stop}`;
+}
+
+export function formatCiCritiqueStateLine(critique: {
+  readonly status: string;
+  readonly outcome: string | null;
+  readonly actionableCount: number;
+  readonly skippedCount: number;
+}): string {
+  return `Critique      : status=${critique.status}, outcome=${critique.outcome ?? 'none'}, actionable=${critique.actionableCount}, skipped=${critique.skippedCount}`;
+}
+
 export function formatCiTimeoutWarning(status: string, detail?: string | null): string {
   const extra = detail && detail.trim().length > 0 ? ` (${detail.trim()})` : '';
   return `CI watch timed out: checks did not settle (status=${status})${extra}`;
