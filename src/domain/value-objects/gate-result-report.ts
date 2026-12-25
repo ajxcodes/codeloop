@@ -21,6 +21,7 @@ import { SMOKE_PROTOCOL_VALUES, SMOKE_PROTOCOL_VOCABULARY, type SmokeProtocolWir
 import { formatStageDuration } from './run-evidence';
 import { sliceBalancedObject } from './json-block';
 import type { EtherSandboxEvidence } from './ether-sandbox';
+import { parseVisualParityEvidence, type VisualParityEvidence } from './visual-parity';
 
 /**
  * The report's smoke-protocol verdict on the wire: `null` means "not reported",
@@ -133,6 +134,8 @@ export interface GateResultReportProps {
   readonly reportedAt: string;
   /** Optional additive Ether sandbox evidence (issue #608). Omitted when null. */
   readonly sandbox?: EtherSandboxEvidence | null;
+  /** Optional additive visual-parity evidence (issue #613). Omitted when null. */
+  readonly visualParity?: VisualParityEvidence | null;
 }
 
 export class GateResultReport {
@@ -272,6 +275,7 @@ export class GateResultReport {
     }
 
     const sandbox = GateResultReport.readSandboxEvidence(json.sandbox);
+    const visualParity = parseVisualParityEvidence(json.visualParity);
 
     return new GateResultReport({
       verdict,
@@ -288,7 +292,8 @@ export class GateResultReport {
       notRun,
       gateRound: resolvedRound,
       reportedAt,
-      ...(sandbox !== null ? { sandbox } : {})
+      ...(sandbox !== null ? { sandbox } : {}),
+      ...(visualParity !== null ? { visualParity } : {})
     });
   }
 
@@ -355,6 +360,11 @@ export class GateResultReport {
     return this.props.sandbox ?? null;
   }
 
+  /** Optional additive visual-parity evidence (issue #613); null when absent. */
+  public get visualParity(): VisualParityEvidence | null {
+    return this.props.visualParity ?? null;
+  }
+
   public toJSON(): GateResultReportProps {
     const json: Record<string, unknown> = {
       ...this.props,
@@ -365,6 +375,9 @@ export class GateResultReport {
     };
     if (!this.props.sandbox) {
       delete json.sandbox;
+    }
+    if (!this.props.visualParity) {
+      delete json.visualParity;
     }
     return json as unknown as GateResultReportProps;
   }

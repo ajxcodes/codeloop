@@ -38,6 +38,7 @@ import {
   PLAN_INTEGRITY_MISMATCH,
   PLAN_INTEGRITY_MISSING,
   QualityGateTargetsResult,
+  VisualParitySpec,
   GateTargetFinding,
   SmokeProtocol,
   isLintCommand,
@@ -79,6 +80,8 @@ export interface GateVerification {
   readonly planPath: string | null;
   readonly planContent: string;
   readonly planTargets: QualityGateTargetsResult;
+  /** Optional plan-declared visual-parity directive (issue #613). */
+  readonly visualParity: VisualParitySpec | null;
   /** Static-rule findings against the SAME targets the gate executes (issue #348). */
   readonly targetFindings: readonly GateTargetFinding[];
   readonly smoke: SmokeProtocol;
@@ -114,6 +117,7 @@ export async function resolveGateVerification(
     planPath,
     planContent,
     planTargets,
+    visualParity: planTargets.visualParity,
     targetFindings,
     smoke,
     commandPlan,

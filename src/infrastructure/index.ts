@@ -42,3 +42,5 @@ export * from './file-swarm-repository';
 
 
 
+export * from './png-decoder';
+export * from './visual-parity-adapter';

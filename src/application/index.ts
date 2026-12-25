@@ -26,6 +26,7 @@ export * from './halt-pipeline';
 export * from './list-models';
 export * from './start-implementation';
 export * from './run-quality-gate';
+export * from './visual-parity-service';
 export * from './run-review';
 export * from './manage-critique';
 export * from './ether-sandbox-service';

@@ -1,5 +1,6 @@
 import type { PreFlightCheckResult, EtherPreflightSummary } from '../../domain';
 import type { EtherSandboxService } from '../ether-sandbox-service';
+import type { VisualParityService } from '../visual-parity-service';
 import { ExecutionMode, GateCommandDefinition, StageName, StateMachine, GATE_APPROVAL, GATE_COMMIT, GATE_TRIAGE, GATE_CIRCUIT_BREAKER, WorktreeDescriptor } from '../../domain';
 import { StartPlanningResult, StartPlanningUseCase } from '../start-planning';
 import { StartImplementationResult, StartImplementationUseCase } from '../start-implementation';
@@ -201,6 +202,8 @@ export interface RunLifecycleDependencies {
   readonly gateReportRepo?: GateReportRepositoryPort;
   /** Thin Ether sandbox provider integration (issue #608). */
   readonly etherSandboxService?: EtherSandboxService;
+  /** Optional visual-parity check (issue #613). */
+  readonly visualParityService?: VisualParityService;
 }
 
 /**

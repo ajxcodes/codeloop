@@ -1438,3 +1438,11 @@ export const NOTE_RELEASE_NOTES_DEPENDENCY =
 export const NOTE_PAUSED_CIRCUIT_BREAKER_GATE = 'Paused at circuit breaker gate' as const;
 
 export const MSG_STATE_MUTATION_FORBIDDEN_SMOKE_TEST = `State mutation is forbidden inside a smoke-isolation directory the tool does not recognise as its own sandbox (${SMOKE_SANDBOX_RECOMMENDED_PATH}).` as const;
+
+/** Optional visual-parity gate failure summary (issue #613). */
+export const MSG_VISUAL_PARITY_FAILED =
+  'Visual parity failed: score {score} is below threshold {threshold}.' as const;
+
+/** Optional visual-parity summary line (issue #613). */
+export const MSG_VISUAL_PARITY_SUMMARY =
+  'Visual Parity: score {score} across widths {widths} ({mismatches} mismatch(es))' as const;

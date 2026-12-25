@@ -96,6 +96,9 @@ export const CMD_ID_ACT = 'act' as const;
 
 export const CMD_ID_E2E = 'e2e' as const;
 
+/** Optional visual-parity synthetic gate command id (issue #613). */
+export const CMD_ID_VISUAL_PARITY = 'visual-parity' as const;
+
 
 // Command Labels
 export const CMD_LABEL_TYPECHECK = 'TypeScript Compilation & Typecheck' as const;
@@ -129,6 +132,9 @@ export const CMD_LABEL_MAVEN_TEST = 'Maven Test Suite' as const;
 export const CMD_LABEL_DOTNET_TEST = '.NET Automated Test Suite' as const;
 
 export const CMD_LABEL_ACT = 'Act Container Workflow Verification' as const;
+
+/** Optional visual-parity gate label (issue #613). */
+export const CMD_LABEL_VISUAL_PARITY = 'Visual Parity' as const;
 
 
 // Command Prefixes

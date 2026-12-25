@@ -588,3 +588,77 @@ describe('gate report example is the accepted shape (issue #338)', () => {
     );
   });
 });
+
+describe('GateResultReport optional visualParity (issue #613)', () => {
+  test('VP-R1: an existing report without visualParity parses and serializes without the field', () => {
+    const report = GateResultReport.parseBlock(VALID_BLOCK, 1);
+
+    assert.strictEqual(report.visualParity, null);
+    assert.strictEqual('visualParity' in report.toJSON(), false);
+  });
+
+  test('VP-R2: visualParity with widths, score and mismatches round-trips through the report', () => {
+    const report = GateResultReport.fromJSON(
+      {
+        verdict: 'FAILED',
+        buildSystem: 'node',
+        buildStatus: 'PASSED',
+        testsStatus: 'PASSED (1 passed)',
+        testsPassed: 1,
+        testsFailed: 0,
+        durationMs: 1,
+        executedCommands: ['node --test'],
+        smokeProtocol: 'NOT_DECLARED',
+        notRun: [],
+        visualParity: {
+          widths: [375, 768, 1280],
+          score: 0.91,
+          mismatches: [
+            {
+              width: 375,
+              x: 16,
+              y: 8,
+              regionWidth: 8,
+              regionHeight: 8,
+              difference: 0.25,
+              kind: 'pixel-diff'
+            }
+          ]
+        }
+      },
+      1
+    );
+
+    const round = GateResultReport.fromJSON(report.toJSON(), 1);
+
+    assert.strictEqual(round.visualParity.score, 0.91);
+    assert.strictEqual(round.visualParity.mismatches.length, 1);
+    assert.deepStrictEqual(round.visualParity.widths, [375, 768, 1280]);
+  });
+
+  test('VP-R3: malformed visualParity is refused with ValidationError naming visualParity', () => {
+    assert.throws(
+      () =>
+        GateResultReport.fromJSON(
+          {
+            verdict: 'PASSED',
+            buildSystem: 'node',
+            buildStatus: 'PASSED',
+            testsStatus: 'PASSED (1 passed)',
+            testsPassed: 1,
+            testsFailed: 0,
+            durationMs: 1,
+            executedCommands: ['node --test'],
+            smokeProtocol: 'NOT_DECLARED',
+            notRun: [],
+            visualParity: { widths: [375, 768, 1280], score: 1.5, mismatches: [] }
+          },
+          1
+        ),
+      (err: any) =>
+        err instanceof ValidationError &&
+        /visualParity/.test(err.field) &&
+        /visualParity/.test(err.message)
+    );
+  });
+});

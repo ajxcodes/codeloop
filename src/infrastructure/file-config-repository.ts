@@ -56,7 +56,12 @@ import {
   INGEST_SOURCE_NAME_PATTERN,
   parseReadOnlyIngestCommand,
   validateWorkspaceConfigIdentity,
-  resolveSwarmExecutionConfig
+  resolveSwarmExecutionConfig,
+  DEFAULT_VISUAL_PARITY_THRESHOLD,
+  DEFAULT_VISUAL_PARITY_BASELINE_DIR,
+  DEFAULT_VISUAL_PARITY_CAPTURE_COMMAND,
+  DEFAULT_VISUAL_PARITY_CAPTURE_TIMEOUT_SECONDS,
+  isSafeRelativeVisualParityPath
 } from '../domain';
 
 const DEFAULT_PHASE_EXECUTION = resolveSwarmExecutionConfig({});
@@ -105,6 +110,13 @@ export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
       teardown: true,
       cloudSignals: true
     })
+  }),
+  visualParity: Object.freeze({
+    enabled: true,
+    threshold: DEFAULT_VISUAL_PARITY_THRESHOLD,
+    baselineDir: DEFAULT_VISUAL_PARITY_BASELINE_DIR,
+    captureCommand: DEFAULT_VISUAL_PARITY_CAPTURE_COMMAND,
+    captureTimeoutSeconds: DEFAULT_VISUAL_PARITY_CAPTURE_TIMEOUT_SECONDS
   }),
   ingest: Object.freeze({ enabled: false, sources: Object.freeze([]) }),
   phase: Object.freeze({
@@ -281,6 +293,10 @@ export class FileConfigRepository implements ConfigRepository {
         ...DEFAULT_CONFIG.ingest,
         ...(resolved.ingest || {})
       },
+      visualParity: {
+        ...DEFAULT_CONFIG.visualParity,
+        ...(resolved.visualParity || {})
+      },
       phase
     };
 
@@ -288,6 +304,7 @@ export class FileConfigRepository implements ConfigRepository {
     this.validateTriageConfig(resolved.triage);
     this.validateCiConfig(resolved.ci);
     this.validateSandboxConfig(resolved.sandbox);
+    this.validateVisualParityConfig(resolved.visualParity);
     this.validateIngestConfig(resolved.ingest);
     validateRunnerRouting(resolved.routing);
 
@@ -580,6 +597,58 @@ export class FileConfigRepository implements ConfigRepository {
           'Must be a SemVer version such as 0.1.5'
         );
       }
+    }
+  }
+
+  private validateVisualParityConfig(vp?: CodeLoopConfig['visualParity']): void {
+    if (!vp) return;
+    if (vp.enabled !== undefined && typeof vp.enabled !== 'boolean') {
+      throw new ValidationError('visualParity.enabled', vp.enabled, 'Must be a boolean');
+    }
+    if (
+      vp.threshold !== undefined &&
+      (typeof vp.threshold !== 'number' ||
+        !Number.isFinite(vp.threshold) ||
+        vp.threshold < 0 ||
+        vp.threshold > 1)
+    ) {
+      throw new ValidationError(
+        'visualParity.threshold',
+        vp.threshold,
+        'Must be a finite number in 0..1'
+      );
+    }
+    if (
+      vp.baselineDir !== undefined &&
+      !isSafeRelativeVisualParityPath(vp.baselineDir)
+    ) {
+      throw new ValidationError(
+        'visualParity.baselineDir',
+        vp.baselineDir,
+        'Must be a non-empty safe relative path with no traversal'
+      );
+    }
+    if (
+      vp.captureCommand !== undefined &&
+      (typeof vp.captureCommand !== 'string' || vp.captureCommand.trim().length === 0)
+    ) {
+      throw new ValidationError(
+        'visualParity.captureCommand',
+        vp.captureCommand,
+        'Must be a non-empty string'
+      );
+    }
+    if (
+      vp.captureTimeoutSeconds !== undefined &&
+      (typeof vp.captureTimeoutSeconds !== 'number' ||
+        !Number.isFinite(vp.captureTimeoutSeconds) ||
+        vp.captureTimeoutSeconds <= 0)
+    ) {
+      throw new ValidationError(
+        'visualParity.captureTimeoutSeconds',
+        vp.captureTimeoutSeconds,
+        'Must be a positive number'
+      );
     }
   }
 
