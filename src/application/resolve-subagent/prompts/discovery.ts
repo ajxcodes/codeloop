@@ -3,6 +3,7 @@ import { IssueNumber, formatToolProse, TOOL_CAPABILITY_READ, TOOL_CAPABILITY_SEA
 import { formatIssueForPrompt } from '../../../ports';
 import type { PromptBuilderDeps } from '../deps';
 import { vocabularyFor } from '../deps';
+import { formatIngestDigestsSection } from './ingest';
 
 export function buildDiscoveryTaskPrompt(deps: PromptBuilderDeps, params: PlanningTaskPromptParams = {}): string {
   const workspaceDir = params.workspaceDir || process.cwd();
@@ -120,6 +121,13 @@ export function buildDiscoveryTaskPrompt(deps: PromptBuilderDeps, params: Planni
 
   if (params.userInstructions) {
     prompt += `### User / Developer Directives:\n${params.userInstructions}\n\n`;
+  }
+
+  if (params.ingestDigests && params.ingestDigests.length > 0) {
+    const digestSection = formatIngestDigestsSection(params.ingestDigests);
+    if (digestSection.length > 0) {
+      prompt += `${digestSection}\n\n`;
+    }
   }
 
   prompt += `### Expected Output Structure:\n`;

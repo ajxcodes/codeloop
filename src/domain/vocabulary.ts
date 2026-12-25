@@ -184,6 +184,10 @@ export const STATE_MUTATING_COMMANDS = Object.freeze([
   // `usage` records per-stage token usage in the task checkpoint and Summary.md
   // (issue #604); root/operator-only so a subagent cannot self-report usage.
   'usage',
+  // `ingest` files a per-source ingest result into the checkpoint and plan
+  // vault (issue #609); root/operator-only, with no carve-out: a dispatched
+  // ingest operator must never file its own status.
+  'ingest',
   // `lease` renews the stage dispatch lease (issue #606); root/operator-only.
   COMMAND_LEASE,
   // Phase orchestration mutates phase checkpoints, branches, PRs and tags
@@ -242,6 +246,8 @@ export const PROMPT_FILE_REVIEWER = 'reviewer.md' as const;
 export const PROMPT_FILE_DISCOVERY = 'discovery.md' as const;
 
 export const PROMPT_FILE_TRIAGE = 'triage.md' as const;
+
+export const PROMPT_FILE_INGEST = 'ingest.md' as const;
 
 
 /**

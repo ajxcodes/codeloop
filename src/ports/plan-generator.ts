@@ -5,7 +5,7 @@
  * and execution log maintenance.
  */
 
-import type { EtherSandboxEvidence, StageTokenUsageSerialized, TokenSavingsSummary } from '../domain';
+import type { EtherSandboxEvidence, IngestSourceRecord, StageTokenUsageSerialized, TokenSavingsSummary } from '../domain';
 
 export interface ScaffoldParams {
   readonly projectRoot?: string;
@@ -236,6 +236,11 @@ export interface SummaryUpdateData {
    */
   readonly tokenLedger?: readonly StageTokenUsageSerialized[];
   readonly tokenSavings?: TokenSavingsSummary | null;
+  /**
+   * Per-source ingest records (issue #609). Tri-state: `undefined` leaves
+   * `## Ingest Sources` untouched, `[]` removes it, non-empty replaces it.
+   */
+  readonly ingestSources?: readonly IngestSourceRecord[];
 }
 
 export interface GeneratePlanOptions {
@@ -351,6 +356,27 @@ export interface PlanGeneratorPort {
    * (issue #604). Optional so existing doubles stay source-compatible.
    */
   resolveSummaryPath?(options: ResolvePlanOptions): string | null;
+
+  /**
+   * Resolves the digest path for one ingest source inside the canonical plan
+   * directory (issue #609). Optional so existing test doubles remain
+   * source-compatible.
+   */
+  resolveIngestDigestPath?(
+    options: ResolvePlanOptions & { readonly sourceName: string; readonly title?: string | null }
+  ): { readonly planDir: string; readonly path: string; readonly title: string } | null;
+
+  /**
+   * Writes one ingest source's distilled markdown digest into the canonical
+   * plan directory (issue #609), overwriting on re-record.
+   */
+  writeIngestDigest?(
+    options: ResolvePlanOptions & {
+      readonly sourceName: string;
+      readonly title?: string | null;
+      readonly content: string;
+    }
+  ): { readonly planDir: string; readonly path: string; readonly created: boolean } | null;
 
   /**
    * Reads the plan document content from disk.

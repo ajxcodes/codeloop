@@ -81,6 +81,8 @@ export interface RunLifecycleParams {
    * really have an effect.
    */
   readonly noSync?: boolean;
+  /** Explicit opt-out of configured inbound ingest (issue #609). */
+  readonly noIngest?: boolean;
   readonly onProgress?: (message: string) => void;
 }
 

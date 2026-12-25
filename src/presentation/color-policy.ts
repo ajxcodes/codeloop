@@ -68,6 +68,7 @@ export function paint(
 /** SGR codes for every lifecycle stage badge. Single source of the palette. */
 export const STAGE_COLOR_CODES: Readonly<Record<string, string>> = Object.freeze({
   INITIALIZED: '36',      // Cyan
+  INGEST: '33;1',         // Bold Yellow
   DISCOVERY: '34',        // Blue
   PLAN: '35',             // Magenta
   APPROVAL: '33',         // Yellow

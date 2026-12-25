@@ -1,5 +1,5 @@
 import { RunLifecycleParams, RunLifecycleResult } from '../types';
-import { StateMachine, STAGE_APPROVAL, MODE_PLAN, GATE_APPROVAL, NOTE_PAUSED_APPROVAL_GATE } from '../../../domain';
+import { StateMachine, STAGE_APPROVAL, STAGE_INGEST, MODE_PLAN, GATE_APPROVAL, NOTE_PAUSED_APPROVAL_GATE, NOTE_INGEST_PENDING } from '../../../domain';
 import type { LifecycleModeRunner } from '../types';
 import { formatDiscoveryParkMessage } from '../park-advisory';
 
@@ -25,6 +25,7 @@ export async function runPlanMode(runner: LifecycleModeRunner,
     // Issue #533 AC2/AC3: the plan leg reports and can skip the collector
     // sync exactly like `implement`.
     noSync: params.noSync,
+    noIngest: params.noIngest,
     onProgress: params.onProgress,
     workspaceDir: workspace
   });
@@ -46,6 +47,8 @@ export async function runPlanMode(runner: LifecycleModeRunner,
           formatDiscoveryParkMessage(runner, planResult, sm.pausedAtGate)
         : isApproval
           ? NOTE_PAUSED_APPROVAL_GATE
-          : `Pipeline advanced to ${planResult.stateMachine.currentStage}.`
+          : planResult.stateMachine.currentStage === STAGE_INGEST
+            ? NOTE_INGEST_PENDING
+            : `Pipeline advanced to ${planResult.stateMachine.currentStage}.`
   };
 }

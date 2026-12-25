@@ -89,6 +89,7 @@ Pipeline Management:
   gate-report       File a dispatched Quality Gate Subagent's GATE_REPORT_JSON evidence block (--report-file <path|-> | --report-stdin); 'transition REVIEW' ingests it
   deviation         File a dispatched implementer's PLAN_DEVIATION block (--deviation-file <path|-> | --deviation-stdin), acknowledge one (--ack <id> --reason <text>), or list them; 'transition REVIEW' refuses while one is unacknowledged
   usage             Record per-stage provider token usage (--usage-file <path|->) into the task checkpoint and Summary.md, and enforce the token-budget circuit breaker; supports --json and --dry-run
+  ingest             File a per-source INGEST result (--ingest-source <name> --ingest-status COMPLETED|FAILED|SKIPPED --digest-file <path|-> [--reason <text>] [--usage-file <path|->]) into the task checkpoint and Summary.md at INGEST; with no --ingest-source, list reconciled source statuses (--json); supports --dry-run
   lease [cmd]       Inspect or renew the active stage dispatch lease (status | heartbeat); status is read-only, heartbeat renews an unexpired lease (never an expired one)
   mcp                Serve the stdio MCP server (codeloop mcp; newline-delimited JSON-RPC 2.0 on stdin/stdout; tools: next, status, branch-info, triage-list, gate-report, review, deviation; the child CLI inherits AGY_SUBAGENT guardrails)
         Accepted shape for --deviation-file / --deviation-stdin (one block per changed literal):
@@ -132,13 +133,17 @@ Operational Flags:
       --worktree     Enable git worktree isolation for task execution (default: true)
       --no-worktree  Disable worktree isolation and execute directly in root workspace
       --no-sync      Skip the automatic collector sync before implementation or planning
+      --no-ingest    Skip the configured inbound INGEST stage (plan, implement, yolo, default); preserves INITIALIZED -> DISCOVERY/PLAN
+      --ingest-source <name>  Ingest source name to file a result for (codeloop ingest)
+      --ingest-status <status>  Ingest status: COMPLETED | FAILED | SKIPPED (codeloop ingest)
+      --digest-file <path|->  Read the distilled digest from a file, or '-' for stdin (codeloop ingest, COMPLETED only)
       --keep-worktree Keep git worktree after commit completion (prevent auto-teardown)
       --subagents    Prune external Antigravity subagent worktrees (used with worktree prune/clean)
       --all          Include/prune all worktrees (used with worktree list/prune/clean)
       --prune-stale  Clear the checkpoint descriptor of a worktree whose directory no longer exists (used with worktree remove <id>)
-      --json         Machine-readable JSON (supported by: init, next, branch-info, status, resume, halt, usage, lease status, lease heartbeat, critique status, ether status, triage, review, gate-report, deviation, phase status, phase next)
+      --json         Machine-readable JSON (supported by: init, next, branch-info, status, resume, halt, usage, ingest, lease status, lease heartbeat, critique status, ether status, triage, review, gate-report, deviation, phase status, phase next)
       --out <path>   Explicit output file path (only supported by phase prompt; without it the prompt goes to stdout; --dry-run writes nothing)
-      --usage-file <path|->  Read a per-stage token usage JSON payload from a file (or '-' for stdin) (codeloop usage)
+      --usage-file <path|->  Read a per-stage token usage JSON payload from a file (or '-' for stdin) (codeloop usage, codeloop ingest)
       --simple       Concise status output (Step / Flag; status command only)
       --base-branch <branch> Override base branch for worktree or milestone release
       --refresh      Force refresh of discovered Gemini models or milestone release PR
@@ -227,6 +232,13 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     staged: false,
     worktree: true,
     noWorktree: false,
+    noIngest: false,
+    ingestSource: null,
+    ingestSourceRequested: false,
+    ingestStatus: null,
+    ingestStatusRequested: false,
+    digestFile: null,
+    digestFileRequested: false,
     noSync: false,
     keepWorktree: false,
     json: false,
@@ -340,6 +352,39 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
       // before implementation or planning, so neither command waits on a full
       // merged-PR history walk.
       options.noSync = true;
+    } else if (arg === '--no-ingest') {
+      // Issue #609: explicit opt-out of the configured INGEST stage.
+      options.noIngest = true;
+    } else if (arg === '--ingest-source') {
+      options.ingestSourceRequested = true;
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.ingestSource = args[++i];
+      } else {
+        options.ingestSource = null;
+      }
+    } else if (arg.startsWith('--ingest-source=')) {
+      options.ingestSourceRequested = true;
+      options.ingestSource = arg.split('=')[1] || null;
+    } else if (arg === '--ingest-status') {
+      options.ingestStatusRequested = true;
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.ingestStatus = args[++i];
+      } else {
+        options.ingestStatus = null;
+      }
+    } else if (arg.startsWith('--ingest-status=')) {
+      options.ingestStatusRequested = true;
+      options.ingestStatus = arg.split('=')[1] || null;
+    } else if (arg === '--digest-file') {
+      options.digestFileRequested = true;
+      if (i + 1 < args.length && (args[i + 1] === '-' || !args[i + 1].startsWith('-'))) {
+        options.digestFile = args[++i];
+      } else {
+        options.digestFile = null;
+      }
+    } else if (arg.startsWith('--digest-file=')) {
+      options.digestFileRequested = true;
+      options.digestFile = arg.split('=')[1] || null;
     } else if (arg === '--signal-abort') {
       // Issue #542: explicit opt-in to the emergency abort for every signal.
       options.signalAbort = 'abort';

@@ -102,6 +102,7 @@ export * from './value-objects/phase-definition';
 export * from './value-objects/phase-constants';
 export * from './value-objects/phase-checkpoint';
 export * from './value-objects/secret-redactor';
+export * from './value-objects/ingest';
 export * from './value-objects/phase-prompt-template';
 export * from './value-objects/phase-prompt';
 export * from './value-objects/phase-report';

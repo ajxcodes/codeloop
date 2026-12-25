@@ -5,7 +5,7 @@ import {
   TriageEvidenceSerialized,
   TriageProposalSerialized
 } from '../../domain';
-import { BuildDetectorPort, GateReportRepositoryPort, GitHubGateway, PlanGeneratorPort, StateRepository, WorkspaceMutationProbePort } from '../../ports';
+import { BuildDetectorPort, CommandExecutorPort, GateReportRepositoryPort, GitHubGateway, PlanGeneratorPort, StateRepository, WorkspaceMutationProbePort } from '../../ports';
 import type { ImplementationProbe } from '../detect-implementation-diff';
 import { ResolveSubagentUseCase } from '../resolve-subagent';
 import type { CodeLoopConfig } from '../../ports';
@@ -261,6 +261,7 @@ export interface StageDirectiveContext {
  */
 export interface GetNextActionRunner {
   readonly buildDetector?: BuildDetectorPort;
+  readonly commandExecutor?: CommandExecutorPort;
   readonly gateReportRepo?: GateReportRepositoryPort;
   readonly githubGateway?: GitHubGateway;
   readonly implementationProbe?: ImplementationProbe;

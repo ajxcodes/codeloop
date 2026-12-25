@@ -1,13 +1,14 @@
 import { GetNextActionParams, NextActionResult, DirectiveResult, StageLeaseView } from './types';
-import { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGateway, WorktreeManagerPort, BuildDetectorPort, GateReportRepositoryPort, WorkspaceMutationProbePort, CritiquePort, CiLogDistillerPort } from '../../ports';
+import { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGateway, WorktreeManagerPort, BuildDetectorPort, GateReportRepositoryPort, WorkspaceMutationProbePort, CritiquePort, CiLogDistillerPort, CommandExecutorPort } from '../../ports';
 import { ResolveSubagentUseCase } from '../resolve-subagent';
 import type { InferBaseBranchUseCase } from '../infer-base-branch';
 import type { ImplementationProbe } from '../detect-implementation-diff';
-import { StateMachine, parseIssueToken, ValidationError, IssueNumber, STAGE_COMPLETED, STAGE_TRIAGE, NOTE_PAUSED_TRIAGE_GATE, GATE_TRIAGE, STAGE_DISCOVERY, NOTE_RESTARTED_FROM_COMPLETED, formatTriageGateEndedNote, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, STAGE_INITIALIZED, STAGE_PLAN, STAGE_APPROVAL, STAGE_IMPLEMENT, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT, STAGE_AWAIT_CI, NOTE_AWAIT_CI_GATE_TITLE, NOTE_WAITING_FOR_CI_DIRECTIVE_TITLE, StageLease, GATE_CIRCUIT_BREAKER } from '../../domain';
+import { StateMachine, parseIssueToken, ValidationError, IssueNumber, STAGE_COMPLETED, STAGE_TRIAGE, NOTE_PAUSED_TRIAGE_GATE, GATE_TRIAGE, STAGE_DISCOVERY, NOTE_RESTARTED_FROM_COMPLETED, formatTriageGateEndedNote, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, STAGE_INITIALIZED, STAGE_INGEST, STAGE_PLAN, STAGE_APPROVAL, STAGE_IMPLEMENT, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT, STAGE_AWAIT_CI, NOTE_AWAIT_CI_GATE_TITLE, NOTE_WAITING_FOR_CI_DIRECTIVE_TITLE, StageLease, GATE_CIRCUIT_BREAKER } from '../../domain';
 import { resolveCompletedReentry, resolveTriageReentry } from '../lifecycle-reentry-policy';
 import { findPullRequestOrNull } from './review-context';
 import { detectTriageEvidence } from './review-context';
 import { saveContext } from './discovery-context';
+import { buildIngestDirective } from './ingest-directive';
 import { buildInitializedDirective } from './stage-directives';
 import { buildDiscoveryDirective } from './stage-directives';
 import { buildPlanDirective } from './stage-directives';
@@ -76,6 +77,9 @@ export class GetNextActionUseCase {
   /** Optional Ether sandbox provider guidance for the dispatched gate (#608). */
   readonly etherSandboxService?: EtherSandboxService;
 
+  /** Optional command executor for read-only CLI ingest sources (#609). */
+  readonly commandExecutor?: CommandExecutorPort;
+
   constructor(
     stateRepo: StateRepository,
     configRepo: ConfigRepository,
@@ -105,7 +109,9 @@ export class GetNextActionUseCase {
     // records the name+URL fallback digest instead of blocking TRIAGE.
     ciLogDistiller?: CiLogDistillerPort,
     // Issue #608: thin Ether sandbox provider guidance on the GATE directive.
-    etherSandboxService?: EtherSandboxService
+    etherSandboxService?: EtherSandboxService,
+    // Issue #609: read-only CLI ingest execution via CommandExecutorPort.
+    commandExecutor?: CommandExecutorPort
   ) {
     this.stateRepo = stateRepo;
     this.configRepo = configRepo;
@@ -122,6 +128,7 @@ export class GetNextActionUseCase {
     this.workspaceMutationProbe = workspaceMutationProbe;
     this.ciLogDistiller = ciLogDistiller;
     this.etherSandboxService = etherSandboxService;
+    this.commandExecutor = commandExecutor;
   }
 
   public async execute(params: GetNextActionParams = {}): Promise<NextActionResult> {
@@ -537,6 +544,11 @@ export class GetNextActionUseCase {
     switch (sm.currentStage) {
       case STAGE_INITIALIZED: {
       directive = buildInitializedDirective(ctx);
+      break;
+      }
+
+      case STAGE_INGEST: {
+      directive = await buildIngestDirective(this, ctx);
       break;
       }
 

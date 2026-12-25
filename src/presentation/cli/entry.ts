@@ -7,7 +7,7 @@ import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePl
 import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_USAGE_FILE, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS } from '../../domain';
 import * as fs from 'fs';
 import { formatPreservedTermination } from '../signal-termination';
-import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope, validateSimpleFlagScope, validateOutFlagScope, validateUsageFileScope } from '../cli-flags';
+import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope, validateSimpleFlagScope, validateOutFlagScope, validateUsageFileScope, validateIngestFlagScope, validateIngestValueFlags } from '../cli-flags';
 import * as path from 'path';
 import { createCommandContext } from './context';
 import { dispatch } from './dispatch';
@@ -428,6 +428,33 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
   }
   if (usageFileViolations.length > 0 || usageFileMissing.length > 0) {
     for (const line of [...usageFileViolations, ...usageFileMissing]) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #609: ingest flags are scoped to `ingest`, `--no-ingest` to planning
+  // commands, and present-but-valueless value flags are refused loudly.
+  const ingestFlagViolations = validateIngestFlagScope({
+    command: effectiveCommand,
+    ingestSourceRequested: options.ingestSourceRequested,
+    ingestStatusRequested: options.ingestStatusRequested,
+    digestFileRequested: options.digestFileRequested,
+    noIngest: options.noIngest
+  });
+  const ingestValueViolations =
+    ingestFlagViolations.length === 0
+      ? validateIngestValueFlags({
+          ingestSourceRequested: options.ingestSourceRequested,
+          ingestSource: options.ingestSource,
+          ingestStatusRequested: options.ingestStatusRequested,
+          ingestStatus: options.ingestStatus,
+          digestFileRequested: options.digestFileRequested,
+          digestFile: options.digestFile
+        })
+      : [];
+  if (ingestFlagViolations.length > 0 || ingestValueViolations.length > 0) {
+    for (const line of [...ingestFlagViolations, ...ingestValueViolations]) {
       console.error(line);
     }
     return EXIT_CODE_FAILURE;
