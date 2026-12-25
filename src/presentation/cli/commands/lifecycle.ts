@@ -7,7 +7,8 @@ import { persistedHaltExitCode, lifecycleHaltExitCode } from '../runtime-guards'
 import { InitProjectUseCase, ResetPipelineUseCase, ResumePipelineUseCase, HaltPipelineUseCase, AbortPipelineUseCase, TransitionStageUseCase } from '../../../application';
 import { FileProjectScaffolder, FileGateReportRepository, FileSourceReader } from '../../../infrastructure';
 import { buildGetNextActionUseCase } from '../next-action-factory';
-import { EXIT_CODE_SUCCESS, GATE_CIRCUIT_BREAKER, EXIT_CODE_FAILURE, EXIT_CODE_QUOTA_EXHAUSTED, QUOTA_RESUME_COMMAND, STAGES, StageName, MODE_STANDARD, GATE_APPROVAL, STAGE_APPROVAL, STAGE_INGEST, STAGE_INTERVIEW, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_INGEST_PENDING, NOTE_INTERVIEW_PENDING, NOTE_GATES_VACUOUS_STANDARD, VERDICT_SKIPPED, GATE_COMMIT, STAGE_COMMIT, STAGE_COMPLETED, MilestoneSealedError } from '../../../domain';
+import { EXIT_CODE_SUCCESS, GATE_CIRCUIT_BREAKER, EXIT_CODE_FAILURE, EXIT_CODE_QUOTA_EXHAUSTED, QUOTA_RESUME_COMMAND, STAGES, StageName, MODE_STANDARD, GATE_APPROVAL, STAGE_APPROVAL, STAGE_INGEST, STAGE_INTERVIEW, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_INGEST_PENDING, NOTE_INTERVIEW_PENDING, NOTE_GATES_VACUOUS_STANDARD, VERDICT_SKIPPED, GATE_COMMIT, STAGE_COMMIT, STAGE_COMPLETED, MilestoneSealedError, CiWatch, TriageProposal, buildSimpleView } from '../../../domain';
+import { renderSimpleViewLines, simpleViewJson } from '../simple-view';
 import { paint } from '../../color-policy';
 import type { CliCommandContext } from '../context';
 
@@ -133,6 +134,25 @@ export async function runNextCommand(cliContext: CliCommandContext): Promise<num
   // they are not actionable even though none of them is a human gate.
   const actionable = persistedPause === null && res.actionType === 'subagent';
 
+  // Issue #576: the plain-language four-step view. Built from the directive's
+  // authoritative actionType plus the checkpoint facts. The use case has
+  // already run, so all existing side effects and --dry-run behaviour stand.
+  let simpleView: ReturnType<typeof buildSimpleView> | null = null;
+  if (options.simple) {
+    const ciWatch = CiWatch.fromJSON(snapshotAfter?.ciWatch);
+    const pendingProposalVo = TriageProposal.fromJSON(snapshotAfter?.triageProposal);
+    const pending =
+      pendingProposalVo && pendingProposalVo.approvedBy === null ? pendingProposalVo : null;
+    simpleView = buildSimpleView({
+      stage: truthful.currentStage,
+      mode: snapshotAfter?.mode ?? null,
+      pausedAtGate: snapshotAfter?.pausedAtGate ?? null,
+      ciWatchStatus: ciWatch?.status ?? null,
+      hasPendingTriageProposal: pending !== null,
+      actionType: res.actionType
+    });
+  }
+
   if (options.json) {
     // Machine-readable output stays a single JSON document: the pause travels as
     // data, never as prose on stdout. `actionable` is the single boolean a harness
@@ -150,7 +170,8 @@ export async function runNextCommand(cliContext: CliCommandContext): Promise<num
           worktreeStale: worktreeTruth.stalePath !== null,
           staleWorktreePath: worktreeTruth.stalePath,
           actionable,
-          pause
+          pause,
+          ...(simpleView ? { simple: simpleViewJson(simpleView) } : {})
         },
         null,
         2
@@ -177,6 +198,18 @@ export async function runNextCommand(cliContext: CliCommandContext): Promise<num
     if (worktreeTruth.stalePath) {
       console.error(`⚠ ${worktreeTruth.stalePath}: ${staleRemediation}`);
     }
+    return EXIT_CODE_SUCCESS;
+  }
+
+  if (simpleView) {
+    if (worktreeTruth.stalePath) {
+      console.error(`⚠ ${worktreeTruth.stalePath}: ${staleRemediation}`);
+    }
+    console.log('\n=== CodeLoop: Next ===');
+    for (const line of renderSimpleViewLines(simpleView)) {
+      console.log(line);
+    }
+    console.log('');
     return EXIT_CODE_SUCCESS;
   }
 

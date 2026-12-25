@@ -234,11 +234,12 @@ describe('flag vocabulary (#248 Wave 1)', () => {
     }
   });
 
-  test('the --simple flag is registered and scoped to status (issue #575)', () => {
+  test('the --simple flag is registered and scoped to status and next (issues #575, #576)', () => {
     assert.ok(KNOWN_LONG_FLAGS.includes('--simple'), '--simple must be in KNOWN_LONG_FLAGS');
     assert.strictEqual(parseArguments(['status', '--simple']).options.simple, true);
     assert.strictEqual(validateSimpleFlagScope({ command: 'status', simple: true }).length, 0);
-    assert.strictEqual(validateSimpleFlagScope({ command: 'next', simple: true }).length, 1);
+    assert.strictEqual(validateSimpleFlagScope({ command: 'next', simple: true }).length, 0);
+    assert.strictEqual(validateSimpleFlagScope({ command: 'commit', simple: true }).length, 1);
     assert.strictEqual(validateSimpleFlagScope({ command: null, simple: true }).length, 1);
     assert.strictEqual(validateSimpleFlagScope({ command: 'next', simple: false }).length, 0);
   });

@@ -284,7 +284,7 @@ export function validateTriageFlagScope(subject: {
  * silently ignores. `--refute` is the operator's audited override of a Tier 1
  * finding, so it may only ever reach the one command that resolves findings.
  */
-/** Refuses `--simple` on any command other than `status` (issue #575). */
+/** Refuses `--simple` on any command other than `status` or `next` (issues #575, #576). */
 export function validateSimpleFlagScope(subject: {
   readonly command: string | null;
   readonly simple: boolean;
@@ -293,10 +293,10 @@ export function validateSimpleFlagScope(subject: {
     return [];
   }
   const key = subject.command === null ? '(default)' : subject.command;
-  if (key === 'status') {
+  if (key === 'status' || key === 'next') {
     return [];
   }
-  return [`✗ '--simple' is only supported by status. Remove the flag from '${key}'.`];
+  return [`✗ '--simple' is only supported by status or next. Remove the flag from '${key}'.`];
 }
 
 /** Refuses `--usage-file` on commands other than `usage` / `ingest` (issue #604, #609). */

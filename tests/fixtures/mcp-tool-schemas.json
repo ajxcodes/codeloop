@@ -29,6 +29,11 @@
             "description": "Simulate the command and report suppressed writes without changing state.",
             "x-cli-flag": "--dry-run"
           },
+          "simple": {
+            "type": "boolean",
+            "description": "Use the plain-language 4-step view (Study, Build, Check, Ready).",
+            "x-cli-flag": "--simple"
+          },
           "restart": {
             "type": "boolean",
             "description": "Reset a COMPLETED checkpoint and re-open it at DISCOVERY or TRIAGE.",
@@ -70,7 +75,7 @@
           },
           "simple": {
             "type": "boolean",
-            "description": "Use the concise status surface.",
+            "description": "Use the plain-language 4-step view (Study, Build, Check, Ready).",
             "x-cli-flag": "--simple"
           }
         }

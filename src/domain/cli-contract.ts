@@ -520,7 +520,7 @@ export const FLAG_KEEP_WORKTREE = '--keep-worktree' as const;
 
 export const FLAG_JSON = '--json' as const;
 
-/** The concise `status --simple` surface (issue #575). */
+/** The plain-language 4-step `--simple` view shared by `status` and `next` (issues #575, #576). */
 export const FLAG_SIMPLE = '--simple' as const;
 
 export const FLAG_FORCE = '--force' as const;

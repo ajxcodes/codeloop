@@ -149,7 +149,7 @@ Operational Flags:
       --json         Machine-readable JSON (supported by: init, next, branch-info, status, resume, halt, usage, ingest, lease status, lease heartbeat, critique status, ether status, triage, review, gate-report, deviation, phase status, phase next)
       --out <path>   Explicit output file path (only supported by phase prompt; without it the prompt goes to stdout; --dry-run writes nothing)
       --usage-file <path|->  Read a per-stage token usage JSON payload from a file (or '-' for stdin) (codeloop usage, codeloop ingest)
-      --simple       Concise status output (Step / Flag; status command only)
+      --simple       Plain-language 4-step view (Step / Status / Flag; status and next)
       --base-branch <branch> Override base branch for worktree or milestone release
       --refresh      Force refresh of discovered Gemini models or milestone release PR
       --dry-run      Simulate execution without modifying state (mutating commands only; read-only commands refuse it — see the command table above)

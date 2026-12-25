@@ -107,6 +107,12 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.freeze(
       CONFIG_OPTION,
       DRY_RUN_OPTION,
       defineOption({
+        property: 'simple',
+        flag: FLAG_SIMPLE,
+        kind: 'boolean',
+        description: 'Use the plain-language 4-step view (Study, Build, Check, Ready).'
+      }),
+      defineOption({
         property: 'restart',
         flag: '--restart',
         kind: 'boolean',
@@ -133,7 +139,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.freeze(
         property: 'simple',
         flag: FLAG_SIMPLE,
         kind: 'boolean',
-        description: 'Use the concise status surface.'
+        description: 'Use the plain-language 4-step view (Study, Build, Check, Ready).'
       })
     ])
   }),
