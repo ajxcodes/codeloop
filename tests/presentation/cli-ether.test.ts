@@ -20,7 +20,7 @@ function writeFakeEther(root: string): string {
   fs.writeFileSync(
     etherPath,
     [
-      '#!/usr/bin/env bash',
+      '#!/bin/sh',
       'case "$*" in',
       '  *--version*) echo "ether 0.1.5" ;;',
       '  *doctor*) printf \'%s\\n\' \'{"ok":true,"command":"doctor","sandbox_id":null,"timestamp":null,"data":{"edition":"oss","status":"ok","engine":"docker","version":"27.0.1","socket_path":"/var/run/docker.sock","rootless":false,"arch":"x86_64","os":"linux","warnings":["fake warning"]},"error":null}\' ;;',
