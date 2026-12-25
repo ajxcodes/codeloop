@@ -1,4 +1,6 @@
-import { EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS } from '../../../domain';
+import * as fs from 'fs';
+import * as path from 'path';
+import { DEFAULT_SWARM_EVENTS_FILE, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS } from '../../../domain';
 import { FileEventLedger } from '../../../infrastructure';
 import type { CliCommandContext } from '../context';
 
@@ -24,6 +26,18 @@ export async function runVerifyCommand(cliContext: CliCommandContext): Promise<n
     } else {
       ledgerPaths = stateRepo.listLedgerFiles ? stateRepo.listLedgerFiles() : [];
     }
+
+    // Issue #612: include the configured swarm event ledger whenever it exists.
+    const configuredEventsFile =
+      cliContext.config?.phase?.execution?.eventsFile ?? DEFAULT_SWARM_EVENTS_FILE;
+    const swarmEventsPath = path.resolve(
+      cliContext.lifecycleWorkspaceDir,
+      configuredEventsFile
+    );
+    if (fs.existsSync(swarmEventsPath)) {
+      ledgerPaths = [...ledgerPaths, swarmEventsPath];
+    }
+    ledgerPaths = [...new Set(ledgerPaths)];
 
     if (ledgerPaths.length === 0) {
       console.log('No event ledgers found.');

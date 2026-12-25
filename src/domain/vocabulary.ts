@@ -196,6 +196,9 @@ export const STATE_MUTATING_COMMANDS = Object.freeze([
   // Phase orchestration mutates phase checkpoints, branches, PRs and tags
   // (issue #593); it is root/operator-only like the other lifecycle commands.
   'phase',
+  // Swarm orchestration mutates swarm checkpoints, leases, worktrees and the
+  // swarm event ledger (issue #612); root/operator-only.
+  'swarm',
   // `ether` management writes the user data dir (issue #608); root/operator-only.
   'ether',
   // `mcp` (issue #607) is deliberately absent: the stdio server never mutates
@@ -1979,6 +1982,11 @@ export const INIT_GITIGNORE_RULES: readonly string[] = Object.freeze([
   '**/.agyloop/critique-update-cache.json',
   '**/.agyloop/phases/',
   '**/.agyloop/*.bak',
+  // Swarm orchestration state + fleet event stream (issue #612).
+  '.codeloop/swarm/',
+  '.codeloop/swarm.events.jsonl',
+  '.codeloop/swarm.events.head.json',
+  '.codeloop/swarm.events.jsonl.lock',
   '.worktrees/'
 ]);
 

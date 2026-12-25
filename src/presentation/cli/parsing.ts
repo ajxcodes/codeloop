@@ -1,6 +1,7 @@
 import { ParsedCliArgs, CliOptions } from './types';
 import { consumeInterviewFlag } from './interview-flags';
-import { CLI_VERSION, ROOT_BUILD_PROHIBITION_SENTENCE, BASELINE_COMMAND_CWD_CONTRACT, formatTriageActionList, formatTriageActionSideEffects, FLAG_REFUTE, PLAN_DEVIATION_EXAMPLE, PLAN_DEVIATION_PROSE_LABELS, TOKEN_TEST_METRICS, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_VERDICT_FILE, FLAG_REVIEW_OUTPUT, FLAG_VERDICT_STDIN, FLAG_CRITIQUE_REPORT, CRITIQUE_REPORT_STDIN, FLAG_REPORT_FILE, FLAG_REPORT_STDIN, FLAG_DEVIATION_FILE, FLAG_DEVIATION_STDIN, FLAG_ACK, FLAG_REASON, FLAG_USAGE_FILE, REGEX_POSITIONAL_ISSUE_ID, COMMAND_LEASE, LEASE_SUBCOMMAND_STATUS, COMMAND_ETHER } from '../../domain';
+import { consumeModeFlag } from './mode-flags';
+import { CLI_VERSION, ROOT_BUILD_PROHIBITION_SENTENCE, BASELINE_COMMAND_CWD_CONTRACT, formatTriageActionList, formatTriageActionSideEffects, FLAG_REFUTE, PLAN_DEVIATION_EXAMPLE, PLAN_DEVIATION_PROSE_LABELS, TOKEN_TEST_METRICS, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_VERDICT_FILE, FLAG_REVIEW_OUTPUT, FLAG_VERDICT_STDIN, FLAG_CRITIQUE_REPORT, CRITIQUE_REPORT_STDIN, FLAG_REPORT_FILE, FLAG_REPORT_STDIN, FLAG_DEVIATION_FILE, FLAG_DEVIATION_STDIN, FLAG_ACK, FLAG_REASON, FLAG_USAGE_FILE, REGEX_POSITIONAL_ISSUE_ID, COMMAND_LEASE, LEASE_SUBCOMMAND_STATUS, COMMAND_ETHER, COMMAND_SWARM } from '../../domain';
 
 /**
  * Command that clears a persisted gate pause (issue #218 AC4).
@@ -57,6 +58,7 @@ Operational Modes:
                        next <phaseId> [--json] [--dry-run] returns a truthful, resumable phase directive (start/resume issue, await checks, merge, sync, release, verify, post-release, complete, blocked/human_gate).
                        prompt <definition> renders one deterministic orchestrator prompt from the definition plus the shared invariant template; --out <path> is the only way to write it (--out + --dry-run writes nothing).
                        Mechanical commands are idempotent and honor --dry-run: merge, sync, release, merge-release, verify-release, post-release, record-check, reset, resume.
+  swarm <milestone>  Concurrent multi-issue swarm coordinator (issue #612): resolves a milestone's dependency-ready issues, leases them, provisions isolated worktrees/checkpoints, aggregates the fleet token budget and appends schema-v1 events to .codeloop/swarm.events.jsonl. Equivalent alias: phase run <phaseId>; supports --mode serial|swarm|hybrid, --dry-run and --json.
   migrate-issue      Migrate issues across repositories: copy title/body/comments with attribution, map/filter labels, assign a destination milestone, and close the source with a back-link. Idempotent: a re-run skips an issue whose marker already exists in the destination. --dry-run prints the plan and writes nothing.
 
 Pipeline Management:
@@ -146,7 +148,8 @@ Operational Flags:
       --subagents    Prune external Antigravity subagent worktrees (used with worktree prune/clean)
       --all          Include/prune all worktrees (used with worktree list/prune/clean)
       --prune-stale  Clear the checkpoint descriptor of a worktree whose directory no longer exists (used with worktree remove <id>)
-      --json         Machine-readable JSON (supported by: init, next, branch-info, status, resume, halt, usage, ingest, lease status, lease heartbeat, critique status, ether status, triage, review, gate-report, deviation, phase status, phase next)
+      --json         Machine-readable JSON (supported by: init, next, branch-info, status, resume, halt, usage, ingest, lease status, lease heartbeat, critique status, ether status, triage, review, gate-report, deviation, phase status, phase next, phase run, swarm)
+      --mode <mode>  Execution mode override for swarm / phase run (serial | swarm | hybrid)
       --out <path>   Explicit output file path (only supported by phase prompt; without it the prompt goes to stdout; --dry-run writes nothing)
       --usage-file <path|->  Read a per-stage token usage JSON payload from a file (or '-' for stdin) (codeloop usage, codeloop ingest)
       --simple       Plain-language 4-step view (Step / Status / Flag; status and next)
@@ -216,7 +219,6 @@ Examples:
   codeloop worktree prune                Prune dangling worktrees and lock metadata
 `);
 }
-
 export function parseArguments(args: readonly string[]): ParsedCliArgs {
   let command: string | null = null;
   const options: CliOptions = {
@@ -321,22 +323,22 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     usageFile: null,
     usageFileRequested: false,
     phaseSubcommand: null,
-    phaseArgs: []
+    phaseArgs: [], swarmMilestone: null, mode: null, modeRequested: false
   };
-
   const positional: string[] = [];
   // Issue #248: the diagnostic channel for unrecognised tokens. The parser is
   // deliberately non-throwing (main() parses speculatively inside a swallowing
   // try/catch, so a throw here would be swallowed and resurface as `Fatal:` +
   // stack); the return value is the channel.
   const unknownFlags: string[] = [];
-
   // Triage proposal and operator feedback value flags (issue #574). Valueless
   // occurrences set Requested with null so runTriageCommand refuses loudly.
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     const interviewNext = consumeInterviewFlag(args, i, arg, options);
     if (interviewNext >= 0) { i = interviewNext; continue; }
+    const modeNext = consumeModeFlag(args, i, arg, options);
+    if (modeNext >= 0) { i = modeNext; continue; }
     if (arg === '--help' || arg === '-h') {
       options.help = true;
     } else if (arg === '--version' || arg === '-v') {
@@ -846,19 +848,15 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
       positional.push(arg);
     }
   }
-
   if (positional.length > 0) {
     let cmdIndex = 0;
-
     const match0 = positional[0].match(REGEX_POSITIONAL_ISSUE_ID);
     if (match0) {
       options.issue = match0[1];
       cmdIndex = 1;
     }
-
     if (cmdIndex < positional.length) {
       command = positional[cmdIndex];
-
       if (command === 'transition' && cmdIndex + 1 < positional.length) {
         options.stageArg = positional[cmdIndex + 1].toUpperCase();
       } else if (command === 'prompt' && cmdIndex + 1 < positional.length) {
@@ -886,6 +884,9 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
           cmdIndex + 1 < positional.length ? positional[cmdIndex + 1].toLowerCase() : null;
         options.phaseArgs =
           cmdIndex + 2 < positional.length ? positional.slice(cmdIndex + 2) : [];
+      } else if (command === COMMAND_SWARM) {
+        // Issue #612: `swarm <milestone>` never consumes a numeric milestone as --issue.
+        options.swarmMilestone = cmdIndex + 1 < positional.length ? positional.slice(cmdIndex + 1).join(' ').trim() || null : null;
       } else if (cmdIndex + 1 < positional.length) {
         const matchNext = positional[cmdIndex + 1].match(REGEX_POSITIONAL_ISSUE_ID);
         if (matchNext) {
@@ -894,6 +895,5 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
       }
     }
   }
-
   return { command, options, unknownFlags };
 }

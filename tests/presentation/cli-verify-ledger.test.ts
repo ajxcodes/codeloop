@@ -6,6 +6,7 @@ const path = require('node:path');
 
 const { runCliInSandbox } = require('../helpers/cli-harness.ts');
 const { COMMAND_CAPABILITIES, capabilityKey } = require('../../dist/presentation/cli-flags');
+const { FileEventLedger } = require('../../dist/infrastructure');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const SKILL_FILE = path.join(REPO_ROOT, 'skills', 'codeloop', 'SKILL.md');
@@ -145,6 +146,53 @@ describe('CLI verify and rebuild-state (issue #595)', () => {
       assert.strictEqual(fs.existsSync(taskCachePath(dir)), false);
       const verify = await invokeLedgerCli(dir, ['verify', '--issue', '595', '--workspace', dir]);
       assert.strictEqual(verify.code, 0, verify.stderr);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('SW11: verify includes the configured swarm events ledger and tampering fails naming the seq', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codeloop-cli-swarm-verify-'));
+    try {
+      fs.mkdirSync(path.join(dir, '.codeloop'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, '.codeloop', 'config.json'),
+        JSON.stringify({ phase: { execution: { eventsFile: 'custom/swarm.events.jsonl' } } })
+      );
+      const ledgerPath = path.join(dir, 'custom', 'swarm.events.jsonl');
+      fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+      const ledger = new FileEventLedger({ ledgerPath });
+      ledger.append({
+        type: 'SWARM_RUN_STARTED',
+        actor: 'cli:swarm',
+        stage: 'UNKNOWN',
+        payload: { runKey: 'x' },
+        ts: '2026-12-25T00:00:00.000Z'
+      });
+      ledger.append({
+        type: 'SWARM_ISSUE_DISPATCHED',
+        actor: 'cli:swarm',
+        stage: 'PLAN',
+        payload: { issue: 612 },
+        ts: '2026-12-25T00:00:01.000Z'
+      });
+
+      const valid = await invokeLedgerCli(dir, ['verify', '--workspace', dir]);
+      assert.strictEqual(valid.code, 0, valid.stderr);
+      assert.ok(
+        `${valid.stdout}${valid.stderr}`.includes(path.join('custom', 'swarm.events.jsonl')),
+        valid.stdout
+      );
+
+      const lines = fs.readFileSync(ledgerPath, 'utf8').trimEnd().split('\n');
+      const edited = JSON.parse(lines[1]);
+      edited.stage = 'COMPLETED';
+      lines[1] = JSON.stringify(edited);
+      fs.writeFileSync(ledgerPath, `${lines.join('\n')}\n`, 'utf8');
+
+      const tampered = await invokeLedgerCli(dir, ['verify', '--workspace', dir]);
+      assert.notStrictEqual(tampered.code, 0);
+      assert.ok(`${tampered.stdout}${tampered.stderr}`.includes('seq 2'));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

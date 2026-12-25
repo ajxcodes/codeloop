@@ -488,6 +488,38 @@ export class PhaseOrchestrationError extends CodeLoopError {
   }
 }
 
+/** Named failure codes for multi-issue swarm orchestration (issue #612). */
+export type SwarmOrchestrationCode =
+  | 'milestone_missing'
+  | 'capability_missing'
+  | 'corrupt_state'
+  | 'invalid_state'
+  | 'FLEET_BUDGET_EXCEEDED'
+  | 'lease_abandoned';
+
+export class SwarmOrchestrationError extends CodeLoopError {
+  public readonly code: ErrorCode;
+  public readonly reason: SwarmOrchestrationCode;
+  public readonly orchestrationCode = ERR_SWARM_ORCHESTRATION;
+
+  constructor(
+    reason: SwarmOrchestrationCode,
+    message: string,
+    details?: Record<string, unknown>,
+    cause?: unknown
+  ) {
+    super(`Swarm orchestration error [${reason}]: ${message}`, {
+      code: reason,
+      ...(details ?? {})
+    });
+    this.code = reason as unknown as ErrorCode;
+    this.reason = reason;
+    if (cause) {
+      this.cause = cause;
+    }
+  }
+}
+
 /* eslint-disable @typescript-eslint/no-unused-vars */
 
 
@@ -539,6 +571,8 @@ export const ERR_MILESTONE_SEALED = 'ERR_MILESTONE_SEALED' as const;
 
 export const ERR_PHASE_ORCHESTRATION = 'ERR_PHASE_ORCHESTRATION' as const;
 
+export const ERR_SWARM_ORCHESTRATION = 'ERR_SWARM_ORCHESTRATION' as const;
+
 export const ERR_CIRCUIT_BREAKER_TRIPPED = 'ERR_CIRCUIT_BREAKER_TRIPPED' as const;
 
 export const ERR_EMERGENCY_ABORT = 'ERR_EMERGENCY_ABORT' as const;
@@ -573,6 +607,7 @@ export const ERROR_CODES = Object.freeze({
   MILESTONE_RELEASE: ERR_MILESTONE_RELEASE,
   MILESTONE_SEALED: ERR_MILESTONE_SEALED,
   PHASE_ORCHESTRATION: ERR_PHASE_ORCHESTRATION,
+  SWARM_ORCHESTRATION: ERR_SWARM_ORCHESTRATION,
   CIRCUIT_BREAKER_TRIPPED: ERR_CIRCUIT_BREAKER_TRIPPED,
   EMERGENCY_ABORT: ERR_EMERGENCY_ABORT,
   PREFLIGHT_HALT_MISSING_PLAN_DIR: HALT_TYPE_MISSING_PLAN_DIR,
@@ -583,4 +618,5 @@ export const ERROR_CODES = Object.freeze({
 
 export type ErrorCode =
   | (typeof ERROR_CODES)[keyof typeof ERROR_CODES]
-  | PhaseOrchestrationCode;
+  | PhaseOrchestrationCode
+  | SwarmOrchestrationCode;

@@ -55,8 +55,11 @@ import {
   ResolvedRunnerRoute,
   INGEST_SOURCE_NAME_PATTERN,
   parseReadOnlyIngestCommand,
-  validateWorkspaceConfigIdentity
+  validateWorkspaceConfigIdentity,
+  resolveSwarmExecutionConfig
 } from '../domain';
+
+const DEFAULT_PHASE_EXECUTION = resolveSwarmExecutionConfig({});
 
 export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
   runner: 'auto',
@@ -103,7 +106,10 @@ export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
       cloudSignals: true
     })
   }),
-  ingest: Object.freeze({ enabled: false, sources: Object.freeze([]) })
+  ingest: Object.freeze({ enabled: false, sources: Object.freeze([]) }),
+  phase: Object.freeze({
+    execution: DEFAULT_PHASE_EXECUTION
+  })
 });
 
 export function deepMerge<T extends Record<string, unknown>>(target: T, source: unknown): T {
@@ -245,6 +251,11 @@ export class FileConfigRepository implements ConfigRepository {
       DEFAULT_CONFIG.opencode?.model ||
       DEFAULT_OPENCODE_MODEL;
 
+    const phase = this.validateAndNormalizePhase(
+      (resolved as { readonly phase?: unknown }).phase,
+      resolved.circuitBreakers
+    );
+
     resolved = {
       ...resolved,
       runner,
@@ -269,7 +280,8 @@ export class FileConfigRepository implements ConfigRepository {
       ingest: {
         ...DEFAULT_CONFIG.ingest,
         ...(resolved.ingest || {})
-      }
+      },
+      phase
     };
 
     this.validateCircuitBreakers(resolved.circuitBreakers);
@@ -287,6 +299,17 @@ export class FileConfigRepository implements ConfigRepository {
     }
 
     return resolved;
+  }
+
+  private validateAndNormalizePhase(
+    rawPhase: unknown,
+    circuitBreakers?: CodeLoopConfig['circuitBreakers']
+  ): NonNullable<CodeLoopConfig['phase']> {
+    const execution = resolveSwarmExecutionConfig({
+      phase: rawPhase as { readonly execution?: unknown } | null | undefined,
+      circuitBreakers: circuitBreakers ?? null
+    });
+    return { execution };
   }
 
   private validateAndNormalizeWorkspace(raw: unknown): WorkspaceConfig {

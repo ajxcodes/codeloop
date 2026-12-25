@@ -60,9 +60,23 @@ unsupported version (naming the first bad `seq`) rather than guess.
 | `LEASE_HEARTBEAT` | yes | `{ snapshot, lease }` | A live stage lease was renewed (same `leaseId`, new expiry). |
 | `LEASE_RECLAIMED` | yes | `{ snapshot, reclaimedLease, leaseAbandonCount }` | An expired stage lease was reclaimed automatically. |
 | `LEASE_RELEASED` | yes | `{ snapshot, releasedLease }` | A stage lease was cleared because the directive is no longer dispatchable or the stage advanced. |
+| `SWARM_RUN_STARTED` | no (audit) | `{ runKey, milestone, mode, queueOrder, maxConcurrentIssues, maxConcurrentSubagents }` | A swarm run checkpoint was initialized (issue #612). |
+| `SWARM_ISSUE_DISPATCHED` | no (audit) | `{ runKey, issue, attempt, leaseId, worktreePath, taskCheckpointPath, workerCheckpointPath, dependsOn }` | A worker launch succeeded for an issue. |
+| `SWARM_ISSUE_COMPLETED` | no (audit) | `{ runKey, issue, status }` | A task checkpoint reached COMPLETED (or the issue closed). |
+| `SWARM_ISSUE_FAILED` | no (audit) | `{ runKey, issue, attempt, leaseId, error }` | A worker launch failed (lease released). |
+| `SWARM_LEASE_ACQUIRED` | no (audit) | `{ runKey, issue, attempt, leaseId, lease }` | The coordinator acquired a worker dispatch lease. |
+| `SWARM_LEASE_HEARTBEAT` | no (audit) | `{ runKey, issue, leaseId, attempt, lease }` | A pending worker lease was renewed by the heartbeat timer. |
+| `SWARM_LEASE_RECLAIMED` | no (audit) | `{ runKey, issue, reclaimedLease, attempt, leaseAbandonCount, blocked }` | An expired worker lease was reclaimed on the next tick. |
+| `SWARM_LEASE_RELEASED` | no (audit) | `{ runKey, issue, releasedLease }` | A worker lease was released (completion, failure or abort). |
+| `SWARM_RUN_STOPPED` | no (audit) | `{ runKey, stop, action }` | The swarm run recorded a hard stop (`pause_for_human` / `abort`). |
+| `FLEET_BUDGET_EXCEEDED` | no (audit) | `{ runKey, milestone, tokenBudget, spentTokens, action, message }` | The aggregate fleet token ledger exceeded the resolved fleet budget. |
 
-Audit-only events (`GATE_REPORT`, `REFUTATION`, `FAILOVER`, `REFUSED`) never change
-replayed state, even if a payload unexpectedly carries a `snapshot`.
+Audit-only events (`GATE_REPORT`, `REFUTATION`, `FAILOVER`, `REFUSED`,
+`SWARM_RUN_STARTED`, `SWARM_ISSUE_DISPATCHED`, `SWARM_ISSUE_COMPLETED`,
+`SWARM_ISSUE_FAILED`, `SWARM_LEASE_ACQUIRED`, `SWARM_LEASE_HEARTBEAT`,
+`SWARM_LEASE_RECLAIMED`, `SWARM_LEASE_RELEASED`, `SWARM_RUN_STOPPED`,
+`FLEET_BUDGET_EXCEEDED`) never change replayed state, even if a payload
+unexpectedly carries a `snapshot`.
 
 ## 3. Canonical JSON and hashing
 
@@ -192,3 +206,23 @@ fixture:
 5. Consumers must tolerate unknown future `type` values (ignoring them for
    replay unless they carry `payload.snapshot`) and must fail closed on an
    unsupported `schema_version`.
+
+## 9. Swarm event stream
+
+The swarm coordinator (issue #612) appends its fleet events to the schema-v1
+ledger configured by `phase.execution.eventsFile` (default
+`.codeloop/swarm.events.jsonl`), with actor `cli:swarm`. The stream uses the
+same `FileEventLedger` append protocol and derives its head anchor and lock
+beside the ledger:
+
+- ledger: `<workspace>/<eventsFile>` (default `.codeloop/swarm.events.jsonl`)
+- head anchor: `.codeloop/swarm.events.head.json`
+- lock: `.codeloop/swarm.events.jsonl.lock`
+
+The producer adapter is `src/infrastructure/file-swarm-repository.ts`
+(`FileSwarmEventStream`), wrapped by `FileSwarmArtifactsFactory`.
+`codeloop verify` includes the configured swarm events ledger whenever the file
+exists, so editing or deleting a line exits non-zero naming the first bad
+`seq`. Swarm events are audit-only: replaying them never changes derived task
+state, and the #604 per-issue token ledgers remain owned by the single-run
+breaker.

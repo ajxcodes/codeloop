@@ -155,6 +155,34 @@ For a multi-issue phase, declare `.codeloop/phases/<id>.json` (see
    definition; prompts, checkpoints, comments and reports redact tokens and
    configured patterns.
 
+## Swarm Execution & Fleet Budget
+
+`phase.execution` in `.codeloop/config.json` configures the concurrent execution
+mode shared by `codeloop swarm <milestone>` and
+`codeloop phase run <phaseId> [--mode serial|swarm|hybrid]`:
+
+- `mode` (`serial | swarm | hybrid`), `maxConcurrentIssues`, and
+  `maxConcurrentSubagents` (never above `circuitBreakers.maxConcurrentSubagents`).
+- `tokenBudget` (null falls back to `circuitBreakers.tokenBudgetThreshold`) is a
+  fleet cap over the sum of per-issue #604 task token ledgers; exhaustion stops
+  new dispatches and appends `FLEET_BUDGET_EXCEEDED` (one event per exhaustion
+  transition). `onBudgetExhausted` is
+  `stop_new_dispatches | pause_for_human | abort`.
+- `leaseTtlSeconds` / `heartbeatSeconds` drive `StageLease` worker leases with
+  heartbeat renewal and expired-lease reclaim.
+- `eventsFile` defaults to `.codeloop/swarm.events.jsonl`; events use the shared
+  schema-v1 envelope and are verified by `codeloop verify`.
+- `checkpointRoot` defaults to `.codeloop/swarm` and holds run-level
+  `run.json` plus per-issue `issues/<issue>.json`; task checkpoints stay at
+  `.agyloop/tasks/<issue>.json` and worktrees at `.worktrees/<issue>`.
+- `waves` are ordered concurrency batches and `serialGroups` are mutual-exclusion
+  sets. Dependencies (`Depends on #n`, `Blocked by:`, `Requires #n`) are hard
+  barriers; merges/sync stay serialized in queue order (`mergeCandidate`).
+
+`codeloop swarm <milestone> --json` and `codeloop phase run <phaseId> --json`
+emit one ANSI-free document (`dryRun`, `dispatched`, `budget`, `eventsFile`,
+`checkpointPath`); `--dry-run` writes nothing and lists `wouldWrite`.
+
 ## Gate Pause Recovery
 
 `next` **reports** a pause; the command that **answers** the gate clears it.

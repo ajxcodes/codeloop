@@ -130,6 +130,72 @@ directive, so the phase layer can never contradict `codeloop next --issue N --js
 or invent a completed stage. Repeated calls are idempotent; `--dry-run` performs
 zero writes and lists suppressed writes in `wouldWrite`.
 
+## Phase execution modes
+
+A phase can execute its ordered issues one at a time (`serial`, the default),
+concurrently (`swarm`), or with ordered wave/hybrid batches (`hybrid`). The
+execution mode lives in `.codeloop/config.json`:
+
+```json
+{
+  "phase": {
+    "execution": {
+      "mode": "swarm",
+      "maxConcurrentIssues": 2,
+      "maxConcurrentSubagents": 4,
+      "tokenBudget": null,
+      "onBudgetExhausted": "stop_new_dispatches",
+      "leaseTtlSeconds": 900,
+      "heartbeatSeconds": 30,
+      "eventsFile": ".codeloop/swarm.events.jsonl",
+      "checkpointRoot": ".codeloop/swarm",
+      "waves": [],
+      "serialGroups": []
+    }
+  }
+}
+```
+
+- `mode` is `serial | swarm | hybrid`; `serial` forces one issue at a time.
+- `maxConcurrentIssues` bounds concurrent dispatches; `maxConcurrentSubagents`
+  must not exceed `circuitBreakers.maxConcurrentSubagents`.
+- `tokenBudget: null` falls back to `circuitBreakers.tokenBudgetThreshold`.
+  The governor aggregates every queue issue's existing #604 task token ledger
+  and, on exhaustion, halts new dispatches and records a
+  `FLEET_BUDGET_EXCEEDED` event. `onBudgetExhausted` is
+  `stop_new_dispatches | pause_for_human | abort` (default drains in-flight work
+  and dispatches nothing new).
+- `leaseTtlSeconds` / `heartbeatSeconds` drive worker dispatch leases
+  (`StageLease`); a pending launch renews its lease on the heartbeat timer and
+  an expired lease is reclaimed and re-dispatched with an incremented attempt.
+- `waves` are ordered concurrency batches; `serialGroups` are mutual-exclusion
+  sets. Dependencies parsed from issue bodies (`Depends on #n`, `Blocked by: #n`,
+  `Requires #n`) are hard barriers.
+- `eventsFile` receives schema-v1 hash-chained events (see
+  `docs/event-ledger.md` §9) and `checkpointRoot` holds per-run, per-issue
+  worker checkpoints (`.codeloop/swarm/<runKey>/run.json` and
+  `issues/<issue>.json`). Per-issue task checkpoints stay at
+  `.agyloop/tasks/<issue>.json` and isolated worktrees at `.worktrees/<issue>`.
+
+Run the concurrent execution layer with:
+
+```bash
+codeloop swarm <milestone> [--mode serial|swarm|hybrid] [--dry-run] [--json]
+codeloop phase run <phaseId> [--mode serial|swarm|hybrid] [--dry-run] [--json]
+```
+
+`codeloop swarm <milestone>` resolves the milestone's dependency-ready issues
+(ascending issue order by default) and dispatches up to the configured
+concurrency; `codeloop phase run <phaseId>` uses the phase definition's ordered
+issues, collector/base branches and configured mode. Every dispatched issue gets
+a distinct worktree, task checkpoint, swarm worker checkpoint and lease id.
+Implementation is concurrent, while merges / `sync` / issue-close verification
+remain serialized in queue order: the result exposes only the earliest completed
+queue issue as `mergeCandidate` once every earlier issue is closed/merged/synced.
+`--json` emits one ANSI-free document containing `dryRun`, `dispatched`,
+`budget`, `eventsFile` and `checkpointPath`; `--dry-run` computes the schedule
+and `wouldWrite` list with zero writes and no worker launches.
+
 ## CLI commands
 
 | Command | Writes? | Notes |
@@ -138,6 +204,8 @@ zero writes and lists suppressed writes in `wouldWrite`.
 | `codeloop phase status <phaseId> [--json]` | no | Single JSON document includes `dryRun: false` |
 | `codeloop phase next <phaseId> [--json] [--dry-run]` | mechanical | Emits `actionType` (`start_issue`, `resume_issue`, `await_checks`, `merge_pr`, `sync_issue`, `release`, `merge_release`, `verify_release`, `await_tag`, `post_release`, `complete`, `blocked`, `human_gate`), `actionable`, optional `retryAfterSeconds`/`humanGate` |
 | `codeloop phase prompt <definition> [--out <path>] [--dry-run]` | only explicit `--out` on real run | stdout by default; deterministic; redacted |
+| `codeloop phase run <phaseId> [--mode serial\|swarm\|hybrid] [--json] [--dry-run]` | swarm checkpoints + worktrees | Dispatches the phase's ordered issues through the swarm coordinator; mode defaults to `phase.execution.mode` |
+| `codeloop swarm <milestone> [--mode serial\|swarm\|hybrid] [--json] [--dry-run]` | swarm checkpoints + worktrees | Concurrent milestone dispatcher; `--json` one document; honors fleet budget and appends schema-v1 events |
 | `codeloop phase merge <phaseId>` | PR merge + checkpoint | Requires green checks (or configured `allowNoChecks`), matching head SHA/base/head and configured method |
 | `codeloop phase sync <phaseId>` | collector + closure + umbrella | Fast-forwards, runs `codeloop sync`, verifies close, idempotent progress comment marker |
 | `codeloop phase release <phaseId>` | release PR + checkpoint | Requires all ordered issues closed; validates expected label before label/PR writes |

@@ -238,6 +238,12 @@ export const COMMAND_PHASE = 'phase' as const;
 /** Event ledger integrity + cache rebuild commands (issue #595). */
 export const COMMAND_VERIFY = 'verify' as const;
 
+/** Multi-issue concurrent swarm orchestration (issue #612). */
+export const COMMAND_SWARM = 'swarm' as const;
+
+/** Phase execution mode override (issue #612). */
+export const FLAG_MODE = '--mode' as const;
+
 export const COMMAND_REBUILD_STATE = 'rebuild-state' as const;
 
 /** Per-stage token usage ingestion for task checkpoints (issue #604). */
@@ -433,6 +439,7 @@ export const CLI_COMMANDS = Object.freeze({
   SYNC: COMMAND_SYNC,
   PHASE: COMMAND_PHASE,
   VERIFY: COMMAND_VERIFY,
+  SWARM: COMMAND_SWARM,
   REBUILD_STATE: COMMAND_REBUILD_STATE,
   USAGE: COMMAND_USAGE,
   INGEST: COMMAND_INGEST,

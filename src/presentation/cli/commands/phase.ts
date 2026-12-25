@@ -28,6 +28,7 @@ import {
   PhaseRecordCheckUseCase,
   PhaseResetUseCase,
   PhaseResumeUseCase,
+  loadDefinitionOrThrow,
   SyncUseCase,
   type PhaseMechanicalResult,
   type PhaseNextResult,
@@ -44,6 +45,8 @@ import {
 import type { CliCommandContext } from '../context';
 import type { PhaseIssueDirectiveReader } from '../../../application';
 import { createPhaseIssueDirectiveReader } from '../next-action-factory';
+import { executeSwarmAndRender } from './swarm';
+import type { SwarmExecutionMode as PhaseRunMode } from '../../../domain';
 
 const PHASE_USAGE = [
   'Usage: codeloop phase <subcommand> [args] [--dry-run] [--json]',
@@ -53,6 +56,7 @@ const PHASE_USAGE = [
   '  status <phaseId> [--json]          Read-only phase status (step, issues, PR/checks, release, smoke, stop)',
   '  next <phaseId> [--json] [--dry-run] Next actionable phase directive (resumable, idempotent)',
   '  prompt <definition> [--out <path>] Render the deterministic orchestrator prompt',
+  '  run <phaseId> [--mode serial|swarm|hybrid] Execute ordered issues through the swarm coordinator (default mode from config)',
   '  sync <phaseId>                     Fast-forward collector, run codeloop sync, verify closure, update umbrella',
   '  merge <phaseId>                    Merge the active issue PR with the configured method',
   '  release <phaseId>                  Prepare the milestone release PR with the expected SemVer label',
@@ -281,6 +285,27 @@ export async function runPhaseCommand(cliContext: CliCommandContext): Promise<nu
         });
         renderPrompt(result, options.outPath);
         return 0;
+      }
+      else if (subcommand === 'run') {
+        const phaseId = args[0];
+        if (!phaseId) {
+          console.error(`✗ 'phase run' requires a phase id.`);
+          return 1;
+        }
+        const { definition } = await loadDefinitionOrThrow(
+          definitionRepository,
+          phaseId,
+          workspaceDir
+        );
+        return await executeSwarmAndRender(cliContext, {
+          milestone:
+            definition.milestone.title ?? String(definition.milestone.number ?? ''),
+          phaseId: definition.id,
+          queueOrder: definition.issues.map((issue) => issue.number),
+          collectorBranch: definition.collectorBranch,
+          baseBranch: definition.baseBranch,
+          ...(options.mode ? { mode: options.mode as PhaseRunMode } : {})
+        });
       }
       else if (subcommand === 'merge') {
         const phaseId = args[0];

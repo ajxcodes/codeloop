@@ -1,4 +1,4 @@
-import { COMMAND_INIT, COMMAND_RESUME, COMMAND_HALT, COMMAND_GATE_REPORT, COMMAND_DEVIATION, COMMAND_REVIEW, COMMAND_SYNC, COMMAND_VERIFY, COMMAND_REBUILD_STATE, COMMAND_USAGE, COMMAND_INGEST, COMMAND_INTERVIEW, COMMAND_LEASE, COMMAND_MIGRATE_ISSUE, COMMAND_OPENCODE, COMMAND_PHASE, COMMAND_MCP, COMMAND_ETHER, EXIT_CODE_FAILURE } from '../../domain';
+import { COMMAND_INIT, COMMAND_RESUME, COMMAND_HALT, COMMAND_GATE_REPORT, COMMAND_DEVIATION, COMMAND_REVIEW, COMMAND_SYNC, COMMAND_VERIFY, COMMAND_REBUILD_STATE, COMMAND_USAGE, COMMAND_INGEST, COMMAND_INTERVIEW, COMMAND_LEASE, COMMAND_MIGRATE_ISSUE, COMMAND_OPENCODE, COMMAND_PHASE, COMMAND_MCP, COMMAND_ETHER, COMMAND_SWARM, EXIT_CODE_FAILURE } from '../../domain';
 import type { CliCommandContext } from './context';
 import { runInitCommand, runNextCommand, runResetCommand, runResumeCommand, runHaltCommand, runAbortCommand, runTransitionCommand, runDefaultCommand } from './commands/lifecycle';
 import { runBranchInfoCommand, runStatusCommand, runConfigCommand, runModelsCommand } from './commands/inspection';
@@ -17,6 +17,7 @@ import { runMigrateIssueCommand } from './commands/migration';
 import { runYoloCommand } from './commands/yolo';
 import { runOpencodeCommand } from './commands/opencode';
 import { runPhaseCommand } from './commands/phase';
+import { runSwarmCommand } from './commands/swarm';
 import { runLeaseCommand } from './commands/lease';
 import { runMcpCommand } from './commands/mcp';
 import { runEtherCommand } from './commands/ether';
@@ -172,6 +173,10 @@ export async function dispatch(ctx: CliCommandContext): Promise<number> {
 
     case COMMAND_PHASE: {
       return await runPhaseCommand(ctx);
+    }
+
+    case COMMAND_SWARM: {
+      return await runSwarmCommand(ctx);
     }
 
     case COMMAND_MCP: {
