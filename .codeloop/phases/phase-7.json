@@ -7,7 +7,7 @@
   "milestone": { "title": "Phase 7: Sovereign Swarm" },
   "label": "phase:7",
   "umbrellaIssue": 617,
-  "excludedIssues": [618],
+  "excludedIssues": [618, 627],
   "issues": [
     {
       "number": 609,
