@@ -26,8 +26,7 @@ import { resolveWorktree } from './worktree-policy';
 import { runCommitMode } from './modes/commit-mode';
 import { runYoloMode } from './modes/yolo-mode';
 import { runStandardMode } from './modes/standard-mode';
-import { rollbackRefusedNewCheckpoint } from './checkpoint-writes';
-import { persistCheckpoint } from './checkpoint-writes';
+import { rollbackRefusedNewCheckpoint, persistCheckpoint, applyCleanRoomPolicy } from './checkpoint-writes';
 import { assessTokenBudget, CB_BREAKER_TOKEN_BUDGET } from '../token-budget-breaker';
 import type { EtherSandboxService } from '../ether-sandbox-service';
 
@@ -326,6 +325,7 @@ export class RunLifecycleUseCase {
       }
     }
 
+    await applyCleanRoomPolicy(this, sm, params.cleanRoom, params.dryRun);
     // Advisory (never blocking) for a pause that was already persisted before this
     // run. This is the single chokepoint every mode flows through, so one check
     // covers `plan`, `implement`, `yolo`, `commit` and the default loop.

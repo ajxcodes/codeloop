@@ -193,7 +193,8 @@ export function buildBlankPlanPlannerDirective(runner: GetNextActionRunner,
     workspaceDir: cwd,
     config,
     planDir: sm.planDir,
-    planPath: planPath || undefined
+    planPath: planPath || undefined,
+    cleanRoom: sm.cleanRoom
   });
 
   const invocationPayload: SubagentInvocationPayload = {

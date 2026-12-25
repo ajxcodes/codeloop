@@ -223,7 +223,9 @@ export async function runReviewCommand(cliContext: CliCommandContext): Promise<n
         nonActionableFindings: result.nonActionableFindings,
         refutations: result.refutations,
         // Issue #432: the current run's AC evidence (always present).
-        acEvidence: result.acEvidence
+        acEvidence: result.acEvidence,
+        // Issue #614: reviewer-reported clean-room violations (always present).
+        cleanRoomViolations: result.cleanRoomViolations
       };
       if (dryRun) {
         payload.previousStage = result.previousStage ?? result.currentStage;
@@ -268,6 +270,9 @@ export async function runReviewCommand(cliContext: CliCommandContext): Promise<n
     }
     console.log(`Verdict Source : ${result.reviewSource ?? 'unknown'}`);
     console.log(`Critique Verified : ${result.critiqueVerified}`);
+    if (result.cleanRoomViolations.length > 0) {
+      console.log(`Clean Room Violations : ${result.cleanRoomViolations.length}`);
+    }
     if (reviewOutputSource) {
       console.log(`Verdict Input  : ${reviewOutputSource}`);
     }

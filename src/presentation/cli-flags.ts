@@ -71,6 +71,9 @@ import {
   FLAG_ANSWERS_FILE,
   FLAG_ANSWERS_STDIN,
   FLAG_MODE,
+  FLAG_CLEAN_ROOM,
+  FLAG_CLEAN_ROOM_ALLOW,
+  FLAG_CLEAN_ROOM_FORBID,
   SWARM_EXECUTION_MODES
 } from '../domain';
 
@@ -161,7 +164,10 @@ export const KNOWN_LONG_FLAGS: readonly string[] = Object.freeze([
   '--workspace-dir',
   FLAG_WORKTREE,
   FLAG_YES,
-  FLAG_YOLO
+  FLAG_YOLO,
+  FLAG_CLEAN_ROOM,
+  FLAG_CLEAN_ROOM_ALLOW,
+  FLAG_CLEAN_ROOM_FORBID
 ]);
 
 /** Every short flag this build recognises (8 entries). */
@@ -206,6 +212,72 @@ export const COMMANDS_ACCEPTING_PLAN_INPUT: readonly string[] = Object.freeze([
   COMMAND_YOLO,
   '(default)'
 ]);
+
+/** Commands that execute a task and may carry a clean-room policy (issue #614). */
+export const COMMANDS_ACCEPTING_CLEAN_ROOM: readonly string[] = Object.freeze([
+  COMMAND_PLAN,
+  COMMAND_IMPLEMENT,
+  COMMAND_YOLO,
+  '(default)'
+]);
+
+/**
+ * Refuses clean-room flags outside the task-executing commands, list flags
+ * without `--clean-room`, `--clean-room` without both lists, and any
+ * present-but-valueless list flag (issue #614).
+ */
+export function validateCleanRoomFlagScope(subject: {
+  readonly command: string | null;
+  readonly cleanRoom: boolean;
+  readonly cleanRoomAllowRequested: boolean;
+  readonly cleanRoomForbidRequested: boolean;
+  readonly allowedInputs: readonly string[];
+  readonly forbiddenPaths: readonly string[];
+  readonly valuelessFlags: readonly string[];
+}): readonly string[] {
+  const key = subject.command === null ? '(default)' : subject.command;
+  const lines: string[] = [];
+  const accepted = COMMANDS_ACCEPTING_CLEAN_ROOM.filter((c) => c !== '(default)').join('/');
+  const anyRequested =
+    subject.cleanRoom ||
+    subject.cleanRoomAllowRequested ||
+    subject.cleanRoomForbidRequested ||
+    subject.valuelessFlags.length > 0;
+  if (anyRequested && !COMMANDS_ACCEPTING_CLEAN_ROOM.includes(key)) {
+    lines.push(
+      `✗ '${FLAG_CLEAN_ROOM}' is only supported by ${accepted}. Remove the clean-room flags from '${key}'.`
+    );
+    return lines;
+  }
+  if (subject.cleanRoomAllowRequested && !subject.cleanRoom) {
+    lines.push(
+      `✗ '${FLAG_CLEAN_ROOM_ALLOW}' requires '${FLAG_CLEAN_ROOM}'. Add '${FLAG_CLEAN_ROOM}' or remove the flag.`
+    );
+  }
+  if (subject.cleanRoomForbidRequested && !subject.cleanRoom) {
+    lines.push(
+      `✗ '${FLAG_CLEAN_ROOM_FORBID}' requires '${FLAG_CLEAN_ROOM}'. Add '${FLAG_CLEAN_ROOM}' or remove the flag.`
+    );
+  }
+  if (subject.cleanRoom) {
+    if (subject.allowedInputs.length === 0) {
+      lines.push(
+        `✗ '${FLAG_CLEAN_ROOM}' requires at least one '${FLAG_CLEAN_ROOM_ALLOW}' path.`
+      );
+    }
+    if (subject.forbiddenPaths.length === 0) {
+      lines.push(
+        `✗ '${FLAG_CLEAN_ROOM}' requires at least one '${FLAG_CLEAN_ROOM_FORBID}' path.`
+      );
+    }
+  }
+  for (const flag of subject.valuelessFlags) {
+    lines.push(
+      `✗ '${flag}' was provided without a value. Nothing was changed; supply a path (or remove the flag).`
+    );
+  }
+  return lines;
+}
 
 /**
  * Refuses a plan input on a command that does not execute one.

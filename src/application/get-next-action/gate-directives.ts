@@ -158,7 +158,8 @@ export async function buildQualityGateDirective(runner: GetNextActionRunner, ctx
     composition: commandPlan.composition,
     smokeProtocol: verification.smoke,
     planIntegrity: verification.integrity,
-    sandboxHookGuidance
+    sandboxHookGuidance,
+    cleanRoom: sm.cleanRoom
   });
 
   const invocationPayload: SubagentInvocationPayload = {
@@ -260,7 +261,8 @@ export async function buildReviewDirective(runner: GetNextActionRunner, ctx: Sta
     // Issue #432: the verdict is made with the recorded deviations and the
     // plan's out-of-scope declarations in view.
     planDeviations: sm.planDeviations,
-    outOfScope: resolveOutOfScopeDeclarations(runner, sm, cwd, activeIssue)
+    outOfScope: resolveOutOfScopeDeclarations(runner, sm, cwd, activeIssue),
+    cleanRoom: sm.cleanRoom
   });
 
   const invocationPayload: SubagentInvocationPayload = {

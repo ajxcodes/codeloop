@@ -55,13 +55,13 @@ function extractedLongFlags(): Set<string> {
 }
 
 describe('flag vocabulary (#248 Wave 1)', () => {
-  test('T-V1: KNOWN_CLI_FLAGS is frozen, has 83 entries and no duplicates', () => {
+  test('T-V1: KNOWN_CLI_FLAGS is frozen, has 86 entries and no duplicates', () => {
     assert.ok(Object.isFrozen(KNOWN_CLI_FLAGS), 'the union must be frozen');
     assert.ok(Object.isFrozen(KNOWN_LONG_FLAGS), 'the long list must be frozen');
     assert.ok(Object.isFrozen(KNOWN_SHORT_FLAGS), 'the short list must be frozen');
-    assert.strictEqual(KNOWN_LONG_FLAGS.length, 75);
+    assert.strictEqual(KNOWN_LONG_FLAGS.length, 78);
     assert.strictEqual(KNOWN_SHORT_FLAGS.length, 8);
-    assert.strictEqual(KNOWN_CLI_FLAGS.length, 83);
+    assert.strictEqual(KNOWN_CLI_FLAGS.length, 86);
     assert.strictEqual(new Set(KNOWN_CLI_FLAGS).size, KNOWN_CLI_FLAGS.length, 'no duplicates');
   });
 
@@ -117,10 +117,17 @@ describe('flag vocabulary (#248 Wave 1)', () => {
       '--skip-interview',
       '--mode',
       '--answers-file',
-      '--answers-stdin'
+      '--answers-stdin',
+      '--clean-room',
+      '--clean-room-allow',
+      '--clean-room-forbid',
+      '--no-ingest',
+      '--ingest-source',
+      '--ingest-status',
+      '--digest-file'
     ]);
-    // New ingest flags are literal-recognized by the parser, so they are not
-    // in this constant-only set (issue #609).
+    // Clean-room and INGEST flags are recognized by their parser helpers, so
+    // they are listed here rather than in the slice (issues #609, #614).
     for (const flag of KNOWN_LONG_FLAGS) {
       const accounted =
         extracted.has(flag) ||

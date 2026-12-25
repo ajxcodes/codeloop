@@ -48,6 +48,7 @@ import {
   TokenSavingsSummary
 } from '../value-objects/token-usage';
 import { StageLease, StageLeaseSerialized } from '../value-objects/stage-lease';
+import { CleanRoomPolicy, CleanRoomPolicySerialized } from '../value-objects/clean-room-policy';
 import {
   IngestSourceRecord,
   hydrateIngestSourceRecords
@@ -230,6 +231,8 @@ export interface StateMachineSnapshot {
    * (issue #606). OPTIONAL and omitted while zero.
    */
   readonly leaseAbandonCount?: number;
+  /** Per-task clean-room input restriction policy (issue #614); omitted when absent. */
+  readonly cleanRoom?: CleanRoomPolicySerialized | null;
 }
 
 export interface StateStatusSummary {
@@ -308,6 +311,7 @@ export class StateMachine {
   private _specAssumptions: boolean;
   private _activeLease: StageLease | null;
   private _leaseAbandonCount = 0;
+  private _cleanRoom: CleanRoomPolicy | null;
 
   constructor(options: {
     stage?: Stage;
@@ -352,6 +356,7 @@ export class StateMachine {
     specAssumptions?: boolean;
     activeLease?: StageLease | StageLeaseSerialized | null;
     leaseAbandonCount?: number;
+    cleanRoom?: CleanRoomPolicy | CleanRoomPolicySerialized | null;
   } = {}) {
     this._stage = options.stage || new Stage(STAGE_INITIALIZED);
     this._mode = options.mode || MODE_STANDARD;
@@ -447,6 +452,10 @@ export class StateMachine {
       options.leaseAbandonCount >= 0
         ? Math.floor(options.leaseAbandonCount)
         : 0;
+    this._cleanRoom =
+      options.cleanRoom instanceof CleanRoomPolicy
+        ? options.cleanRoom
+        : CleanRoomPolicy.fromJSON(options.cleanRoom ?? null);
 
     if (options.history && options.history.length > 0) {
       this._history = [...options.history];
@@ -558,6 +567,28 @@ export class StateMachine {
   /** The currently active stage lease, or null when none is held (issue #606). */
   public get activeLease(): StageLease | null {
     return this._activeLease;
+  }
+
+  /** The per-task clean-room input restriction policy, or null when absent (issue #614). */
+  public get cleanRoom(): CleanRoomPolicy | null {
+    return this._cleanRoom;
+  }
+
+  /**
+   * Sets or clears the clean-room policy (issue #614). Returns `false` without
+   * bumping `updatedAt` when the policy is already equal; otherwise stores the
+   * policy, bumps `updatedAt`, and returns `true`.
+   */
+  public setCleanRoomPolicy(policy: CleanRoomPolicy | null): boolean {
+    const next = policy ?? null;
+    const unchanged =
+      next === null ? this._cleanRoom === null : next.equals(this._cleanRoom);
+    if (unchanged) {
+      return false;
+    }
+    this._cleanRoom = next;
+    this._updatedAt = new Date().toISOString();
+    return true;
   }
 
   /** How many leases the current stage round has abandoned (issue #606). */
@@ -862,6 +893,28 @@ export class StateMachine {
   public recordImplementationDispatch(): void {
     this._implementationDispatchCount++;
     this._updatedAt = new Date().toISOString();
+  }
+
+  /**
+   * Stamps the latest history entry for `stage` with additional metadata
+   * without appending an entry (issue #614). Used to keep the REVIEW entry's
+   * own metadata in sync with the verdict entry that follows it.
+   */
+  public stampStageMetadata(stage: StageName, metadata: Record<string, unknown>): void {
+    for (let index = this._history.length - 1; index >= 0; index -= 1) {
+      const entry = this._history[index];
+      if (entry.stage !== stage) continue;
+      const now = new Date().toISOString();
+      this._history[index] = Object.freeze({
+        ...entry,
+        metadata: Object.freeze({
+          ...(entry.metadata ?? {}),
+          ...metadata
+        })
+      });
+      this._updatedAt = now;
+      return;
+    }
   }
 
   /**
@@ -1342,6 +1395,7 @@ export class StateMachine {
     this._specAssumptions = false;
     this._activeLease = null;
     this._leaseAbandonCount = 0;
+    this._cleanRoom = null;
     this._updatedAt = now;
     this._history = [
       {
@@ -1457,7 +1511,10 @@ export class StateMachine {
       // Issue #606: written ONLY when present/non-zero, so legacy checkpoints
       // serialize byte-identically until a lease is actually acquired.
       ...(this._activeLease ? { activeLease: this._activeLease.toJSON() } : {}),
-      ...(this._leaseAbandonCount > 0 ? { leaseAbandonCount: this._leaseAbandonCount } : {})
+      ...(this._leaseAbandonCount > 0 ? { leaseAbandonCount: this._leaseAbandonCount } : {}),
+      // Issue #614: written ONLY when a clean-room policy is active, so legacy
+      // checkpoints serialize byte-identically.
+      ...(this._cleanRoom ? { cleanRoom: this._cleanRoom.toJSON() } : {})
     };
   }
 
@@ -1577,7 +1634,9 @@ export class StateMachine {
       // Legacy checkpoints load as no lease / zero abandonments (#606).
       activeLease: snapshot.activeLease ?? null,
       leaseAbandonCount:
-        typeof snapshot.leaseAbandonCount === 'number' ? snapshot.leaseAbandonCount : 0
+        typeof snapshot.leaseAbandonCount === 'number' ? snapshot.leaseAbandonCount : 0,
+      // Malformed/absent clean-room policy loads as null (issue #614).
+      cleanRoom: CleanRoomPolicy.fromJSON(snapshot.cleanRoom)
     });
   }
 

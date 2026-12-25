@@ -40,7 +40,8 @@
     "SWARM_LEASE_RECLAIMED",
     "SWARM_LEASE_RELEASED",
     "SWARM_RUN_STOPPED",
-    "FLEET_BUDGET_EXCEEDED"
+    "FLEET_BUDGET_EXCEEDED",
+    "CLEAN_ROOM_VIOLATION"
   ],
   "audit_only_types": [
     "GATE_REPORT",
@@ -56,7 +57,8 @@
     "SWARM_LEASE_RECLAIMED",
     "SWARM_LEASE_RELEASED",
     "SWARM_RUN_STOPPED",
-    "FLEET_BUDGET_EXCEEDED"
+    "FLEET_BUDGET_EXCEEDED",
+    "CLEAN_ROOM_VIOLATION"
   ],
   "worked_example": {
     "hash_input": "{\"actor\":\"cli:transition\",\"payload\":{\"snapshot\":{\"currentStage\":\"TRIAGE\",\"issue\":595,\"mode\":\"standard\"}},\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"schema_version\":1,\"seq\":1,\"stage\":\"TRIAGE\",\"ts\":\"2026-12-23T00:00:00.000Z\",\"type\":\"INIT\"}",

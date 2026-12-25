@@ -269,6 +269,13 @@ export const FLAG_INGEST_STATUS = '--ingest-status' as const;
 
 export const FLAG_DIGEST_FILE = '--digest-file' as const;
 
+/** Per-task clean-room input restriction flags (issue #614). */
+export const FLAG_CLEAN_ROOM = '--clean-room' as const;
+
+export const FLAG_CLEAN_ROOM_ALLOW = '--clean-room-allow' as const;
+
+export const FLAG_CLEAN_ROOM_FORBID = '--clean-room-forbid' as const;
+
 /** INTERVIEW stage flags (issue #610). */
 export const FLAG_SKIP_INTERVIEW = '--skip-interview' as const;
 

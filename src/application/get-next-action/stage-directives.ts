@@ -308,7 +308,8 @@ export async function buildPlanDirective(runner: GetNextActionRunner, ctx: Stage
     config,
     planDir,
     planPath,
-    ingestDigests: resolveIngestDigests(runner, sm)
+    ingestDigests: resolveIngestDigests(runner, sm),
+    cleanRoom: sm.cleanRoom
   });
 
   const invocationPayload: SubagentInvocationPayload = {

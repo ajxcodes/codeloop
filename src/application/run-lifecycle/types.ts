@@ -1,4 +1,4 @@
-import type { PreFlightCheckResult, EtherPreflightSummary } from '../../domain';
+import type { PreFlightCheckResult, EtherPreflightSummary, CleanRoomPolicy } from '../../domain';
 import type { EtherSandboxService } from '../ether-sandbox-service';
 import type { VisualParityService } from '../visual-parity-service';
 import { ExecutionMode, GateCommandDefinition, StageName, StateMachine, GATE_APPROVAL, GATE_COMMIT, GATE_TRIAGE, GATE_CIRCUIT_BREAKER, WorktreeDescriptor } from '../../domain';
@@ -86,6 +86,12 @@ export interface RunLifecycleParams {
   readonly noIngest?: boolean;
   /** Explicit opt-out of the INTERVIEW gate (issue #610). */
   readonly skipInterview?: boolean;
+  /**
+   * Per-task clean-room input restriction policy (issue #614). Persisted to
+   * the checkpoint and ledger by `RunLifecycleUseCase.execute` before mode
+   * dispatch; absent means no policy.
+   */
+  readonly cleanRoom?: CleanRoomPolicy | null;
   readonly onProgress?: (message: string) => void;
 }
 

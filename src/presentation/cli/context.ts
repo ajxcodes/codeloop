@@ -1,6 +1,6 @@
 import { CliOptions } from './types';
 import { computePromptsAllowed } from './runtime-guards';
-import { FindingRefutation, TaskTokenLedger, resolveHostToolVocabulary } from '../../domain';
+import { FindingRefutation, TaskTokenLedger, resolveHostToolVocabulary, CleanRoomPolicy } from '../../domain';
 import { FileStateRepository, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, CliEtherSandboxGateway, GithubEtherInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace, VcsGatewayFactory, WorkspaceScopedConfigRepository, resolveWorkspaceScope, FileVisualParityAdapter } from '../../infrastructure';
 import type { ResolvedWorkspaceScope } from '../../infrastructure';
 import type { StateRepository, VcsPlatformGateway, ConfigRepository, WorkspacePackageConfig } from '../../ports';
@@ -25,6 +25,8 @@ export interface CliCommandContext {
   readonly stateRoot: string;
   readonly workspacePackage: WorkspacePackageConfig | null;
   readonly workspaceScope: ResolvedWorkspaceScope;
+  /** Resolved clean-room policy for this invocation, or null when disabled (issue #614). */
+  readonly cleanRoomPolicy: CleanRoomPolicy | null;
   readonly promptsAllowed: boolean;
   readonly stateRepo: FileStateRepository;
   readonly githubGateway: VcsPlatformGateway;
@@ -188,6 +190,12 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
   const manageCritiqueUseCase = new ManageCritiqueUseCase(critique, critiqueInstaller);
   const migrationWorkspace = new FileIssueMigrationWorkspace();
   const manageIssueMigrationUseCase = new ManageIssueMigrationUseCase(githubGateway);
+  const cleanRoomPolicy = options.cleanRoom
+    ? CleanRoomPolicy.fromLists({
+        allowedInputs: options.cleanRoomAllowedInputs,
+        forbiddenPaths: options.cleanRoomForbiddenPaths
+      })
+    : null;
 
   return {
     command,
@@ -199,6 +207,7 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
     stateRoot: workspaceScope.stateRoot,
     workspacePackage: workspaceScope.package,
     workspaceScope,
+    cleanRoomPolicy,
     promptsAllowed,
     stateRepo,
     githubGateway,

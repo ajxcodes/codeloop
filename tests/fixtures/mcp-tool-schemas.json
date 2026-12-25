@@ -379,7 +379,10 @@
     "--workspace-dir",
     "--worktree",
     "--yes",
-    "--yolo"
+    "--yolo",
+    "--clean-room",
+    "--clean-room-allow",
+    "--clean-room-forbid"
   ],
   "knownShortFlags": [
     "-h",
@@ -448,7 +451,10 @@
     "--workspace-dir",
     "--worktree",
     "--yes",
-    "--yolo"
+    "--yolo",
+    "--clean-room",
+    "--clean-room-allow",
+    "--clean-room-forbid"
   ],
   "unexposedShortFlags": [
     "-h",

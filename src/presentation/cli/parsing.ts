@@ -1,6 +1,8 @@
 import { ParsedCliArgs, CliOptions } from './types';
 import { consumeInterviewFlag } from './interview-flags';
 import { consumeModeFlag } from './mode-flags';
+import { consumeCleanRoomFlag } from './clean-room-flags';
+import { consumeIngestFlag } from './ingest-flags';
 import { CLI_VERSION, ROOT_BUILD_PROHIBITION_SENTENCE, BASELINE_COMMAND_CWD_CONTRACT, formatTriageActionList, formatTriageActionSideEffects, FLAG_REFUTE, PLAN_DEVIATION_EXAMPLE, PLAN_DEVIATION_PROSE_LABELS, TOKEN_TEST_METRICS, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_VERDICT_FILE, FLAG_REVIEW_OUTPUT, FLAG_VERDICT_STDIN, FLAG_CRITIQUE_REPORT, CRITIQUE_REPORT_STDIN, FLAG_REPORT_FILE, FLAG_REPORT_STDIN, FLAG_DEVIATION_FILE, FLAG_DEVIATION_STDIN, FLAG_ACK, FLAG_REASON, FLAG_USAGE_FILE, REGEX_POSITIONAL_ISSUE_ID, COMMAND_LEASE, LEASE_SUBCOMMAND_STATUS, COMMAND_ETHER, COMMAND_SWARM } from '../../domain';
 
 /**
@@ -138,6 +140,9 @@ Operational Flags:
       --no-worktree  Disable worktree isolation and execute directly in root workspace
       --no-sync      Skip the automatic collector sync before implementation or planning
       --no-ingest    Skip the configured inbound INGEST stage (plan, implement, yolo, default); preserves INITIALIZED -> DISCOVERY/PLAN
+      --clean-room   Enable clean-room input restriction policy for reimplementation tasks (plan, implement, yolo, default)
+      --clean-room-allow <path>  Allowed input path/glob (repeatable; requires --clean-room)
+      --clean-room-forbid <path> Forbidden reference path/glob (repeatable; requires --clean-room)
       --ingest-source <name>  Ingest source name to file a result for (codeloop ingest)
       --ingest-status <status>  Ingest status: COMPLETED | FAILED | SKIPPED (codeloop ingest)
       --digest-file <path|->  Read the distilled digest from a file, or '-' for stdin (codeloop ingest, COMPLETED only)
@@ -323,7 +328,13 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     usageFile: null,
     usageFileRequested: false,
     phaseSubcommand: null,
-    phaseArgs: [], swarmMilestone: null, mode: null, modeRequested: false
+    phaseArgs: [], swarmMilestone: null, mode: null, modeRequested: false,
+    cleanRoom: false,
+    cleanRoomAllowedInputs: [],
+    cleanRoomForbiddenPaths: [],
+    cleanRoomAllowRequested: false,
+    cleanRoomForbidRequested: false,
+    cleanRoomValuelessFlags: []
   };
   const positional: string[] = [];
   // Issue #248: the diagnostic channel for unrecognised tokens. The parser is
@@ -339,6 +350,10 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     if (interviewNext >= 0) { i = interviewNext; continue; }
     const modeNext = consumeModeFlag(args, i, arg, options);
     if (modeNext >= 0) { i = modeNext; continue; }
+    const cleanRoomNext = consumeCleanRoomFlag(args, i, arg, options);
+    if (cleanRoomNext >= 0) { i = cleanRoomNext; continue; }
+    const ingestNext = consumeIngestFlag(args, i, arg, options);
+    if (ingestNext >= 0) { i = ingestNext; continue; }
     if (arg === '--help' || arg === '-h') {
       options.help = true;
     } else if (arg === '--version' || arg === '-v') {
@@ -364,39 +379,6 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
       // before implementation or planning, so neither command waits on a full
       // merged-PR history walk.
       options.noSync = true;
-    } else if (arg === '--no-ingest') {
-      // Issue #609: explicit opt-out of the configured INGEST stage.
-      options.noIngest = true;
-    } else if (arg === '--ingest-source') {
-      options.ingestSourceRequested = true;
-      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
-        options.ingestSource = args[++i];
-      } else {
-        options.ingestSource = null;
-      }
-    } else if (arg.startsWith('--ingest-source=')) {
-      options.ingestSourceRequested = true;
-      options.ingestSource = arg.split('=')[1] || null;
-    } else if (arg === '--ingest-status') {
-      options.ingestStatusRequested = true;
-      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
-        options.ingestStatus = args[++i];
-      } else {
-        options.ingestStatus = null;
-      }
-    } else if (arg.startsWith('--ingest-status=')) {
-      options.ingestStatusRequested = true;
-      options.ingestStatus = arg.split('=')[1] || null;
-    } else if (arg === '--digest-file') {
-      options.digestFileRequested = true;
-      if (i + 1 < args.length && (args[i + 1] === '-' || !args[i + 1].startsWith('-'))) {
-        options.digestFile = args[++i];
-      } else {
-        options.digestFile = null;
-      }
-    } else if (arg.startsWith('--digest-file=')) {
-      options.digestFileRequested = true;
-      options.digestFile = arg.split('=')[1] || null;
     } else if (arg === '--signal-abort') {
       // Issue #542: explicit opt-in to the emergency abort for every signal.
       options.signalAbort = 'abort';

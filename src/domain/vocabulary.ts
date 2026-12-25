@@ -1926,13 +1926,17 @@ export const REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED = 'reviewer-output+critique
 
 export const REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_UNVERIFIABLE = 'reviewer-output+unverifiable-evidence-escalation' as const;
 
+/** Issue #614: the reviewer reported a clean-room forbidden-path violation. */
+export const REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_CLEAN_ROOM = 'reviewer-output+clean-room-violation-escalation' as const;
+
 
 export type ReviewSource =
   | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT)
   | (typeof REVIEW_SOURCE_CRITIQUE_REPORT)
   | (typeof REVIEW_SOURCE_SKIPPED)
   | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED)
-  | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_UNVERIFIABLE);
+  | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_UNVERIFIABLE)
+  | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_CLEAN_ROOM);
 
 
 export const FORGE_GITHUB = 'github' as const;

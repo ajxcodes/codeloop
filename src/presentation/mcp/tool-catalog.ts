@@ -82,7 +82,10 @@ export const MCP_UNEXPOSED_CLI_FLAGS: readonly string[] = Object.freeze([
   '--workspace-dir',
   '--worktree',
   '--yes',
-  '--yolo'
+  '--yolo',
+  '--clean-room',
+  '--clean-room-allow',
+  '--clean-room-forbid'
 ]);
 
 /** Every known short flag is unexposed: MCP tools have no short-flag surface. */

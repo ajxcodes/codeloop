@@ -574,7 +574,7 @@ export async function runTransitionCommand(cliContext: CliCommandContext): Promi
 }
 
 export async function runDefaultCommand(cliContext: CliCommandContext): Promise<number> {
-  const { command, stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed } = cliContext;
+  const { command, stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed, cleanRoomPolicy } = cliContext;
 
   if (command !== null) {
     console.error(`Error: Unknown command "${command}". Run "codeloop --help" for available commands.\n`);
@@ -612,7 +612,8 @@ export async function runDefaultCommand(cliContext: CliCommandContext): Promise<
       noIngest: options.noIngest,
       baseBranch: options.baseBranch || undefined,
       planPath: options.planPath,
-      planDir: options.planDir
+      planDir: options.planDir,
+      cleanRoom: cleanRoomPolicy
     });
     renderEtherPreflight(result.sandboxPreflight);
 

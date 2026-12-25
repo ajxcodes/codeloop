@@ -48,6 +48,9 @@ import {
   REVIEW_SOURCE_SKIPPED,
   REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED,
   REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_UNVERIFIABLE,
+  REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_CLEAN_ROOM,
+  parseCleanRoomViolations,
+  type CleanRoomViolation,
   InvalidTransitionError,
   ReviewerSubagentError,
   RefutationRefusedError,
@@ -265,6 +268,12 @@ export interface RunReviewResult {
    * reviewer reported the block AND something failed verification — AC7).
    */
   readonly acEvidence: RunReviewAcEvidence;
+  /**
+   * Reviewer-reported clean-room violations for THIS round (issue #614).
+   * Always present: `[]` when the task has no clean-room policy, when no
+   * marker was reported, or on the idempotent return.
+   */
+  readonly cleanRoomViolations: readonly CleanRoomViolation[];
   /**
    * True when this call matched a verdict already recorded for the same HEAD
    * at COMMIT and therefore made no mutation (issue #606).
@@ -555,6 +564,45 @@ export function applySpecCriteriaGate(
   });
 }
 
+export interface CleanRoomViolationGateOutcome {
+  readonly verdict: ReviewVerdict;
+  /** True when the input verdict was not already CHANGES_REQUESTED. */
+  readonly escalated: boolean;
+}
+
+/**
+ * Issue #614: any reviewer-reported clean-room violation forces
+ * CHANGES_REQUESTED. Pure so the verdict and the recorded source can never
+ * drift apart; preserves the reviewer's confidence and findings.
+ */
+export function applyCleanRoomViolationGate(
+  verdict: ReviewVerdict,
+  violations: readonly CleanRoomViolation[]
+): CleanRoomViolationGateOutcome {
+  if (!violations || violations.length === 0) {
+    return { verdict, escalated: false };
+  }
+  const criteria = violations.map(
+    (violation) =>
+      `[CLEAN_ROOM_VIOLATION] Forbidden path accessed: ${violation.path} — ${violation.evidence}`
+  );
+  const remediation = violations.map(
+    (violation) =>
+      `Resolve CLEAN_ROOM_VIOLATION for forbidden path "${violation.path}": remove any dependency on it and reimplement from the allowed inputs only.`
+  );
+  return {
+    escalated: !verdict.isChangesRequested(),
+    verdict: new ReviewVerdict({
+      status: VERDICT_CHANGES_REQUESTED,
+      summary: `Review failed: ${violations.length} clean-room violation(s) recorded. ${verdict.summary}`,
+      unfulfilledCriteria: [...verdict.unfulfilledCriteria, ...criteria],
+      remediationGuidance: [...verdict.remediationGuidance, ...remediation],
+      confidenceLevel: verdict.confidenceLevel,
+      findings: verdict.findings
+    })
+  };
+}
+
 export function extractAcceptanceCriteria(planContent: string | null | undefined): readonly string[] {
   if (!planContent || typeof planContent !== 'string') {
     return Object.freeze([]);
@@ -839,6 +887,7 @@ export class RunReviewUseCase {
             autoInstalled: false,
             refutations: Object.freeze([]),
             nonActionableFindings: Object.freeze([]),
+            cleanRoomViolations: Object.freeze([]),
             acEvidence: {
               reported: false,
               measured: false,
@@ -1180,7 +1229,8 @@ export class RunReviewUseCase {
       specCriteria,
       specPath: specPathResolved,
       specHash,
-      config
+      config,
+      cleanRoom: sm.cleanRoom
     });
 
     // Evaluate ReviewVerdict
@@ -1213,6 +1263,24 @@ export class RunReviewUseCase {
         ]
       );
       reviewSource = REVIEW_SOURCE_SKIPPED;
+    }
+
+    // Issue #614: a clean-room violation reported by the reviewer forces
+    // CHANGES_REQUESTED BEFORE the filed-evidence refusal, so an APPROVED
+    // verdict carrying a violation is recorded and escalated rather than
+    // refused for missing AC evidence. Markers are honored only when the
+    // checkpoint carries an active clean-room policy.
+    const reviewerVerdictBeforeCleanRoom = filingPath ? verdict.status : null;
+    const cleanRoomViolations = sm.cleanRoom
+      ? parseCleanRoomViolations(params.reviewOutput)
+      : [];
+    const cleanRoomOutcome = applyCleanRoomViolationGate(verdict, cleanRoomViolations);
+    verdict = cleanRoomOutcome.verdict;
+    if (
+      cleanRoomOutcome.escalated &&
+      reviewSource === REVIEW_SOURCE_REVIEWER_OUTPUT
+    ) {
+      reviewSource = REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_CLEAN_ROOM;
     }
 
     // Two-Tier Invariant Enforcement:
@@ -1264,7 +1332,7 @@ export class RunReviewUseCase {
       console.warn(`[codeloop] Note: ${acEvidence.note}`);
     }
 
-    const reviewerVerdict = filingPath ? verdict.status : null;
+    const reviewerVerdict = reviewerVerdictBeforeCleanRoom;
     // Issue #445 (AC2): a supplied report is evidence only when the provenance
     // sidecar the Tier 1 command published names THIS review's base and HEAD.
     // A report produced by this run is bound by construction (it ran in
@@ -1380,6 +1448,7 @@ export class RunReviewUseCase {
       ...(refutationResolution.applied.length > 0
         ? { reviewRefutations: refutationResolution.applied }
         : {}),
+      ...(cleanRoomViolations.length > 0 ? { cleanRoomViolations } : {}),
       // Issue #432 (Invariant D-3): written ONLY when the reviewer reported the
       // block AND a path failed verification. Nothing else changes shape.
       ...(acEvidence.reported && acEvidence.unverifiable.length > 0
@@ -1412,6 +1481,10 @@ export class RunReviewUseCase {
     };
 
     const durationMs = Date.now() - startTime;
+
+    // Issue #614: keep the REVIEW history entry itself in step with the
+    // recorded verdict metadata (the transition entry below also carries it).
+    sm.stampStageMetadata(STAGE_REVIEW, provenance);
 
     // Enforce State Transitions based on ReviewVerdict
     if (verdict.isApproved()) {
@@ -1468,6 +1541,18 @@ export class RunReviewUseCase {
             actor: 'cli:review',
             stage: sm.currentStage,
             payload: { ...applied }
+          });
+        }
+        for (const violation of cleanRoomViolations) {
+          this.stateRepo.appendEvent({
+            type: 'CLEAN_ROOM_VIOLATION',
+            actor: 'cli:review',
+            stage: sm.currentStage,
+            payload: {
+              path: violation.path,
+              evidence: violation.evidence,
+              issue: activeIssue
+            }
           });
         }
       }
@@ -1563,7 +1648,8 @@ export class RunReviewUseCase {
       autoInstalled,
       refutations: refutationResolution.applied,
       nonActionableFindings,
-      acEvidence
+      acEvidence,
+      cleanRoomViolations
     };
   }
 
