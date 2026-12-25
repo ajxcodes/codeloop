@@ -114,11 +114,11 @@ describe('ingest entry transition (issue #609)', () => {
       ]
     );
 
-    // Feature/skip-discovery entry: INITIALIZED -> INGEST with ingestNextStage PLAN.
+    // Feature/skip-discovery entry: INITIALIZED -> INGEST with ingestNextStage INTERVIEW.
     const planRun = await runPlanning({ ingestConfig: ingestEnabled, skipDiscovery: true });
     assert.strictEqual(planRun.result.stateMachine.currentStage, 'INGEST');
     const planHistory = planRun.saved.history.find((h: any) => h.stage === 'INGEST');
-    assert.strictEqual(planHistory.metadata.ingestNextStage, 'PLAN');
+    assert.strictEqual(planHistory.metadata.ingestNextStage, 'INTERVIEW');
 
     // noIngest preserves bug DISCOVERY entry with no INGEST.
     const noIngestRun = await runPlanning({
@@ -143,7 +143,7 @@ describe('ingest entry transition (issue #609)', () => {
       assert.strictEqual(bug.result.stateMachine.currentStage, 'DISCOVERY');
       assert.ok(!bug.saved.history.some((h: any) => h.stage === 'INGEST'));
       const feature = await runPlanning({ ingestConfig: cfg, skipDiscovery: true });
-      assert.strictEqual(feature.result.stateMachine.currentStage, 'PLAN');
+      assert.strictEqual(feature.result.stateMachine.currentStage, 'INTERVIEW');
       assert.ok(!feature.saved.history.some((h: any) => h.stage === 'INGEST'));
     }
 

@@ -123,6 +123,11 @@ import {
 import { ResolveSubagentUseCase, SubagentDescriptor } from './resolve-subagent';
 import { computeChangeSetDigest, resolveDeliveredChangeSet } from './delivered-change-set';
 import { certifyReviewExit, type CertifiedGateEvidence } from './certify-review-exit';
+import {
+  hashSpecContent,
+  specCriteriaForReview,
+  verifyPlanSpecHash
+} from './interview-contract';
 
 export interface RunReviewParams {
   readonly issue?: number | string | null;
@@ -490,6 +495,64 @@ export function applyTwoTierInvariant(
   }
 
   return { escalatedBy: null, verdict };
+}
+
+/**
+ * Issue #610: deterministic spec-criteria gate. Any SC label not marked `met`
+ * in the reviewer's `AC_EVIDENCE` block (or named as unfulfilled), plus any
+ * recorded spec-hash mismatch, is appended to `UNFULFILLED_AC` so the existing
+ * two-tier invariant escalates an APPROVED verdict to CHANGES_REQUESTED.
+ */
+export function applySpecCriteriaGate(
+  verdict: ReviewVerdict,
+  acReport: AcEvidenceReport,
+  specCriteria: readonly { readonly label: string; readonly text: string }[],
+  hashMismatch: string | null
+): ReviewVerdict {
+  const criteria = [...verdict.unfulfilledCriteria];
+  const remediation = [...verdict.remediationGuidance];
+  const has = (criterion: string): boolean => criteria.some((item) => item.includes(criterion));
+
+  if (hashMismatch) {
+    if (!has(hashMismatch)) {
+      criteria.push(hashMismatch);
+      remediation.push(
+        `Restore spec.md or the plan's recorded - **Spec Hash:** line so the recorded spec hash matches spec.md: ${hashMismatch}`
+      );
+    }
+  }
+
+  const metLabels = new Set(
+    acReport.entries
+      .filter((entry) => entry.status === AC_EVIDENCE_STATUS_MET)
+      .map((entry) => entry.ac)
+  );
+  for (const criterion of specCriteria) {
+    const listed = verdict.unfulfilledCriteria.some(
+      (item) => item.startsWith(criterion.label) || item.includes(`[spec.md] ${criterion.label}:`)
+    );
+    if (metLabels.has(criterion.label) && !listed) continue;
+    const text = `[spec.md] ${criterion.label}: ${criterion.text}`;
+    if (!has(text)) {
+      criteria.push(text);
+      remediation.push(
+        `Meet spec.md criterion ${criterion.label} and cite delivered evidence for ${criterion.label} in AC_EVIDENCE.`
+      );
+    }
+  }
+
+  if (criteria.length === verdict.unfulfilledCriteria.length && remediation.length === verdict.remediationGuidance.length) {
+    return verdict;
+  }
+  const summary = hashMismatch ? `${verdict.summary} ${hashMismatch}` : verdict.summary;
+  return new ReviewVerdict({
+    status: verdict.status,
+    summary,
+    unfulfilledCriteria: criteria,
+    remediationGuidance: remediation,
+    confidenceLevel: verdict.confidenceLevel,
+    findings: verdict.findings
+  });
 }
 
 export function extractAcceptanceCriteria(planContent: string | null | undefined): readonly string[] {
@@ -924,6 +987,10 @@ export class RunReviewUseCase {
     let planContent = '';
     let acceptanceCriteria: readonly string[] = Object.freeze([]);
     let outOfScopeDeclarations: readonly string[] = Object.freeze([]);
+    let specPathResolved: string | null = null;
+    let specHash: string | null = null;
+    let specHashMismatch: string | null = null;
+    let specCriteria: readonly { readonly label: string; readonly text: string }[] = Object.freeze([]);
 
     if (resolvedPlan && resolvedPlan.planPath) {
       try {
@@ -932,6 +999,30 @@ export class RunReviewUseCase {
         outOfScopeDeclarations = extractOutOfScopeDeclarations(planContent);
       } catch {
         // Plan read failure non-fatal, proceed with empty criteria
+      }
+    }
+
+    // Issue #610: resolve spec.md beside the plan and verify the recorded hash.
+    if (typeof this.planGenerator.resolveSpecPath === 'function') {
+      try {
+        const resolvedSpec = this.planGenerator.resolveSpecPath({
+          projectRoot: workspace,
+          issue: activeIssue,
+          planPath: resolvedPlan?.planPath ?? params.planPath,
+          planDir: params.planDir || sm.planDir
+        });
+        if (resolvedSpec) {
+          specPathResolved = resolvedSpec.path;
+          const specContent = this.planGenerator.readPlanDocument(resolvedSpec.path);
+          specHash = hashSpecContent(specContent);
+          const verification = verifyPlanSpecHash(planContent, specContent);
+          if (!verification.ok) {
+            specHashMismatch = `[spec.md] hash mismatch — ${verification.reason}`;
+          }
+          specCriteria = specCriteriaForReview(specContent);
+        }
+      } catch {
+        // Absent/unreadable spec.md leaves the plan-only path unchanged.
       }
     }
 
@@ -1086,6 +1177,9 @@ export class RunReviewUseCase {
       userInstructions: params.userInstructions,
       workspaceDir: workspace,
       outOfScope: outOfScopeDeclarations,
+      specCriteria,
+      specPath: specPathResolved,
+      specHash,
       config
     });
 
@@ -1225,6 +1319,10 @@ export class RunReviewUseCase {
     if (refutationResolution.refusals.length > 0) {
       throw new RefutationRefusedError('review', refutationResolution.refusals);
     }
+
+    // Issue #610: enforce spec.md criteria and the recorded spec hash against
+    // the reviewer's verdict before the two-tier invariant runs.
+    verdict = applySpecCriteriaGate(verdict, acReport, specCriteria, specHashMismatch);
 
     // Issue #349: the exemptions are never silent — the CLI prints this list on
     // stderr (both output modes) and `--json` carries it verbatim.

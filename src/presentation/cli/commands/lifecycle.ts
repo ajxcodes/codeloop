@@ -7,7 +7,7 @@ import { persistedHaltExitCode, lifecycleHaltExitCode } from '../runtime-guards'
 import { InitProjectUseCase, ResetPipelineUseCase, ResumePipelineUseCase, HaltPipelineUseCase, AbortPipelineUseCase, TransitionStageUseCase } from '../../../application';
 import { FileProjectScaffolder, FileGateReportRepository, FileSourceReader } from '../../../infrastructure';
 import { buildGetNextActionUseCase } from '../next-action-factory';
-import { EXIT_CODE_SUCCESS, GATE_CIRCUIT_BREAKER, EXIT_CODE_FAILURE, EXIT_CODE_QUOTA_EXHAUSTED, QUOTA_RESUME_COMMAND, STAGES, StageName, MODE_STANDARD, GATE_APPROVAL, STAGE_APPROVAL, STAGE_INGEST, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_INGEST_PENDING, NOTE_GATES_VACUOUS_STANDARD, VERDICT_SKIPPED, GATE_COMMIT, STAGE_COMMIT, STAGE_COMPLETED, MilestoneSealedError } from '../../../domain';
+import { EXIT_CODE_SUCCESS, GATE_CIRCUIT_BREAKER, EXIT_CODE_FAILURE, EXIT_CODE_QUOTA_EXHAUSTED, QUOTA_RESUME_COMMAND, STAGES, StageName, MODE_STANDARD, GATE_APPROVAL, STAGE_APPROVAL, STAGE_INGEST, STAGE_INTERVIEW, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_INGEST_PENDING, NOTE_INTERVIEW_PENDING, NOTE_GATES_VACUOUS_STANDARD, VERDICT_SKIPPED, GATE_COMMIT, STAGE_COMMIT, STAGE_COMPLETED, MilestoneSealedError } from '../../../domain';
 import { paint } from '../../color-policy';
 import type { CliCommandContext } from '../context';
 
@@ -527,7 +527,8 @@ export async function runTransitionCommand(cliContext: CliCommandContext): Promi
       baseBranch: options.baseBranch,
       issue: issueValue,
       title: options.title,
-      workspaceDir: options.workspaceDir
+      workspaceDir: options.workspaceDir,
+      skipInterview: options.skipInterview
     });
     console.log(
       `${options.dryRun ? '[dry-run] ' : '✓ '}Transitioned to ${formatStageBadge(options.stageArg)}`
@@ -572,6 +573,7 @@ export async function runDefaultCommand(cliContext: CliCommandContext): Promise<
       dryRun: options.dryRun,
       configPath: options.configPath,
       skipDiscovery: options.skipDiscovery,
+      skipInterview: options.skipInterview,
       worktree: options.noWorktree ? false : true,
       noSync: options.noSync,
       noIngest: options.noIngest,
@@ -583,6 +585,11 @@ export async function runDefaultCommand(cliContext: CliCommandContext): Promise<
 
     if (result.currentStage === STAGE_INGEST) {
       console.log(`\n${NOTE_INGEST_PENDING}\n`);
+      return EXIT_CODE_SUCCESS;
+    }
+
+    if (result.currentStage === STAGE_INTERVIEW) {
+      console.log(`\n${NOTE_INTERVIEW_PENDING}\n`);
       return EXIT_CODE_SUCCESS;
     }
 

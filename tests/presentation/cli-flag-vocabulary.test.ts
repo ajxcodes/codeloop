@@ -55,13 +55,13 @@ function extractedLongFlags(): Set<string> {
 }
 
 describe('flag vocabulary (#248 Wave 1)', () => {
-  test('T-V1: KNOWN_CLI_FLAGS is frozen, has 79 entries and no duplicates', () => {
+  test('T-V1: KNOWN_CLI_FLAGS is frozen, has 82 entries and no duplicates', () => {
     assert.ok(Object.isFrozen(KNOWN_CLI_FLAGS), 'the union must be frozen');
     assert.ok(Object.isFrozen(KNOWN_LONG_FLAGS), 'the long list must be frozen');
     assert.ok(Object.isFrozen(KNOWN_SHORT_FLAGS), 'the short list must be frozen');
-    assert.strictEqual(KNOWN_LONG_FLAGS.length, 71);
+    assert.strictEqual(KNOWN_LONG_FLAGS.length, 74);
     assert.strictEqual(KNOWN_SHORT_FLAGS.length, 8);
-    assert.strictEqual(KNOWN_CLI_FLAGS.length, 79);
+    assert.strictEqual(KNOWN_CLI_FLAGS.length, 82);
     assert.strictEqual(new Set(KNOWN_CLI_FLAGS).size, KNOWN_CLI_FLAGS.length, 'no duplicates');
   });
 
@@ -113,7 +113,10 @@ describe('flag vocabulary (#248 Wave 1)', () => {
       '--deviation-file',
       '--deviation-stdin',
       '--ack',
-      '--usage-file'
+      '--usage-file',
+      '--skip-interview',
+      '--answers-file',
+      '--answers-stdin'
     ]);
     // New ingest flags are literal-recognized by the parser, so they are not
     // in this constant-only set (issue #609).

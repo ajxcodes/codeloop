@@ -32,6 +32,9 @@ export const DEFAULT_INGEST_DIGEST_MAX_BYTES = 16 * 1024;
 export const NOTE_INGEST_PENDING =
   'Ingest pending — run `codeloop next` to dispatch configured ingest sources; advance after all sources are COMPLETED or SKIPPED.' as const;
 
+export const NOTE_INTERVIEW_PENDING =
+  'Interview pending — answer the spec questions with `codeloop interview --issue <n> --answers-file <path>` (or `--skip-interview`) before planning.' as const;
+
 export const DEFAULT_INGEST_SYSTEM_PROMPT = `# CodeLoop Context Ingest Operator System Prompt
 You are the **CodeLoop Context Ingest Operator**, an isolated read-only external-context distiller.
 Query ONLY the external source assigned to you in this task. Never mutate files, the repository or VCS state.

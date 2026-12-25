@@ -83,6 +83,8 @@ export interface RunLifecycleParams {
   readonly noSync?: boolean;
   /** Explicit opt-out of configured inbound ingest (issue #609). */
   readonly noIngest?: boolean;
+  /** Explicit opt-out of the INTERVIEW gate (issue #610). */
+  readonly skipInterview?: boolean;
   readonly onProgress?: (message: string) => void;
 }
 

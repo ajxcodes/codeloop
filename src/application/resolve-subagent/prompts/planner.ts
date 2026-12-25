@@ -91,6 +91,19 @@ export function buildPlanningTaskPrompt(deps: PromptBuilderDeps, params: Plannin
     }
   }
 
+  if (params.specPath || params.specHash || (params.specCriteria && params.specCriteria.length > 0)) {
+    prompt += `### Interview Spec (spec.md):\n`;
+    if (params.specPath) prompt += `- **Spec Path:** \`${params.specPath}\`\n`;
+    if (params.specHash) prompt += `- **Spec Hash:** ${params.specHash}\n`;
+    if (params.specCriteria && params.specCriteria.length > 0) {
+      prompt += `- **Spec Criteria:**\n`;
+      params.specCriteria.forEach((criterion, index) => {
+        prompt += `  - SC${index + 1}: ${criterion}\n`;
+      });
+    }
+    prompt += `You MUST preserve the recorded \`- **Spec Hash:** ${params.specHash ?? '<hash>'}\` line in the plan and satisfy every spec.md criterion.\n\n`;
+  }
+
   prompt += `### Expected Output Structure:\n`;
   prompt += `- **Summary & Acceptance Criteria**: Reiterate scope and clear completion criteria.\n`;
   prompt += `- **Architectural Impact**: Detailed breakdown of components, file paths, and potential regression vectors.\n`;

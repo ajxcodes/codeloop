@@ -192,6 +192,18 @@ export function buildReviewerTaskPrompt(deps: PromptBuilderDeps, params: Reviewe
     prompt += `\n`;
   }
 
+  const specCriteria = params.specCriteria ?? [];
+  if (specCriteria.length > 0) {
+    prompt += `### Spec Criteria (spec.md):\n`;
+    if (params.specPath) {
+      prompt += `Spec path: \`${params.specPath}\`${params.specHash ? ` (sha256 ${params.specHash})` : ''}\n\n`;
+    }
+    for (const criterion of specCriteria) {
+      prompt += `- ${criterion.label}: ${criterion.text}\n`;
+    }
+    prompt += `\nAny spec.md criterion not met MUST be named in \`UNFULFILLED_AC\` using its SC label; every SC label must appear in \`AC_EVIDENCE\`.\n\n`;
+  }
+
   prompt += `### Delivered Evidence Contract (${AC_EVIDENCE_MARKER}):\n`;
   prompt += `Evidence must be a path in the DELIVERED change set: a tracked/untracked file in this worktree that appears in \`git diff <base>\` or \`git ls-files --others --exclude-standard\`. An absolute path in the root workspace is NOT evidence, and neither is anything under a gitignored tree (\`artifacts/\`, \`.agyloop/\`).\n`;
   prompt += `${REVIEWER_AC_EVIDENCE_STATUS_CONTRACT}\n`;

@@ -26,6 +26,25 @@ Context)`; raw CLI stdout never reaches downstream prompts. Per-source status is
 surfaced by `codeloop status` (text and `--json`) and the `## Ingest Sources`
 section of `Summary.md`.
 
+## INTERVIEW Stage (`INTERVIEW`)
+
+Features and chores enter `INTERVIEW` after any configured `INGEST` and before
+`PLAN`; bugs keep the `DISCOVERY -> PLAN` RCA route. The stage asks a
+deterministic five-question interview (acceptance criteria, non-goals,
+constraints, risks, definition of done) and persists the result beside the plan
+as `artifacts/plans/<issue>-<slug>/spec.md` with `## Answers` (or
+`## ASSUMPTIONS` in `yolo`) and `## Criteria` (`- **SC1:** …`).
+
+`codeloop next --json` reports `actionType: "human_gate"` at `INTERVIEW` until
+the spec is complete. Record answers non-interactively with `codeloop interview
+--issue <n> --answers-file <path|-> [--json] [--dry-run]` or `--answers-stdin`;
+`codeloop interview --skip-interview` and `codeloop plan --skip-interview`
+bypass the gate without writing `spec.md`. `yolo` writes an `## ASSUMPTIONS`
+section instead of blocking. The plan records `- **Spec Hash:** <sha256>` and
+the Tier 2 reviewer checks delivered evidence against each `SCn` criterion,
+naming every unmet or unverified one in `UNFULFILLED_AC`. `--skip-discovery`
+does not skip `INTERVIEW` unless `--skip-interview` is also passed.
+
 ## Cross-Repo Issue Migration
 
 `codeloop migrate-issue` is the first-class, typed, tested replacement for the

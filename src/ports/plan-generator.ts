@@ -379,6 +379,25 @@ export interface PlanGeneratorPort {
   ): { readonly planDir: string; readonly path: string; readonly created: boolean } | null;
 
   /**
+   * Resolves the persisted INTERVIEW spec.md path inside the canonical plan
+   * directory (issue #610). Optional so existing test doubles stay compatible.
+   */
+  resolveSpecPath?(options: ResolvePlanOptions): { readonly planDir: string; readonly path: string } | null;
+
+  /**
+   * Writes the INTERVIEW spec.md into the canonical plan directory (issue #610).
+   */
+  writeSpecDocument?(
+    options: ResolvePlanOptions & { readonly content: string }
+  ): { readonly planDir: string; readonly path: string; readonly created: boolean } | null;
+
+  /**
+   * Replaces a plan document's content in place (issue #610). Optional so
+   * existing test doubles stay compatible.
+   */
+  writePlanDocument?(planPath: string, content: string): boolean;
+
+  /**
    * Reads the plan document content from disk.
    */
   readPlanDocument(planPath: string): string;

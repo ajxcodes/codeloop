@@ -64,16 +64,16 @@ describe('plan entry stage through the CLI (issue #379)', () => {
     }
   });
 
-  test('PE-CLI2: a feature title still advances to PLAN', async () => {
+  test('PE-CLI2: a feature title enters INTERVIEW before PLAN', async () => {
     const dir = makeSandbox({ initGit: false, dirName: '' }).dir;
     try {
       const run = await runCliInSandboxCanonical(['plan', '--issue', '383', '--title', 'Feature Plan'], { dir: dir, stripAnsi: true });
 
       assert.strictEqual(run.code, 0, run.stderr);
-      assert.match(run.stdout, /Pipeline advanced to \[PLAN\]/, run.stdout);
+      assert.match(run.stdout, /Interview pending/, run.stdout);
       assert.doesNotMatch(run.stdout, /Parked at DISCOVERY/, run.stdout);
       assert.doesNotMatch(run.stdout, /Subagent\s+: discovery/, run.stdout);
-      assert.strictEqual(readTaskState(dir, 383)?.currentStage, 'PLAN');
+      assert.strictEqual(readTaskState(dir, 383)?.currentStage, 'INTERVIEW');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -110,8 +110,8 @@ describe('plan entry stage through the CLI (issue #379)', () => {
         '[Bug] but explicit plan'
       ], { dir: implementationDir, stripAnsi: true });
       assert.strictEqual(implementation.code, 0, implementation.stderr);
-      assert.match(implementation.stdout, /Pipeline advanced to \[PLAN\]/, implementation.stdout);
-      assert.strictEqual(readTaskState(implementationDir, 382)?.currentStage, 'PLAN');
+      assert.match(implementation.stdout, /Interview pending/, implementation.stdout);
+      assert.strictEqual(readTaskState(implementationDir, 382)?.currentStage, 'INTERVIEW');
     } finally {
       fs.rmSync(implementationDir, { recursive: true, force: true });
     }

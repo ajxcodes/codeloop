@@ -277,6 +277,11 @@ const CASES: Record<string, { args: string[]; seed?: (dir: string) => void }> = 
       );
     }
   },
+  // Issue #610: interview is a real JSON surface; skip-interview is a clean fixture.
+  interview: {
+    args: ['interview', '--issue', '910', '--json', '--skip-interview'],
+    seed: (dir) => seedTaskAt(dir, 910, { currentStage: 'INTERVIEW' })
+  },
   // Issue #557: the migration command has no JSON surface.
   'migrate-issue': { args: ['migrate-issue', '--json'] },
   // Issue #595: neither ledger command has a JSON surface.

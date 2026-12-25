@@ -362,7 +362,7 @@ describe('CLI Operational Modes & Flag Parsing', () => {
 
       try {
         process.chdir(tempDir);
-        const exitCode = await runCli(['plan', '--title', 'Feature Plan']);
+        const exitCode = await runCli(['plan', '--title', 'Feature Plan', '--skip-interview']);
         assert.strictEqual(exitCode, 0);
         assert.ok(output.includes(`Pipeline advanced to ${formatStageBadge(STAGE_PLAN)}.`));
       } finally {

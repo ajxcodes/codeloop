@@ -1,12 +1,13 @@
 import { RunLifecycleParams, RunLifecycleResult } from '../types';
 import type { PreFlightCheckResult } from '../../../domain';
-import { StateMachine, MODE_YOLO, STAGE_INITIALIZED, STAGE_INGEST, STAGE_DISCOVERY, STAGE_COMPLETED, STAGE_COMMIT, GATE_COMMIT, withRecordedPauseHint, NOTE_YOLO_PARKED_AT_DISCOVERY, STAGE_PLAN, STAGE_APPROVAL, isPlanContentSubstantive, STAGE_IMPLEMENT, NOTE_YOLO_NO_IMPLEMENTATION_UNMEASURABLE, PLAN_EMPTY_PARK_REPEAT_THRESHOLD, NOTE_YOLO_NO_IMPLEMENTATION_EMPTY_PLAN_REPEAT, NOTE_YOLO_NO_IMPLEMENTATION_EMPTY_PLAN, NOTE_YOLO_NO_IMPLEMENTATION, STAGE_QUALITY_GATE, NOTE_GATES_VACUOUS_YOLO, STAGE_REVIEW, StageName, VERDICT_SKIPPED, STAGE_AWAIT_CI, NOTE_PR_CREATED_WAITING_FOR_CI, NOTE_PR_EXISTS_WAITING_FOR_CI, NOTE_INGEST_PENDING } from '../../../domain';
+import { StateMachine, MODE_YOLO, STAGE_INITIALIZED, STAGE_INGEST, STAGE_DISCOVERY, STAGE_INTERVIEW, STAGE_COMPLETED, STAGE_COMMIT, GATE_COMMIT, withRecordedPauseHint, NOTE_YOLO_PARKED_AT_DISCOVERY, STAGE_PLAN, STAGE_APPROVAL, isPlanContentSubstantive, STAGE_IMPLEMENT, NOTE_YOLO_NO_IMPLEMENTATION_UNMEASURABLE, PLAN_EMPTY_PARK_REPEAT_THRESHOLD, NOTE_YOLO_NO_IMPLEMENTATION_EMPTY_PLAN_REPEAT, NOTE_YOLO_NO_IMPLEMENTATION_EMPTY_PLAN, NOTE_YOLO_NO_IMPLEMENTATION, STAGE_QUALITY_GATE, NOTE_GATES_VACUOUS_YOLO, STAGE_REVIEW, StageName, VERDICT_SKIPPED, STAGE_AWAIT_CI, NOTE_PR_CREATED_WAITING_FOR_CI, NOTE_PR_EXISTS_WAITING_FOR_CI, NOTE_INGEST_PENDING } from '../../../domain';
 import { StartPlanningResult } from '../../start-planning';
 import { StartImplementationResult } from '../../start-implementation';
 import type { LifecycleModeRunner } from '../types';
 import { formatDiscoveryParkMessage } from '../park-advisory';
 import { teardownWorktree } from '../worktree-policy';
 import { persistCheckpoint } from '../checkpoint-writes';
+import { ManageInterviewUseCase } from '../../manage-interview';
 
 /**
  * YOLO mode: unattended fast-path.
@@ -45,7 +46,7 @@ export async function runYoloMode(runner: LifecycleModeRunner,
 
   // In dry-run mode, simulate planning and pipeline progression without modifying disk
   if (params.dryRun) {
-    if (sm.currentStage === STAGE_INITIALIZED || sm.currentStage === STAGE_DISCOVERY) {
+    if (sm.currentStage === STAGE_INITIALIZED || sm.currentStage === STAGE_DISCOVERY || sm.currentStage === STAGE_INTERVIEW) {
       planResult = await runner.startPlanningUseCase.execute({
         mode: sm.mode,
         issue: sm.issue,
@@ -54,6 +55,7 @@ export async function runYoloMode(runner: LifecycleModeRunner,
         dryRun: true,
         configPath: params.configPath,
         skipDiscovery: params.skipDiscovery,
+        skipInterview: params.skipInterview,
         planPath: params.planPath,
         planDir: params.planDir,
         noSync: params.noSync,
@@ -78,7 +80,7 @@ export async function runYoloMode(runner: LifecycleModeRunner,
   }
 
   // A. Planning & Auto-Approval
-  if (sm.currentStage === STAGE_INITIALIZED || sm.currentStage === STAGE_DISCOVERY) {
+  if (sm.currentStage === STAGE_INITIALIZED || sm.currentStage === STAGE_DISCOVERY || sm.currentStage === STAGE_INTERVIEW) {
     planResult = await runner.startPlanningUseCase.execute({
       mode: sm.mode,
       issue: sm.issue,
@@ -87,6 +89,7 @@ export async function runYoloMode(runner: LifecycleModeRunner,
       dryRun: params.dryRun,
       configPath: params.configPath,
       skipDiscovery: params.skipDiscovery,
+      skipInterview: params.skipInterview,
       planPath: params.planPath,
       planDir: params.planDir,
       noSync: params.noSync,
@@ -98,6 +101,36 @@ export async function runYoloMode(runner: LifecycleModeRunner,
     sm = planResult.stateMachine;
     sm.setMode(MODE_YOLO);
     if (!params.dryRun) {
+      await runner.stateRepo.save(sm.toSnapshot());
+    }
+  }
+
+  // Issue #610: yolo must never block at INTERVIEW or provision a worktree
+  // before the ASSUMPTIONS spec advances to PLAN. StartPlanning handles both
+  // fresh and re-entry INTERVIEW; this guard is the fail-safe.
+  if (sm.currentStage === STAGE_INTERVIEW && !params.dryRun) {
+    const supportsSpec =
+      typeof runner.planGenerator.resolveSpecPath === 'function' &&
+      typeof runner.planGenerator.writeSpecDocument === 'function';
+    if (supportsSpec) {
+      const interview = new ManageInterviewUseCase(runner.stateRepo, runner.planGenerator);
+      const recorded = await interview.recordAssumptions({
+        issue: sm.issue,
+        workspaceDir: workspace,
+        title: params.title
+      });
+      if (recorded.success) {
+        const reloaded = await runner.stateRepo.load();
+        if (reloaded) {
+          sm = StateMachine.fromSnapshot(reloaded);
+          sm.setMode(MODE_YOLO);
+        }
+      } else {
+        sm.transition(STAGE_PLAN, { interview: 'assumptions-fallback' });
+        await runner.stateRepo.save(sm.toSnapshot());
+      }
+    } else {
+      sm.transition(STAGE_PLAN, { interview: 'assumptions' });
       await runner.stateRepo.save(sm.toSnapshot());
     }
   }

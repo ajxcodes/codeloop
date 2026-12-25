@@ -13,6 +13,7 @@ import {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   STAGE_INITIALIZED,
   STAGE_DISCOVERY,
+  STAGE_INTERVIEW,
   STAGE_PLAN,
   STAGE_APPROVAL,
   STAGE_IMPLEMENT,
@@ -62,7 +63,9 @@ import {
   HALT_TYPE_MISSING_PLAN_DIR,
   formatGateReportSaveFaultNote,
   formatTransitionRecoveryCommands,
-  PlanBaselineSnapshot
+  PlanBaselineSnapshot,
+  isInterviewSpecAnswered,
+  ValidationError
 } from '../domain';
 import {
   StateRepository,
@@ -111,6 +114,8 @@ export interface TransitionParams {
   readonly baseBranch?: string | null;
   readonly workspaceDir?: string;
   readonly title?: string | null;
+  /** Explicit opt-out of the INTERVIEW gate when leaving INTERVIEW (issue #610). */
+  readonly skipInterview?: boolean;
 }
 
 export class TransitionStageUseCase {
@@ -368,6 +373,42 @@ export class TransitionStageUseCase {
     // every guardrail below, so a rejected target can no longer have created a
     // worktree and a branch on disk. Nothing is persisted until the save below, so
     // the on-disk checkpoint is byte-identical on the failure path either way.
+    // Issue #610: INTERVIEW -> PLAN requires an answered spec.md or an explicit
+    // --skip-interview. A raw transition must never bypass the human gate.
+    if (prevStage === STAGE_INTERVIEW && targetStageStr === STAGE_PLAN) {
+      if (params.skipInterview === true) {
+        transitionMetadata = { ...transitionMetadata, interview: 'skipped' };
+      } else {
+        const workspaceDir = params.workspaceDir || process.cwd();
+        const resolvedSpec =
+          this.planGenerator && typeof this.planGenerator.resolveSpecPath === 'function'
+            ? this.planGenerator.resolveSpecPath({
+                projectRoot: workspaceDir,
+                issue: sm.issue || params.issue,
+                planPath: sm.planPath,
+                planDir: sm.planDir
+              })
+            : null;
+        let specContent: string | null = null;
+        if (resolvedSpec && this.planGenerator) {
+          try {
+            specContent = this.planGenerator.readPlanDocument(resolvedSpec.path);
+          } catch {
+            specContent = null;
+          }
+        }
+        if (!isInterviewSpecAnswered(specContent)) {
+          const interviewIssue = sm.issue || params.issue || null;
+          const issuePart = interviewIssue ? ` --issue ${String(interviewIssue)}` : '';
+          throw new ValidationError(
+            'interview',
+            resolvedSpec?.path ?? null,
+            `Cannot advance from INTERVIEW to PLAN before spec.md is answered. Run \`codeloop interview${issuePart} --answers-file <path>\` (or pass \`--skip-interview\`).`
+          );
+        }
+      }
+    }
+
     sm.transition(params.targetStage, transitionMetadata);
 
     // Issue #575: record the AWAIT_CI entry decision on the exit transition.

@@ -1,4 +1,5 @@
 import { ParsedCliArgs, CliOptions } from './types';
+import { consumeInterviewFlag } from './interview-flags';
 import { CLI_VERSION, ROOT_BUILD_PROHIBITION_SENTENCE, BASELINE_COMMAND_CWD_CONTRACT, formatTriageActionList, formatTriageActionSideEffects, FLAG_REFUTE, PLAN_DEVIATION_EXAMPLE, PLAN_DEVIATION_PROSE_LABELS, TOKEN_TEST_METRICS, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_VERDICT_FILE, FLAG_REVIEW_OUTPUT, FLAG_VERDICT_STDIN, FLAG_CRITIQUE_REPORT, CRITIQUE_REPORT_STDIN, FLAG_REPORT_FILE, FLAG_REPORT_STDIN, FLAG_DEVIATION_FILE, FLAG_DEVIATION_STDIN, FLAG_ACK, FLAG_REASON, FLAG_USAGE_FILE, REGEX_POSITIONAL_ISSUE_ID, COMMAND_LEASE, LEASE_SUBCOMMAND_STATUS, COMMAND_ETHER } from '../../domain';
 
 /**
@@ -90,6 +91,7 @@ Pipeline Management:
   deviation         File a dispatched implementer's PLAN_DEVIATION block (--deviation-file <path|-> | --deviation-stdin), acknowledge one (--ack <id> --reason <text>), or list them; 'transition REVIEW' refuses while one is unacknowledged
   usage             Record per-stage provider token usage (--usage-file <path|->) into the task checkpoint and Summary.md, and enforce the token-budget circuit breaker; supports --json and --dry-run
   ingest             File a per-source INGEST result (--ingest-source <name> --ingest-status COMPLETED|FAILED|SKIPPED --digest-file <path|-> [--reason <text>] [--usage-file <path|->]) into the task checkpoint and Summary.md at INGEST; with no --ingest-source, list reconciled source statuses (--json); supports --dry-run
+  interview          Record INTERVIEW spec answers (--answers-file <path> | --answers-stdin) into artifacts/plans/<issue>-<slug>/spec.md and advance to PLAN, or --skip-interview to bypass the gate; supports --json and --dry-run
   lease [cmd]       Inspect or renew the active stage dispatch lease (status | heartbeat); status is read-only, heartbeat renews an unexpired lease (never an expired one)
   mcp                Serve the stdio MCP server (codeloop mcp; newline-delimited JSON-RPC 2.0 on stdin/stdout; tools: next, status, branch-info, triage-list, gate-report, review, deviation; the child CLI inherits AGY_SUBAGENT guardrails)
         Accepted shape for --deviation-file / --deviation-stdin (one block per changed literal):
@@ -137,6 +139,9 @@ Operational Flags:
       --ingest-source <name>  Ingest source name to file a result for (codeloop ingest)
       --ingest-status <status>  Ingest status: COMPLETED | FAILED | SKIPPED (codeloop ingest)
       --digest-file <path|->  Read the distilled digest from a file, or '-' for stdin (codeloop ingest, COMPLETED only)
+      --skip-interview  Explicit opt-in: bypass the INTERVIEW spec gate (plan, yolo, default)
+      --answers-file <path|->  Read INTERVIEW answers JSON from a file, or '-' for stdin (codeloop interview)
+      --answers-stdin  Read INTERVIEW answers JSON from stdin (codeloop interview)
       --keep-worktree Keep git worktree after commit completion (prevent auto-teardown)
       --subagents    Prune external Antigravity subagent worktrees (used with worktree prune/clean)
       --all          Include/prune all worktrees (used with worktree list/prune/clean)
@@ -233,6 +238,10 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     worktree: true,
     noWorktree: false,
     noIngest: false,
+    skipInterview: false,
+    answersFile: null,
+    answersFileRequested: false,
+    answersStdin: false,
     ingestSource: null,
     ingestSourceRequested: false,
     ingestStatus: null,
@@ -326,7 +335,8 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
   // occurrences set Requested with null so runTriageCommand refuses loudly.
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-
+    const interviewNext = consumeInterviewFlag(args, i, arg, options);
+    if (interviewNext >= 0) { i = interviewNext; continue; }
     if (arg === '--help' || arg === '-h') {
       options.help = true;
     } else if (arg === '--version' || arg === '-v') {

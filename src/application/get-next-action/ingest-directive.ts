@@ -28,7 +28,7 @@ function ingestNextStage(sm: StageDirectiveContext['sm']): string {
     const entry = sm.history[index];
     if (entry.stage !== STAGE_INGEST) continue;
     const candidate = entry.metadata?.ingestNextStage;
-    if (candidate === 'PLAN' || candidate === STAGE_DISCOVERY) {
+    if (candidate === 'PLAN' || candidate === STAGE_DISCOVERY || candidate === 'INTERVIEW') {
       return candidate;
     }
   }

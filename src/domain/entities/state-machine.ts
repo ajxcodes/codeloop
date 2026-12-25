@@ -7,7 +7,7 @@
  * Pure domain entity: 100% free of filesystem, child processes, or network I/O.
  */
 
-import { StageName, STAGE_INITIALIZED, STAGE_INGEST, STAGE_APPROVAL, STAGE_COMPLETED, STAGE_DISCOVERY, STAGE_PLAN, STAGE_IMPLEMENT, STAGE_REVIEW, STAGE_TRIAGE } from '../lifecycle-stages';
+import { StageName, STAGE_INITIALIZED, STAGE_INGEST, STAGE_APPROVAL, STAGE_COMPLETED, STAGE_DISCOVERY, STAGE_INTERVIEW, STAGE_PLAN, STAGE_IMPLEMENT, STAGE_REVIEW, STAGE_TRIAGE } from '../lifecycle-stages';
 import { ExecutionMode, MODE_PLAN, MODE_STANDARD, EXECUTION_MODES } from '../execution-modes';
 import { STATE_SCHEMA_VERSION, HUMAN_WAIT_GATES } from '../vocabulary';
 import { Stage } from '../value-objects/stage';
@@ -72,6 +72,7 @@ const PLAN_PHASE_STAGES: ReadonlySet<string> = new Set<string>([
   STAGE_INITIALIZED,
   STAGE_INGEST,
   STAGE_DISCOVERY,
+  STAGE_INTERVIEW,
   STAGE_PLAN,
   STAGE_APPROVAL
 ]);
@@ -215,6 +216,10 @@ export interface StateMachineSnapshot {
    * when non-empty, so legacy checkpoints serialize byte-identically.
    */
   readonly ingestSources?: readonly IngestSourceRecord[] | null;
+  /** Persisted INTERVIEW spec reference (issue #610). Optional; omitted when absent. */
+  readonly specPath?: string | null;
+  readonly specHash?: string | null;
+  readonly specAssumptions?: boolean;
   /**
    * The currently active stage dispatch lease (issue #606). OPTIONAL and
    * omitted when absent so legacy checkpoints serialize byte-identically.
@@ -298,6 +303,9 @@ export class StateMachine {
   private _approvedPlanSnapshot: ApprovedPlanSnapshot | null;
   private _tokenLedger: TaskTokenLedger;
   private _ingestSources: IngestSourceRecord[];
+  private _specPath: string | null;
+  private _specHash: string | null;
+  private _specAssumptions: boolean;
   private _activeLease: StageLease | null;
   private _leaseAbandonCount = 0;
 
@@ -339,6 +347,9 @@ export class StateMachine {
     approvedPlanSnapshot?: ApprovedPlanSnapshot | null;
     tokenLedger?: TaskTokenLedger | readonly (StageTokenUsage | StageTokenUsageSerialized | unknown)[] | null;
     ingestSources?: readonly IngestSourceRecord[] | null;
+    specPath?: string | null;
+    specHash?: string | null;
+    specAssumptions?: boolean;
     activeLease?: StageLease | StageLeaseSerialized | null;
     leaseAbandonCount?: number;
   } = {}) {
@@ -425,6 +436,9 @@ export class StateMachine {
         ? new TaskTokenLedger(options.tokenLedger.entries)
         : new TaskTokenLedger(options.tokenLedger ?? null);
     this._ingestSources = hydrateIngestSourceRecords(options.ingestSources);
+    this._specPath = options.specPath && options.specPath.trim() ? options.specPath.trim() : null;
+    this._specHash = options.specHash && options.specHash.trim() ? options.specHash.trim() : null;
+    this._specAssumptions = options.specAssumptions === true;
     // Malformed persisted leases hydrate as null (fail-safe legacy behaviour).
     this._activeLease = StageLease.fromJSON(options.activeLease ?? null);
     this._leaseAbandonCount =
@@ -600,6 +614,33 @@ export class StateMachine {
       next[index] = stored;
       this._ingestSources = next;
     }
+    this._updatedAt = new Date().toISOString();
+  }
+
+  /** The three requested categories of the INTERVIEW spec reference (issue #610). */
+  public get specPath(): string | null {
+    return this._specPath;
+  }
+
+  public get specHash(): string | null {
+    return this._specHash;
+  }
+
+  public get specAssumptions(): boolean {
+    return this._specAssumptions;
+  }
+
+  /** Records the persisted spec.md reference (issue #610). */
+  public recordSpecReference(reference: {
+    readonly path: string | null | undefined;
+    readonly hash: string | null | undefined;
+    readonly assumptions?: boolean;
+  }): void {
+    this._specPath =
+      reference.path && reference.path.trim().length > 0 ? reference.path.trim() : null;
+    this._specHash =
+      reference.hash && reference.hash.trim().length > 0 ? reference.hash.trim() : null;
+    this._specAssumptions = reference.assumptions === true;
     this._updatedAt = new Date().toISOString();
   }
 
@@ -1184,6 +1225,13 @@ export class StateMachine {
     if (target.value === STAGE_INGEST) {
       this._ingestSources = [];
     }
+    // Entering INTERVIEW starts a fresh spec round; a prior spec reference must
+    // never satisfy a new interview (issue #610).
+    if (target.value === STAGE_INTERVIEW) {
+      this._specPath = null;
+      this._specHash = null;
+      this._specAssumptions = false;
+    }
     // Same rule for the two early-stage dispatch records (issue #292): a
     // transition INTO the stage starts a fresh round.
     if (target.value === STAGE_DISCOVERY) {
@@ -1289,6 +1337,9 @@ export class StateMachine {
     this._approvedPlanSnapshot = null;
     this._tokenLedger = new TaskTokenLedger();
     this._ingestSources = [];
+    this._specPath = null;
+    this._specHash = null;
+    this._specAssumptions = false;
     this._activeLease = null;
     this._leaseAbandonCount = 0;
     this._updatedAt = now;
@@ -1398,6 +1449,11 @@ export class StateMachine {
       ...(this._ingestSources.length > 0
         ? { ingestSources: Object.freeze([...this._ingestSources]) }
         : {}),
+      // Issue #610: written ONLY when recorded, so legacy checkpoints stay
+      // byte-identical.
+      ...(this._specPath ? { specPath: this._specPath } : {}),
+      ...(this._specHash ? { specHash: this._specHash } : {}),
+      ...(this._specAssumptions ? { specAssumptions: true } : {}),
       // Issue #606: written ONLY when present/non-zero, so legacy checkpoints
       // serialize byte-identically until a lease is actually acquired.
       ...(this._activeLease ? { activeLease: this._activeLease.toJSON() } : {}),
@@ -1515,6 +1571,9 @@ export class StateMachine {
       // ledger; malformed entries are dropped by the ledger hydrator (#604).
       tokenLedger: snapshot.tokenLedger ?? null,
       ingestSources: snapshot.ingestSources ?? null,
+      specPath: snapshot.specPath ?? null,
+      specHash: snapshot.specHash ?? null,
+      specAssumptions: snapshot.specAssumptions === true,
       // Legacy checkpoints load as no lease / zero abandonments (#606).
       activeLease: snapshot.activeLease ?? null,
       leaseAbandonCount:

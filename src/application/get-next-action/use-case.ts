@@ -3,12 +3,13 @@ import { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGateway, Wo
 import { ResolveSubagentUseCase } from '../resolve-subagent';
 import type { InferBaseBranchUseCase } from '../infer-base-branch';
 import type { ImplementationProbe } from '../detect-implementation-diff';
-import { StateMachine, parseIssueToken, ValidationError, IssueNumber, STAGE_COMPLETED, STAGE_TRIAGE, NOTE_PAUSED_TRIAGE_GATE, GATE_TRIAGE, STAGE_DISCOVERY, NOTE_RESTARTED_FROM_COMPLETED, formatTriageGateEndedNote, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, STAGE_INITIALIZED, STAGE_INGEST, STAGE_PLAN, STAGE_APPROVAL, STAGE_IMPLEMENT, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT, STAGE_AWAIT_CI, NOTE_AWAIT_CI_GATE_TITLE, NOTE_WAITING_FOR_CI_DIRECTIVE_TITLE, StageLease, GATE_CIRCUIT_BREAKER } from '../../domain';
+import { StateMachine, parseIssueToken, ValidationError, IssueNumber, STAGE_COMPLETED, STAGE_TRIAGE, NOTE_PAUSED_TRIAGE_GATE, GATE_TRIAGE, STAGE_DISCOVERY, STAGE_INTERVIEW, NOTE_RESTARTED_FROM_COMPLETED, formatTriageGateEndedNote, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, STAGE_INITIALIZED, STAGE_INGEST, STAGE_PLAN, STAGE_APPROVAL, STAGE_IMPLEMENT, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT, STAGE_AWAIT_CI, NOTE_AWAIT_CI_GATE_TITLE, NOTE_WAITING_FOR_CI_DIRECTIVE_TITLE, StageLease, GATE_CIRCUIT_BREAKER } from '../../domain';
 import { resolveCompletedReentry, resolveTriageReentry } from '../lifecycle-reentry-policy';
 import { findPullRequestOrNull } from './review-context';
 import { detectTriageEvidence } from './review-context';
 import { saveContext } from './discovery-context';
 import { buildIngestDirective } from './ingest-directive';
+import { buildInterviewDirective } from './interview-directive';
 import { buildInitializedDirective } from './stage-directives';
 import { buildDiscoveryDirective } from './stage-directives';
 import { buildPlanDirective } from './stage-directives';
@@ -554,6 +555,11 @@ export class GetNextActionUseCase {
 
       case STAGE_DISCOVERY: {
       directive = await buildDiscoveryDirective(this, ctx);
+      break;
+      }
+
+      case STAGE_INTERVIEW: {
+      directive = buildInterviewDirective(this, ctx);
       break;
       }
 

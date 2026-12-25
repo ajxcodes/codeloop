@@ -9,6 +9,7 @@ const {
   StateMachine,
   STAGE_INITIALIZED,
   STAGE_DISCOVERY,
+  STAGE_INTERVIEW,
   STAGE_PLAN,
   STAGE_APPROVAL,
   STAGE_IMPLEMENT,
@@ -532,10 +533,11 @@ describe('RunLifecycleUseCase & Operational Modes Orchestration', () => {
 
       // Verify StateMachine history contains the full uninterrupted flow
       const history = result.stateMachine.history.map((h: any) => h.stage);
-      // Issue #379: a feature issue enters PLAN directly, so no phantom
-      // DISCOVERY transition appears in the uninterrupted flow.
+      // Issue #379/#610: a feature issue enters INTERVIEW then PLAN, so no
+      // phantom DISCOVERY transition appears in the uninterrupted flow.
       assert.deepStrictEqual(history, [
         STAGE_INITIALIZED,
+        STAGE_INTERVIEW,
         STAGE_PLAN,
         STAGE_IMPLEMENT,
         STAGE_QUALITY_GATE,
@@ -637,7 +639,7 @@ describe('RunLifecycleUseCase & Operational Modes Orchestration', () => {
   });
 
   describe('2. Standard Multi-Step Lifecycle Flow with Human Approval Gates', () => {
-    test('Step 1 (fresh run): runs discovery & planning, scaffolds plan, and halts at PLAN', async () => {
+    test('Step 1 (fresh run): runs discovery & planning, scaffolds plan, and halts at INTERVIEW', async () => {
       const result = await lifecycleUseCase.execute({
         mode: MODE_STANDARD,
         issue: 32,
@@ -645,7 +647,7 @@ describe('RunLifecycleUseCase & Operational Modes Orchestration', () => {
       });
 
       assert.strictEqual(result.success, true);
-      assert.strictEqual(result.currentStage, STAGE_PLAN);
+      assert.strictEqual(result.currentStage, STAGE_INTERVIEW);
       assert.strictEqual(result.pausedAtGate, undefined);
       assert.strictEqual(planGenerator.scaffoldCalls.length, 1);
       assert.strictEqual(result.qualityGateResult, undefined);
@@ -763,7 +765,7 @@ describe('RunLifecycleUseCase & Operational Modes Orchestration', () => {
   });
 
   describe('3. Standalone Operational Modes', () => {
-    test('mode "plan" halts strictly at PLAN gate', async () => {
+    test('mode "plan" halts strictly at INTERVIEW gate before PLAN', async () => {
       const result = await lifecycleUseCase.execute({
         mode: MODE_PLAN,
         issue: 32,
@@ -773,7 +775,7 @@ describe('RunLifecycleUseCase & Operational Modes Orchestration', () => {
 
       assert.strictEqual(result.success, true);
       assert.strictEqual(result.mode, MODE_PLAN);
-      assert.strictEqual(result.currentStage, STAGE_PLAN);
+      assert.strictEqual(result.currentStage, STAGE_INTERVIEW);
       assert.strictEqual(result.pausedAtGate, undefined);
       assert.strictEqual(planGenerator.scaffoldCalls.length, 1);
     });
@@ -848,12 +850,12 @@ describe('RunLifecycleUseCase & Operational Modes Orchestration', () => {
       });
 
       assert.strictEqual(result.success, true);
-      assert.strictEqual(result.currentStage, STAGE_PLAN);
+      assert.strictEqual(result.currentStage, STAGE_INTERVIEW);
       assert.strictEqual(result.pausedAtGate, undefined);
       assert.strictEqual(result.planResult?.discoveryParked, false);
-      assert.strictEqual(result.message, `Pipeline advanced to ${STAGE_PLAN}.`);
+      assert.match(result.message ?? '', /Interview pending/);
       const planEntry = stateRepo.savedSnapshot.history
-        .filter((h: any) => h.stage === STAGE_PLAN)
+        .filter((h: any) => h.stage === STAGE_INTERVIEW)
         .pop();
       assert.strictEqual(planEntry.metadata.entrySource, 'type-override');
       assert.strictEqual(planGenerator.scaffoldCalls.length, 1);
@@ -3465,7 +3467,7 @@ describe('#428 provisioning guard ordering', () => {
     const stdResult = await makeLifecycle(stdManager, stdRepo).execute({ mode: MODE_STANDARD, issue: 32, workspaceDir: WORKSPACE });
     assert.strictEqual(stdManager.assertCalls.length, 0, 'standard planning must not probe');
     assert.strictEqual(stdResult.success, true);
-    assert.strictEqual(stdResult.currentStage, STAGE_PLAN, 'the standard leg must still plan');
+    assert.strictEqual(stdResult.currentStage, STAGE_INTERVIEW, 'the standard leg must still plan to INTERVIEW');
 
     // (e) a finished standard read is a read-only no-op
     const doneRepo = new StateRepositoryDouble(snapshotAt(STAGE_COMPLETED));

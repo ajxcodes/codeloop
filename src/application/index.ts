@@ -68,6 +68,8 @@ export * from './sync';
 export * from './token-budget-breaker';
 export * from './record-token-usage';
 export * from './manage-ingest';
+export * from './interview-contract';
+export * from './manage-interview';
 export * from './summary-token-fields';
 export * from './abort-pipeline';
 export * from './signal-policy';
