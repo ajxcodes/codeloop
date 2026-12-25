@@ -179,7 +179,7 @@ For a multi-issue phase, declare `.codeloop/phases/<id>.json` (see
    definition; prompts, checkpoints, comments and reports redact tokens and
    configured patterns.
 
-## Swarm Execution & Fleet Budget
+## Swarm Execution (`codeloop swarm`) & Fleet Budget
 
 `phase.execution` in `.codeloop/config.json` configures the concurrent execution
 mode shared by `codeloop swarm <milestone>` and
@@ -288,6 +288,16 @@ additively as `ciOutcome` on `next --json`.
 - `await-ci` is root/operator-only (listed in the state-mutating command guard);
   a dispatched subagent cannot tick or inspect-poll it. `--json` is supported by
   `status` and `tick` and refused by `poll`.
+
+## MCP Server (`codeloop mcp`)
+
+`codeloop mcp` runs a stdio Model Context Protocol server speaking
+newline-delimited JSON-RPC 2.0 on stdout only. It advertises exactly seven
+tools (`next`, `status`, `branch-info`, `triage-list`, `gate-report`, `review`,
+`deviation`; `transition` is never exposed) and spawns the workspace's own CLI
+per call, with the child inheriting `AGY_SUBAGENT` guardrails. `--json` and
+`--dry-run` are refused. See [`docs/mcp-server.md`](../../../docs/mcp-server.md)
+for the transport, schema catalog, error codes and `AgentAdapter` contract.
 
 ## Event Ledger, Verify and Rebuild-State
 
