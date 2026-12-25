@@ -6,4 +6,4 @@
  * `prebuild` hook, and `node bin/sync-version.js --check` reports drift without
  * writing. Edit `package.json`, never this file.
  */
-export const CLI_VERSION = '0.7.1' as const;
+export const CLI_VERSION = '0.8.0' as const;
