@@ -61,5 +61,12 @@
       "teardown": true,
       "cloudSignals": true
     }
+  },
+  "visualParity": {
+    "enabled": true,
+    "threshold": 0.98,
+    "baselineDir": "tests/visual/baseline",
+    "captureCommand": "npx playwright screenshot --full-page --viewport-size={width},{height} {url} {output}",
+    "captureTimeoutSeconds": 60
   }
 }

@@ -1,10 +1,10 @@
 import { CliOptions } from './types';
 import { computePromptsAllowed } from './runtime-guards';
 import { FindingRefutation, TaskTokenLedger, resolveHostToolVocabulary } from '../../domain';
-import { FileStateRepository, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, CliEtherSandboxGateway, GithubEtherInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace, VcsGatewayFactory, WorkspaceScopedConfigRepository, resolveWorkspaceScope } from '../../infrastructure';
+import { FileStateRepository, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, CliEtherSandboxGateway, GithubEtherInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace, VcsGatewayFactory, WorkspaceScopedConfigRepository, resolveWorkspaceScope, FileVisualParityAdapter } from '../../infrastructure';
 import type { ResolvedWorkspaceScope } from '../../infrastructure';
 import type { StateRepository, VcsPlatformGateway, ConfigRepository, WorkspacePackageConfig } from '../../ports';
-import { RunLifecycleUseCase, InferBaseBranchUseCase, ManageCritiqueUseCase, ManageIssueMigrationUseCase, EtherSandboxService } from '../../application';
+import { RunLifecycleUseCase, InferBaseBranchUseCase, ManageCritiqueUseCase, ManageIssueMigrationUseCase, EtherSandboxService, VisualParityService } from '../../application';
 import type { AgentRunnerPort, CodeLoopConfig } from '../../ports';
 import type { HostToolVocabulary } from '../../domain';
 
@@ -94,6 +94,9 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
   const planGenerator = new FilePlanGenerator({ packageName: workspaceScope.plansPackage });
   const promptRepo = new FilePromptRepository();
   const commandExecutor = new ProcessCommandExecutor();
+  const visualParityService = new VisualParityService(
+    new FileVisualParityAdapter(commandExecutor)
+  );
   const buildDetector = new FileBuildDetector({ packagePath: workspaceScope.packagePath });
   const standardsRepo = new FileStandardsRepository();
   const critique = new CliCritiqueGateway();
@@ -175,7 +178,8 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
         issue: issueValue ?? null
       }),
       sourceFileReader: new FileSourceReader(),
-      etherSandboxService
+      etherSandboxService,
+      visualParityService
     });
 
   const makeInferBaseBranchUseCase = (repo: StateRepository): InferBaseBranchUseCase =>

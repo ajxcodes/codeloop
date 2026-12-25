@@ -23,6 +23,11 @@ import { GATE_TARGET_RULE_COMMITTED_TREE_ASSERTION, GATE_TARGET_RULE_UNEXECUTABL
 import { MAX_SHELL_WRAPPER_DEPTH, HEADING_QUALITY_GATE_TARGETS, HEADING_QUALITY_GATE_VERIFICATION, HEADING_AUTOMATED_TEST_TARGETS, HEADING_BUILD_LINT_COMMANDS } from '../vocabulary';
 import { MSG_GATE_TARGET_COMMITTED_TREE_ASSERTION, MSG_GATE_TARGET_UNEXECUTABLE_ENTRY, MSG_GATE_TARGET_WORKFLOW_LINT_MISSING } from '../messages';
 import { isManualSmokeTestProtocolTitle } from './smoke-heading';
+import {
+  VISUAL_PARITY_DIRECTIVE_PREFIX,
+  parseVisualParitySpec,
+  type VisualParitySpec
+} from './visual-parity';
 import { HEADING_NUMBER_PREFIX, detectHeading as detectHeadingImpl } from './markdown';
 
 /** One executable target: the command and the plan line it was written on. */
@@ -39,7 +44,9 @@ export type GateTargetRejectionReason =
   /** The first token is not a known runner and is not path-like. */
   | 'unrecognized-command'
   /** An unterminated `\` continuation. */
-  | 'incomplete-continuation';
+  | 'incomplete-continuation'
+  /** A malformed or duplicate `visual-parity:` directive (issue #613). */
+  | 'invalid-visual-parity';
 
 /** A declared entry that was classified as a command and then rejected (#369). */
 export interface GateTargetRejection {
@@ -48,6 +55,8 @@ export interface GateTargetRejection {
   /** 1-based plan line. */
   readonly line: number;
   readonly reason: GateTargetRejectionReason;
+  /** Optional parser detail (issue #613). */
+  readonly detail?: string;
 }
 
 export interface QualityGateTargetsResult {
@@ -66,6 +75,8 @@ export interface QualityGateTargetsResult {
   readonly found: boolean;
   /** 1-based line of the section heading, or 0 when absent. */
   readonly sectionLine: number;
+  /** Optional visual-parity directive spec (issue #613). */
+  readonly visualParity: VisualParitySpec | null;
 }
 
 /** The static-rule vocabulary one finding may carry (#348, #369). */
@@ -560,6 +571,18 @@ function toCommands(candidate: string): CommandResolution | null {
   return { commands: parts };
 }
 
+/** Strips bullet/code wrappers from a line before visual-parity detection. */
+function visualParityCandidateFromBullet(raw: string): string {
+  let candidate = raw.trim();
+  candidate = candidate.replace(BULLET_MARKER, '');
+  candidate = candidate.replace(BOLD_LABEL, '');
+  candidate = candidate.replace(TRAILING_COMMENT, '');
+  candidate = candidate.replace(SHELL_PROMPT, '').trim();
+  const wrapped = /^`([^`]+)`$/.exec(candidate);
+  if (wrapped) candidate = wrapped[1].trim();
+  return candidate;
+}
+
 /**
  * Parses the plan's Quality Gate Targets section.
  *
@@ -576,6 +599,7 @@ export function parseQualityGateTargets(markdown: string): QualityGateTargetsRes
   const unparsed: string[] = [];
   const rejections: GateTargetRejection[] = [];
   const seen = new Set<string>();
+  let visualParity: VisualParitySpec | null = null;
 
   let sectionLine = 0;
   let sectionLevel = 0;
@@ -627,6 +651,39 @@ export function parseQualityGateTargets(markdown: string): QualityGateTargetsRes
     pendingContinuation = null;
   };
 
+  /** Handles one visual-parity directive candidate; returns true when consumed. */
+  const handleVisualParityDirective = (
+    candidate: string,
+    raw: string,
+    line: number
+  ): boolean => {
+    if (!candidate.startsWith(VISUAL_PARITY_DIRECTIVE_PREFIX)) return false;
+    const jsonText = candidate.slice(VISUAL_PARITY_DIRECTIVE_PREFIX.length).trim();
+    const parsed = parseVisualParitySpec(jsonText, line);
+    if (!parsed.ok) {
+      pushUnparsed(raw);
+      rejections.push({
+        entry: candidate,
+        line,
+        reason: 'invalid-visual-parity',
+        detail: parsed.reason
+      });
+      return true;
+    }
+    if (visualParity !== null) {
+      pushUnparsed(raw);
+      rejections.push({
+        entry: candidate,
+        line,
+        reason: 'invalid-visual-parity',
+        detail: 'duplicate visual-parity directive'
+      });
+      return true;
+    }
+    visualParity = parsed.spec;
+    return true;
+  };
+
   const pushFenceLine = (raw: string, line: number): void => {
     const trimmed = raw.trim();
     // A blank line or a shell comment ends a pending continuation: joining
@@ -647,7 +704,9 @@ export function parseQualityGateTargets(markdown: string): QualityGateTargetsRes
     }
 
     pendingContinuation = null;
-    pushCommands(cleanFenceLine(joined), joined, joinedLine);
+    const cleaned = cleanFenceLine(joined);
+    if (handleVisualParityDirective(cleaned, joined, joinedLine)) return;
+    pushCommands(cleaned, joined, joinedLine);
   };
 
   for (let index = 0; index < lines.length; index++) {
@@ -705,6 +764,9 @@ export function parseQualityGateTargets(markdown: string): QualityGateTargetsRes
 
     if (trimmed.length === 0) continue;
 
+    const directiveCandidate = visualParityCandidateFromBullet(line);
+    if (handleVisualParityDirective(directiveCandidate, line, index + 1)) continue;
+
     const bullet = classifyBulletLine(line);
     if (bullet.kind === 'empty') continue;
     if (bullet.kind === 'unparsed') {
@@ -722,7 +784,8 @@ export function parseQualityGateTargets(markdown: string): QualityGateTargetsRes
     unparsed,
     rejections,
     found: targets.length > 0,
-    sectionLine
+    sectionLine,
+    visualParity
   };
 }
 
@@ -828,7 +891,7 @@ export function lintGateTargetRejections(
     index: 0,
     line: rejection.line,
     command: rejection.entry,
-    detail: rejection.reason
+    detail: rejection.detail ?? rejection.reason
   }));
 }
 

@@ -109,7 +109,7 @@ export class RunLifecycleUseCase {
         this.buildDetector,
         resolveSubagentUseCase,
         deps.gateReportRepo,
-        deps.etherSandboxService
+        deps.etherSandboxService, deps.visualParityService
       );
 
     this.runReviewUseCase =

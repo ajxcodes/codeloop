@@ -190,3 +190,6 @@ export const LABEL_CI_WATCH = 'CI Watch' as const;
 export const LABEL_CI_STATUS = 'CI Status' as const;
 
 export const LABEL_TRIAGE_ENTRY = 'Triage Entry' as const;
+
+/** Operator-facing label of the optional visual-parity report block (issue #613). */
+export const LABEL_VISUAL_PARITY = 'Visual Parity' as const;

@@ -152,6 +152,15 @@ export interface SandboxConfig {
   readonly ether?: EtherSandboxConfig;
 }
 
+/** Optional visual-parity quality gate configuration (issue #613). */
+export interface VisualParityConfig {
+  readonly enabled?: boolean;
+  readonly threshold?: number;
+  readonly baselineDir?: string;
+  readonly captureCommand?: string;
+  readonly captureTimeoutSeconds?: number;
+}
+
 /** Raw `phase.execution` surface (issue #612). */
 export interface PhaseExecutionConfig {
   readonly mode?: string;
@@ -185,6 +194,7 @@ export interface CodeLoopConfig {
   readonly ci?: CiConfig;
   readonly routing?: RunnerRoutingConfig;
   readonly sandbox?: SandboxConfig;
+  readonly visualParity?: VisualParityConfig;
   readonly ingest?: IngestConfig;
   readonly workspace?: WorkspaceConfig;
   /** Normalized `phase.execution` configuration (issue #612). */

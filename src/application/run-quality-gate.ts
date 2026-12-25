@@ -94,6 +94,12 @@ import {
   CMD_LABEL_ETHER_SANDBOX,
   formatEtherEvidenceSummary,
   EtherSandboxEvidence,
+  CMD_ID_VISUAL_PARITY,
+  CMD_LABEL_VISUAL_PARITY,
+  LABEL_VISUAL_PARITY,
+  formatVisualParityFailure,
+  formatVisualParitySummary,
+  VisualParityEvidence,
   formatGateTargetContractViolations,
   isLintCommand,
   hasLintCommand,
@@ -140,6 +146,7 @@ import { ResolveSubagentUseCase } from './resolve-subagent';
 import { resolveGateVerification, GateVerification } from './resolve-gate-verification';
 import type { ImplementationDiff } from './detect-implementation-diff';
 import type { EtherSandboxService, EtherGateSandboxStartResult } from './ether-sandbox-service';
+import type { VisualParityService } from './visual-parity-service';
 
 export interface GateCommandReport {
   readonly id: string;
@@ -212,6 +219,8 @@ export interface QualityGateRunResult {
   readonly smokeReport?: GateCommandReport;
   /** Optional additive Ether sandbox evidence (issue #608). */
   readonly sandboxEvidence?: EtherSandboxEvidence;
+  /** Optional additive visual-parity evidence (issue #613). */
+  readonly visualParityEvidence?: VisualParityEvidence;
 }
 
 export class RunQualityGateUseCase {
@@ -229,6 +238,8 @@ export class RunQualityGateUseCase {
   private readonly gateReportRepo?: GateReportRepositoryPort;
   /** Thin Ether sandbox provider integration (issue #608). */
   private readonly etherSandboxService?: EtherSandboxService;
+  /** Optional visual-parity check (issue #613). */
+  private readonly visualParityService?: VisualParityService;
 
   constructor(
     stateRepo: StateRepository,
@@ -238,7 +249,8 @@ export class RunQualityGateUseCase {
     buildDetector?: BuildDetectorPort,
     resolveSubagentUseCase?: ResolveSubagentUseCase,
     gateReportRepo?: GateReportRepositoryPort,
-    etherSandboxService?: EtherSandboxService
+    etherSandboxService?: EtherSandboxService,
+    visualParityService?: VisualParityService
   ) {
     this.stateRepo = stateRepo;
     this.configRepo = configRepo;
@@ -249,6 +261,7 @@ export class RunQualityGateUseCase {
       resolveSubagentUseCase ?? new ResolveSubagentUseCase(configRepo);
     this.gateReportRepo = gateReportRepo;
     this.etherSandboxService = etherSandboxService;
+    this.visualParityService = visualParityService;
   }
 
   public async execute(params: QualityGateRunParams = {}): Promise<QualityGateRunResult> {
@@ -292,6 +305,9 @@ export class RunQualityGateUseCase {
       injectedDiff && injectedDiff.probeError === null && (injectedDiff.measurementError ?? null) === null
         ? injectedDiff
         : null;
+    const changedFiles = measuredDiff
+      ? [...measuredDiff.trackedChangedFiles, ...measuredDiff.untrackedFiles]
+      : [];
     if (measuredDiff && !measuredDiff.hasChanges) {
       return this.buildVacuousResult(sm, measuredDiff);
     }
@@ -390,6 +406,7 @@ export class RunQualityGateUseCase {
     let testsStatus: string = STATUS_PASSED;
     let testsMetricSummary = '';
     let sandboxEvidence: EtherSandboxEvidence | undefined;
+    let visualParityEvidence: VisualParityEvidence | undefined;
 
     const preflightFailure = this.buildPreflightFailure(verification);
     if (preflightFailure) {
@@ -571,6 +588,48 @@ export class RunQualityGateUseCase {
           }
         }
       }
+
+      // 5b-2. Optional visual-parity check (issue #613). Runs after commands
+      // and the smoke protocol pass, still inside the sandbox try/finally so
+      // captures inherit the worktree cwd and Ether env bindings.
+      if (allPassed && verification.visualParity !== null && this.visualParityService) {
+        const evaluation = await this.visualParityService.evaluate({
+          spec: verification.visualParity,
+          config,
+          changedFiles,
+          cwd: executionCwd,
+          timeoutMs,
+          ...(sandboxEnv !== undefined ? { env: sandboxEnv } : {})
+        });
+        if (evaluation.status === 'evaluated') {
+          visualParityEvidence = evaluation.evidence;
+          totalDurationMs += evaluation.durationMs;
+          const visualPassed = evaluation.passed;
+          if (!visualPassed) {
+            allPassed = false;
+          }
+          const widthList = evaluation.evidence.widths.join(', ');
+          reports.push({
+            id: CMD_ID_VISUAL_PARITY,
+            label: CMD_LABEL_VISUAL_PARITY,
+            command: `${CMD_LABEL_VISUAL_PARITY} (widths ${widthList})`,
+            exitCode: visualPassed ? 0 : 1,
+            durationMs: evaluation.durationMs,
+            passed: visualPassed,
+            timedOut: false,
+            ...(visualPassed
+              ? {}
+              : {
+                  failureSnippet: formatVisualParityFailure(
+                    evaluation.evidence,
+                    evaluation.threshold
+                  )
+                }),
+            diagnosticSnippet: null,
+            cwd: executionCwd
+          });
+        }
+      }
         } finally {
           if (sandboxHandle) {
             try {
@@ -720,7 +779,8 @@ export class RunQualityGateUseCase {
             : 'FAILED',
       notRun: [],
       gateRound,
-      sandbox: sandboxEvidence ?? null
+      sandbox: sandboxEvidence ?? null,
+      visualParity: visualParityEvidence ?? null
     });
 
     if (!params.dryRun) {
@@ -802,11 +862,14 @@ export class RunQualityGateUseCase {
     // adds the base-freshness advisory and the unmeasurable-branch warning to
     // the same block. The block is purely additive: when there is nothing to
     // add, the report is byte-identical to what it always was.
-    const summaryReport = this.withSandboxEvidence(
-      injectedDiff
-        ? this.withImplementationEvidence(contractReport, injectedDiff)
-        : contractReport,
-      sandboxEvidence
+    const summaryReport = this.withVisualParityEvidence(
+      this.withSandboxEvidence(
+        injectedDiff
+          ? this.withImplementationEvidence(contractReport, injectedDiff)
+          : contractReport,
+        sandboxEvidence
+      ),
+      visualParityEvidence
     );
 
     return {
@@ -830,7 +893,8 @@ export class RunQualityGateUseCase {
       planIntegrityStatus,
       smokeStatus,
       smokeReport,
-      ...(sandboxEvidence ? { sandboxEvidence } : {})
+      ...(sandboxEvidence ? { sandboxEvidence } : {}),
+      ...(visualParityEvidence ? { visualParityEvidence } : {})
     };
   }
 
@@ -936,6 +1000,31 @@ export class RunQualityGateUseCase {
     ];
     if (evidence.warnings.length > 0) {
       addedLines.push(`  Ether warnings  : ${evidence.warnings.join('; ')}`);
+    }
+    const lines = summaryReport.split('\n');
+    const verdictIndex = lines.findIndex((line) => line.startsWith(LABEL_OVERALL_VERDICT));
+    if (verdictIndex === -1) {
+      return `${summaryReport}\n${addedLines.join('\n')}`;
+    }
+    lines.splice(verdictIndex + 1, 0, ...addedLines);
+    return lines.join('\n');
+  }
+
+  /**
+   * Inserts the additive visual-parity block (issue #613). Returns the report
+   * unchanged when no visual-parity evidence exists, keeping legacy summaries
+   * byte-identical.
+   */
+  private withVisualParityEvidence(
+    summaryReport: string,
+    evidence: VisualParityEvidence | undefined
+  ): string {
+    if (!evidence) return summaryReport;
+    const addedLines = [`${LABEL_VISUAL_PARITY.padEnd(16)}: ${formatVisualParitySummary(evidence).replace(/^Visual Parity:\s*/, '')}`];
+    for (const mismatch of evidence.mismatches) {
+      addedLines.push(
+        `  mismatch        : width=${mismatch.width} x=${mismatch.x} y=${mismatch.y} regionWidth=${mismatch.regionWidth} regionHeight=${mismatch.regionHeight} difference=${mismatch.difference} kind=${mismatch.kind}`
+      );
     }
     const lines = summaryReport.split('\n');
     const verdictIndex = lines.findIndex((line) => line.startsWith(LABEL_OVERALL_VERDICT));
