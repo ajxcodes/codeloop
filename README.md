@@ -226,6 +226,8 @@ codeloop commit --issue 320 --create-pr
 | `codeloop release [branch] [--dry-run]` | Compile deliverable changelog and open a SemVer-labeled (`release:*`) PR to `main` |
 | `codeloop phase <subcommand> [...]` | First-class phase orchestration: `init`, `status`, `next`, `prompt`, `run`, `merge`, `sync`, `release`, `merge-release`, `verify-release`, `post-release`, `record-check`, `reset`, `resume`. `phase status`/`phase next`/`phase run` support `--json`; mutating subcommands support `--dry-run`; `phase prompt` renders one deterministic orchestrator prompt and writes only with explicit `--out`; `phase run <phaseId> [--mode serial\|swarm\|hybrid]` executes ordered issues through the swarm coordinator (mode defaults to `phase.execution.mode`) |
 | `codeloop swarm <milestone> [--mode serial\|swarm\|hybrid] [--json] [--dry-run]` | Concurrent multi-issue swarm coordinator (issue #612): resolves dependency-ready milestone issues, leases and dispatches up to `phase.execution` concurrency into isolated worktrees/checkpoints, aggregates the fleet token budget (`FLEET_BUDGET_EXCEEDED` on exhaustion), and appends schema-v1 events to `.codeloop/swarm.events.jsonl` (verified by `codeloop verify`) |
+| `codeloop verify [--issue <n>]` | Re-walk the append-only event ledger (all scopes or one issue) and exit non-zero naming the first bad `seq`; includes the configured swarm events ledger (see [`docs/event-ledger.md`](docs/event-ledger.md)) |
+| `codeloop rebuild-state [--issue <n>] [--dry-run]` | Derive the `.agyloop/` checkpoint cache from the event ledger and report the rebuilt stage and pause |
 | `codeloop worktree [list\|clean\|prune\|remove <id>]` | Manage isolated `.worktrees/<id>` checkouts (`--prune-stale`, `--subagents`, `--all`) |
 | `codeloop ether [status\|install\|update]` | Manage the Ether sandbox provider (`>= 0.1.5`), checksum-verified managed install, doctor diagnostics, and pre-flight/gate/abort integration ([docs](docs/sandbox-integration.md)) |
 | `codeloop resume [--issue <n>]` | Clear a persisted gate pause (e.g. `CIRCUIT_BREAKER`) and bank human/quota wait duration |
@@ -250,6 +252,12 @@ codeloop commit --issue 320 --create-pr
 - Mechanical commands (`merge`, `sync`, `release`, `merge-release`, `verify-release`, `post-release`, `record-check`, `reset`, `resume`) are idempotent, honor `--dry-run`, fail closed on ambiguity, and never move/delete published tags or use admin/force merge options.
 - Phase checkpoints live in the git-ignored `.agyloop/phases/<workspaceHash12>-<phaseId>.json`, separate from per-issue checkpoints; corrupt state fails closed naming `codeloop phase reset <phaseId>`.
 - Operator-owned: credentials, branch protections, auto-tag workflow, real deploy/smoke commands (declare them in `postRelease.checks`), human approvals, and resolving blocked stops. Do not put secrets in a phase definition; generated prompts, reports and checkpoints redact tokens, credentials, URL secrets and configured `redactPatterns`.
+
+### Milestone Releases & Verification
+
+Milestone releases use three SemVer labels: `release:major` (breaking changes, an `!` commit marker, or `BREAKING CHANGE`), `release:minor` (`feat` commits), and `release:patch` (otherwise), with precedence `major > minor > patch`. `codeloop release` and `codeloop phase release` open the SemVer-labeled PR to `main`; after merge, the main-only pinned `ajxcodes/auto-tag` workflow in `.github/workflows/ci.yml` publishes the tag and GitHub Release and updates the floating tags. Phase 7 targets `0.8.0` / `release:minor` from the `phase/7` collector.
+
+Verification and release mechanics are documented in [`docs/phase-orchestration.md`](docs/phase-orchestration.md), [`docs/event-ledger.md`](docs/event-ledger.md), [`docs/architecture-audit-phase-7.md`](docs/architecture-audit-phase-7.md), and [`docs/mcp-server.md`](docs/mcp-server.md). `codeloop verify` re-walks the task ledgers and the configured swarm events ledger; `codeloop rebuild-state` derives the `.agyloop/` cache from the ledger.
 
 ### Cross-Repo Issue Migration
 

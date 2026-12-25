@@ -335,14 +335,22 @@ export class SwarmCoordinatorUseCase {
         );
       }
 
-      // Reconcile task-completed / closed issues into COMPLETED records.
+      // Reconcile closed issues and task completion of issues already tracked
+      // by this swarm run into COMPLETED records. A fresh swarm run over an
+      // OPEN issue must still dispatch even when a stale local task checkpoint
+      // says COMPLETED (e.g. after a complete lifecycle regression run).
+      const redispatchedCompleted = new Set<number>();
       for (const issue of queue) {
         const snapshot = snapshots.get(issue.number) ?? null;
         const closed = ['CLOSED', 'MERGED', 'SYNCED'].includes(
           (issue.state ?? '').toUpperCase()
         );
         const taskCompleted = snapshot?.currentStage === 'COMPLETED';
-        if (!closed && !taskCompleted) continue;
+        const trackedByRun = records.has(issue.number);
+        if (!closed && !(taskCompleted && trackedByRun)) {
+          if (taskCompleted) redispatchedCompleted.add(issue.number);
+          continue;
+        }
         let record = records.get(issue.number) ?? null;
         if (!record) {
           record = SwarmIssueWorkerRecord.initial({
@@ -643,6 +651,9 @@ export class SwarmCoordinatorUseCase {
         const previous = records.get(issueNumber) ?? null;
         const attempt = (previous?.attempt ?? 0) + 1;
         const snapshot = snapshots.get(issueNumber) ?? null;
+        const eventStage = redispatchedCompleted.has(issueNumber)
+          ? 'UNKNOWN'
+          : snapshot?.currentStage ?? 'UNKNOWN';
         const lease = StageLease.acquire({
           issue: issueNumber,
           stage: snapshot?.currentStage ?? STAGE_INITIALIZED,
@@ -685,7 +696,7 @@ export class SwarmCoordinatorUseCase {
         runRepo.saveIssue(record);
         emit(
           SWARM_EVENT_LEASE_ACQUIRED,
-          snapshot?.currentStage ?? 'UNKNOWN',
+          eventStage,
           {
             runKey,
             issue: issueNumber,
@@ -713,7 +724,7 @@ export class SwarmCoordinatorUseCase {
           attempt,
           lease,
           record,
-          snapshot,
+          snapshot: redispatchedCompleted.has(issueNumber) ? null : snapshot,
           request
         });
       }

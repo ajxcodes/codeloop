@@ -237,6 +237,36 @@ whole prompt passes through `SecretRedactor` (tokens, Bearer headers, URL
 credentials, secret query parameters and configured `redactPatterns`), and no
 secrets are stored in checkpoints, comments, status output or reports.
 
+## Milestone Release & SemVer Workflow
+
+Milestone releases are labeled from the conventional commits between `main`
+and the collector branch:
+
+- `release:major` — breaking changes (`!` marker or `BREAKING CHANGE` footer);
+- `release:minor` — at least one `feat` commit (with no breaking change);
+- `release:patch` — otherwise.
+
+Precedence is `major > minor > patch`. `codeloop release [phaseBranch]` and
+`codeloop phase release <phaseId>` compile the changelog and open the
+SemVer-labeled release PR to `main`. The phase path continues through
+`merge-release` -> `verify-release` -> `post-release`; the expected release
+label is validated before any label or PR write, and published tags are never
+moved or deleted.
+
+After the release PR merges, the `tag` job in `.github/workflows/ci.yml`
+publishes the release. It runs only on a `push` to `main`
+(`github.ref == 'refs/heads/main'`), uses the pinned `ajxcodes/auto-tag` action
+with `default-bump: patch`, `package-json: 'true'` and `create-release: 'true'`,
+and pushes the floating `MAJOR`, `${MAJOR}.x` and `latest` tags.
+
+The Phase 7 finality contract lives in `.codeloop/phases/phase-7.json`:
+collector branch `phase/7`, base branch `main`, target version `0.8.0`,
+expected label `release:minor`, `tagPolicy: "required"`, and a post-release
+checklist that verifies `v0.8.0` and its auto-tag release workflow result.
+Before release sign-off, run `codeloop verify`: it re-walks every task ledger
+and the configured swarm events ledger, naming the first bad `seq` on tamper.
+`codeloop rebuild-state` derives the checkpoint cache from the event ledger.
+
 ## Operator-owned steps
 
 `codeloop` deliberately does not own:

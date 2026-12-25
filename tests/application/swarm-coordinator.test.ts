@@ -373,14 +373,19 @@ describe('swarm coordinator (issue #612)', () => {
 
   test('serialized merge candidate exposes the earliest completed queue issue only', async () => {
     const ctx = setup({
-      issues: [makeIssue(612), makeIssue(613)],
-      snapshots: {
-        '612': makeSnapshot(612, 'COMPLETED'),
-        '613': makeSnapshot(613, 'COMPLETED')
-      }
+      issues: [makeIssue(612), makeIssue(613)]
     });
     try {
-      const result = await new SwarmCoordinatorUseCase(ctx.deps).execute({
+      const useCase = new SwarmCoordinatorUseCase(ctx.deps);
+      const first = await useCase.execute({
+        milestone: 'Swarm',
+        mode: 'swarm',
+        workspaceDir: ctx.workspaceDir
+      });
+      assert.strictEqual(first.dispatched.length, 2);
+      ctx.stateRepo.snapshots.set('612', makeSnapshot(612, 'COMPLETED'));
+      ctx.stateRepo.snapshots.set('613', makeSnapshot(613, 'COMPLETED'));
+      const result = await useCase.execute({
         milestone: 'Swarm',
         mode: 'swarm',
         workspaceDir: ctx.workspaceDir
