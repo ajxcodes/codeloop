@@ -290,6 +290,98 @@ export const NOTE_PAUSED_COMMIT_GATE = 'Paused at conventional commit gate' as c
 
 export const NOTE_PAUSED_TRIAGE_GATE = 'Paused at PR review comments triage gate' as const;
 
+/** AWAIT_CI delivery/wait notes (issue #575). */
+export const NOTE_PR_CREATED_WAITING_FOR_CI = 'PR created; waiting for CI' as const;
+
+export const NOTE_PR_EXISTS_WAITING_FOR_CI = 'PR exists; waiting for CI' as const;
+
+export const NOTE_WAITING_FOR_CI = 'PR created; waiting for CI' as const;
+
+export const NOTE_CI_NO_EVIDENCE_COMPLETED = 'CI checks settled with no actionable evidence; completed' as const;
+
+export const NOTE_AWAIT_CI_GATE_TITLE = 'CI / Review Evidence — Enter TRIAGE?' as const;
+
+export const NOTE_WAITING_FOR_CI_DIRECTIVE_TITLE = 'Waiting for CI Checks' as const;
+
+/** AWAIT_CI background poller + Critique outcome notes (issue #601). */
+export const NOTE_CI_POLLER_ALREADY_RUNNING =
+  'CI poller already running for this watch' as const;
+
+export const NOTE_CI_CRITIQUE_UNAVAILABLE_WARNING =
+  'Critique review is unavailable (outcome=critique_unavailable); CI settled but Critique findings were not inspected.' as const;
+
+export const NOTE_CI_CRITIQUE_FAILED_TITLE = 'Critique Review Failed — Enter TRIAGE?' as const;
+
+export const NOTE_CI_CRITIQUE_SKIPPED_TITLE = 'Critique Review Skipped — Enter TRIAGE?' as const;
+
+export const NOTE_CI_CRITIQUE_CANCELLED_TITLE = 'Critique Review Cancelled — Enter TRIAGE?' as const;
+
+/** Names a non-successful Critique run without ever claiming it approved. */
+export function formatCiCritiqueOutcomeDescription(
+  status: string,
+  outcome: string | null,
+  detail?: string | null
+): string {
+  const named = outcome ?? `critique_${String(status || 'unknown').toLowerCase()}`;
+  const extra = detail && detail.trim().length > 0 ? ` ${detail.trim()}` : '';
+  return `Critique review did not complete successfully (outcome=${named}, status=${status}).${extra} Run \`codeloop transition TRIAGE\` to review the finding or \`codeloop transition COMPLETED\` to record the outcome.`;
+}
+
+export function formatCiCritiqueWarningSummary(
+  actionableCount: number,
+  skippedCount: number
+): string {
+  return `Critique findings: ${actionableCount} actionable (warning or higher), ${skippedCount} skipped (suggestion/info).`;
+}
+
+export function formatCiPollStatusLine(poll: {
+  readonly status: string;
+  readonly outcome: string | null;
+  readonly jobId: string;
+  readonly attempts: number;
+  readonly heartbeatAt: string;
+  readonly stopReason?: string | null;
+}): string {
+  const stop = poll.stopReason ? `, stopReason=${poll.stopReason}` : '';
+  return `CI Poll       : status=${poll.status}, outcome=${poll.outcome ?? 'none'}, jobId=${poll.jobId}, attempts=${poll.attempts}, heartbeatAt=${poll.heartbeatAt}${stop}`;
+}
+
+export function formatCiCritiqueStateLine(critique: {
+  readonly status: string;
+  readonly outcome: string | null;
+  readonly actionableCount: number;
+  readonly skippedCount: number;
+}): string {
+  return `Critique      : status=${critique.status}, outcome=${critique.outcome ?? 'none'}, actionable=${critique.actionableCount}, skipped=${critique.skippedCount}`;
+}
+
+export function formatCiTimeoutWarning(status: string, detail?: string | null): string {
+  const extra = detail && detail.trim().length > 0 ? ` (${detail.trim()})` : '';
+  return `CI watch timed out: checks did not settle (status=${status})${extra}`;
+}
+
+export function formatCiPrTerminalReason(state: string): string {
+  const normalized = String(state || '').toUpperCase();
+  return `Delivery pull request is ${normalized}.`;
+}
+
+/** Name+URL fallback digest when CI log distillation is unavailable (issue #578). */
+export function formatCiDigestFallbackSummary(name: string, url: string | null): string {
+  const safeName = String(name || '').trim() || '(unnamed)';
+  const safeUrl = typeof url === 'string' && url.trim().length > 0 ? url.trim() : null;
+  return safeUrl
+    ? `Check "${safeName}" failed (${safeUrl}) — log distillation unavailable`
+    : `Check "${safeName}" failed — log distillation unavailable`;
+}
+
+export function formatCiEntryGateDescription(
+  evidenceSummary: string,
+  acceptCommand: string,
+  declineCommand: string
+): string {
+  return `${evidenceSummary} Run \`${acceptCommand}\` to accept or \`${declineCommand}\` to decline.`;
+}
+
 export const NOTE_YOLO_PARKED_AT_DISCOVERY =
   'Bug issue parked at DISCOVERY for RCA — YOLO cannot dispatch subagents inline. Run `codeloop next` to dispatch the discovery subagent, then re-run `codeloop yolo`. State is checkpointed; nothing is lost.' as const;
 
@@ -716,6 +808,38 @@ export const NOTE_DISMISS_PRIOR_ANSWER = 'unmarked prior answer' as const;
  */
 export const MSG_TRIAGE_ROUTING_REQUIRES_GATE =
   'Error: A triage routing action requires the checkpoint to be at the TRIAGE gate. Run `codeloop next` to reach the gate; a routing action never moves a checkpoint from any other stage.' as const;
+
+export function formatTriageApprovalRequiredMessage(action: string): string {
+  return `Direct triage '${action}' is refused while triage approval is required for this evidence. Run 'codeloop triage propose --action ${action} [--notes "<reason>"]' first, then a human/operator approves with 'codeloop triage approve'. Nothing was written.`;
+}
+
+export function formatTriageProposalStaleMessage(details: string): string {
+  return `Proposal is stale: ${details}. Run 'codeloop triage propose' again to refresh its evidence set. Nothing was written.`;
+}
+
+export const MSG_TRIAGE_PROPOSAL_MISSING =
+  "No pending triage proposal to approve (none recorded, malformed, or already applied). Run 'codeloop triage propose --action <action>' first. Nothing was written." as const;
+
+export function formatTriageProposalStageMessage(stage: string): string {
+  return `Triage propose/approve requires the checkpoint to be at TRIAGE (current stage: ${stage}). Nothing was written.`;
+}
+
+export function formatTriageFeedbackStageRefusal(stage: string): string {
+  return `Operator triage --feedback is only accepted at COMPLETED, AWAIT_CI or TRIAGE (checkpoint is at ${stage}). Handle out-of-band feedback through plan deviation handling (plan deviation / PLAN_DEVIATION / codeloop deviation) instead. Nothing was written.`;
+}
+
+export function formatTriageFeedbackNoOpenPrMessage(issue: number): string {
+  return `Operator triage --feedback for issue #${issue} requires an OPEN delivery pull request (no OPEN PR could be confirmed: none, closed, merged, or lookup failed). Nothing was written.`;
+}
+
+export const MSG_TRIAGE_FEEDBACK_EMPTY =
+  '--feedback requires non-empty note text. Nothing was written.' as const;
+
+export const MSG_TRIAGE_FEEDBACK_NO_CHECKPOINT =
+  'No existing checkpoint for this task; --feedback never creates a new task or checkpoint. Nothing was written.' as const;
+
+export const MSG_TRIAGE_PROPOSE_DISMISS_NOTES =
+  'triage propose --action dismiss requires non-empty --notes (or -m "<notes>") recording why the feedback is dismissed. Nothing was written.' as const;
 
 
 /**
@@ -1366,3 +1490,11 @@ export const NOTE_RELEASE_NOTES_DEPENDENCY =
 export const NOTE_PAUSED_CIRCUIT_BREAKER_GATE = 'Paused at circuit breaker gate' as const;
 
 export const MSG_STATE_MUTATION_FORBIDDEN_SMOKE_TEST = `State mutation is forbidden inside a smoke-isolation directory the tool does not recognise as its own sandbox (${SMOKE_SANDBOX_RECOMMENDED_PATH}).` as const;
+
+/** Optional visual-parity gate failure summary (issue #613). */
+export const MSG_VISUAL_PARITY_FAILED =
+  'Visual parity failed: score {score} is below threshold {threshold}.' as const;
+
+/** Optional visual-parity summary line (issue #613). */
+export const MSG_VISUAL_PARITY_SUMMARY =
+  'Visual Parity: score {score} across widths {widths} ({mismatches} mismatch(es))' as const;

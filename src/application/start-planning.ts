@@ -12,15 +12,22 @@
 import {
   StateMachine,
   STAGE_INITIALIZED,
+  STAGE_INGEST,
   STAGE_DISCOVERY,
+  STAGE_INTERVIEW,
   STAGE_PLAN,
   STAGE_APPROVAL,
   STAGE_IMPLEMENT,
   STAGE_COMPLETED,
   MODE_PLAN,
+  MODE_YOLO,
   ExecutionMode,
   NOTE_INITIATED_DISCOVERY_RCA,
   NOTE_GENERATING_SPECS,
+  NOTE_INGEST_PENDING,
+  NOTE_INTERVIEW_PENDING,
+  isIngestActive,
+  configuredIngestSourceRecords,
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   NOTE_AWAITING_REVIEW,
   NOTE_REOPENED_PLAN_FROM_IMPLEMENT,
@@ -78,6 +85,8 @@ import {
   resolveDiscoveryReentry,
   resolvePlanEntry
 } from './lifecycle-reentry-policy';
+import { summaryTokenFields } from './summary-token-fields';
+import { ManageInterviewUseCase } from './manage-interview';
 
 export interface StartPlanningParams {
   readonly mode?: ExecutionMode;
@@ -102,6 +111,10 @@ export interface StartPlanningParams {
    * same contract as `implement --no-sync`.
    */
   readonly noSync?: boolean;
+  /** Explicit opt-out of configured inbound ingest (issue #609). */
+  readonly noIngest?: boolean;
+  /** Explicit opt-out of the INTERVIEW gate (issue #610). */
+  readonly skipInterview?: boolean;
   /**
    * Issue #533 AC2: where the sync progress/skip/failure lines go; omitted
    * means `console.error`, so stdout stays the report.
@@ -601,7 +614,68 @@ export class StartPlanningUseCase {
           } satisfies PlanEntryDecision;
         }
       }
-      if (planEntry.stage === STAGE_PLAN) {
+      // Issue #610: Feature/Chore entries that would otherwise plan directly
+      // enter INTERVIEW first (unless the operator explicitly skipped it).
+      // Bugs keep DISCOVERY -> PLAN; a populated discovery report advances to
+      // INTERVIEW so the spec is still sharpened before planning.
+      const needsInterview = planEntry.stage === STAGE_PLAN && params.skipInterview !== true;
+      const entryTarget =
+        planEntry.stage === STAGE_DISCOVERY
+          ? STAGE_DISCOVERY
+          : needsInterview
+            ? STAGE_INTERVIEW
+            : STAGE_PLAN;
+
+      if (isIngestActive(config, { noIngest: params.noIngest }) && suppliedPlanPath === null) {
+        const ingestConfigSources = config.ingest?.sources ?? [];
+        sm.transition(STAGE_INGEST, {
+          note: NOTE_INGEST_PENDING,
+          ingestNextStage: entryTarget,
+          ingestSources: ingestConfigSources.map((source) => source.name)
+        });
+        sm.setIngestSources(configuredIngestSourceRecords(ingestConfigSources));
+      } else if (entryTarget === STAGE_INTERVIEW) {
+        sm.transition(STAGE_INTERVIEW, {
+          note: NOTE_INTERVIEW_PENDING,
+          entryStage: STAGE_INTERVIEW,
+          entrySource: planEntry.source,
+          issueKind: issueKind.kind,
+          ...(issueKind.labelsUnavailable ? { labelsUnavailable: true } : {}),
+          ...(planEntry.source === 'skip-discovery' ? { skipDiscovery: true } : {}),
+          ...(planEntry.source === 'discovery-report-present' &&
+          discoveryReportEvidence.populatedPath
+            ? { discoveryReportPath: discoveryReportEvidence.populatedPath }
+            : {}),
+          ...(foreignPlanDirAcknowledged !== null ? { foreignPlanDirAcknowledged } : {})
+        });
+        if (params.mode === MODE_YOLO && !params.dryRun) {
+          // Issue #610 AC2: yolo records ASSUMPTIONS in spec.md and advances to
+          // PLAN without blocking. Persist the INTERVIEW checkpoint first so the
+          // use case's own stage guard observes INTERVIEW, then reload sm so the
+          // later save cannot overwrite the PLAN transition. Legacy test doubles
+          // without the optional spec port methods advance without writing.
+          const supportsSpec =
+            typeof this.planGenerator.resolveSpecPath === 'function' &&
+            typeof this.planGenerator.writeSpecDocument === 'function';
+          if (supportsSpec) {
+            await this.stateRepo.save(sm.toSnapshot());
+            const interview = new ManageInterviewUseCase(this.stateRepo, this.planGenerator);
+            const recorded = await interview.recordAssumptions({
+              issue: activeIssue,
+              workspaceDir: workspace,
+              title: planTitle
+            });
+            if (recorded.success) {
+              const reloaded = await this.stateRepo.load();
+              if (reloaded) sm = StateMachine.fromSnapshot(reloaded);
+            } else {
+              sm.transition(STAGE_PLAN, { interview: 'assumptions-fallback' });
+            }
+          } else {
+            sm.transition(STAGE_PLAN, { interview: 'assumptions' });
+          }
+        }
+      } else if (entryTarget === STAGE_PLAN) {
         sm.transition(STAGE_PLAN, {
           note: NOTE_GENERATING_SPECS,
           entryStage: STAGE_PLAN,
@@ -629,6 +703,34 @@ export class StartPlanningUseCase {
         // persist its checkpoint: without a recorded planDir, `codeloop next`
         // would fall back to the "Plan Directory Required" human gate instead of
         // dispatching the discovery subagent.
+      }
+    } else if (sm.currentStage === STAGE_INTERVIEW) {
+      // Issue #610: re-entry at INTERVIEW. Standard/plan leave the checkpoint
+      // parked here so `next` reports the human gate; yolo records ASSUMPTIONS
+      // and advances to PLAN; --skip-interview records the explicit skip.
+      if (params.skipInterview === true) {
+        sm.transition(STAGE_PLAN, { interview: 'skipped' });
+      } else if (params.mode === MODE_YOLO && !params.dryRun) {
+        const supportsSpec =
+          typeof this.planGenerator.resolveSpecPath === 'function' &&
+          typeof this.planGenerator.writeSpecDocument === 'function';
+        if (supportsSpec) {
+          await this.stateRepo.save(sm.toSnapshot());
+          const interview = new ManageInterviewUseCase(this.stateRepo, this.planGenerator);
+          const recorded = await interview.recordAssumptions({
+            issue: activeIssue,
+            workspaceDir: workspace,
+            title: planTitle
+          });
+          if (recorded.success) {
+            const reloaded = await this.stateRepo.load();
+            if (reloaded) sm = StateMachine.fromSnapshot(reloaded);
+          } else {
+            sm.transition(STAGE_PLAN, { interview: 'assumptions-fallback' });
+          }
+        } else {
+          sm.transition(STAGE_PLAN, { interview: 'assumptions' });
+        }
       }
     } else if (sm.currentStage === STAGE_DISCOVERY) {
       // One rule, one chokepoint: the RCA gate is no longer implied by "the
@@ -791,7 +893,12 @@ export class StartPlanningUseCase {
         // Issue #376 (AC14): the round each row belongs to.
         const discoveryRound = resolveStageRound(sm.history, STAGE_DISCOVERY);
         const planningRound = resolveStageRound(sm.history, STAGE_PLAN);
-        if (sm.currentStage === STAGE_DISCOVERY) {
+        if (sm.currentStage === STAGE_INGEST) {
+          this.planGenerator.updateSummaryLog(summaryPath, {
+            ingestSources: sm.ingestSources,
+            ...summaryTokenFields(sm)
+          });
+        } else if (sm.currentStage === STAGE_DISCOVERY) {
           this.planGenerator.updateSummaryLog(summaryPath, {
             stage: SUMMARY_STAGE_DISCOVERY,
             subagent: discoveryDef.name,

@@ -1,7 +1,13 @@
-import { OpenReviewFeedback } from './types';
+import { TriageEvidenceDetection } from './types';
 import { GitHubPullRequestData, PullRequestReviewComment } from '../../ports';
-import { TriageDisposition, StateMachine, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, NOTE_REVIEW_DISPATCH_ORDINAL, MAX_REVIEW_DISPATCH_LOOPS, NOTE_REVIEW_DISPATCH_CAP, VERDICT_APPROVED, VERDICT_SKIPPED, VERDICT_CHANGES_REQUESTED } from '../../domain';
-import { actionableReviewFeedback, feedbackKeysOf } from '../triage-feedback';
+import { TriageDisposition, TriageEvidence, TriageEvidenceSerialized, StateMachine, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, NOTE_REVIEW_DISPATCH_ORDINAL, MAX_REVIEW_DISPATCH_LOOPS, NOTE_REVIEW_DISPATCH_CAP, VERDICT_APPROVED, VERDICT_SKIPPED, VERDICT_CHANGES_REQUESTED } from '../../domain';
+import { actionableReviewFeedback, feedbackKeyOf, critiqueSeverityOfComment, isCritiqueReviewComment } from '../triage-feedback';
+import {
+  buildFailedCheckEvidence,
+  createCiCheckFetchCache,
+  fetchFailedChecksCached
+} from '../ci-evidence';
+import type { CiCheckFetchCache } from '../ci-evidence';
 import type { GetNextActionRunner } from './types';
 
 /**
@@ -11,7 +17,7 @@ import type { GetNextActionRunner } from './types';
  * still get an answer, so every failure collapses to `null` — "not measured",
  * never "closed". Callers decide what null means; this helper never guesses.
  */
-export async function findPullRequestOrNull(runner: GetNextActionRunner,
+export async function findPullRequestOrNull(runner: Pick<GetNextActionRunner, 'githubGateway'>,
   issue: number,
   cwd: string
 ): Promise<GitHubPullRequestData | null> {
@@ -27,97 +33,253 @@ export async function findPullRequestOrNull(runner: GetNextActionRunner,
 }
 
 /**
- * Probes the OPEN PR of `issue` for unaddressed review feedback.
+ * Whether the recorded disposition covers this evidence item (issue #573).
  *
- * Reuses the exact optional-port method chain and the non-fatal discipline of
- * `TriagePrCommentsUseCase` and `RunPreFlightCheckUseCase` (issue #237): a
- * `next` invocation is a query, and an offline or rate-limited GitHub must
- * still get an answer. Every step is individually guarded, so a gateway that
- * throws, a missing PR, a merged/closed PR, or a gateway without either
- * optional method all collapse to `null` — treated as "no feedback", never as
- * "authorise a reset".
- *
- * The detector CLASSIFIES the comments (issue #269) instead of counting
- * them:
- *
- * - the tool's OWN replies are excluded, so dismissing feedback cannot
- *   increase the detected count;
- * - the repository's own automated summaries are excluded, because a status
- *   post is not review feedback;
- * - feedback already covered by the recorded triage DISPOSITION is excluded,
- *   which is what turns the TRIAGE livelock into a one-shot gate.
+ * A covered key suppresses ONLY that key, and only for a matching subject:
+ * when both sides carry an issue they must agree, and when both sides carry a
+ * pull request number they must agree. A disposition for PR #6 never
+ * suppresses PR #7's feedback (issue #269, R4).
  */
-export async function detectOpenReviewFeedback(runner: GetNextActionRunner,
+function dispositionCoversEvidence(
+  disposition: TriageDisposition | null,
+  evidence: TriageEvidence
+): boolean {
+  if (!disposition || !disposition.covers(evidence.key)) {
+    return false;
+  }
+  if (disposition.issue !== null && disposition.issue !== evidence.issue) {
+    return false;
+  }
+  if (
+    disposition.prNumber !== null &&
+    evidence.prNumber !== null &&
+    disposition.prNumber !== evidence.prNumber
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Whether evidence is still current (invariant 3, issue #573).
+ *
+ * - `pr-comment` is actionable only while an OPEN PR matches its PR number
+ *   (and its head SHA, when recorded);
+ * - `ci-check` is actionable only while the current head SHA is known and
+ *   equal (a CI record always carries a head SHA);
+ * - `operator-note` has no PR/head requirement;
+ * - evidence anchored to a different issue is ignored.
+ */
+function isCurrentEvidence(
+  evidence: TriageEvidence,
+  issue: number,
+  openPr: GitHubPullRequestData | null,
+  currentHeadSha: string | null
+): boolean {
+  if (evidence.issue !== issue) {
+    return false;
+  }
+  if (evidence.source === 'operator-note') {
+    return true;
+  }
+  if (evidence.source === 'pr-comment') {
+    if (!openPr || !openPr.number) {
+      return false;
+    }
+    if (evidence.prNumber === null || evidence.prNumber !== openPr.number) {
+      return false;
+    }
+    if (evidence.headSha !== null && evidence.headSha !== currentHeadSha) {
+      return false;
+    }
+    return true;
+  }
+  if (evidence.source === 'ci-check') {
+    if (currentHeadSha === null) {
+      return false;
+    }
+    if (
+      openPr &&
+      evidence.prNumber !== null &&
+      evidence.prNumber !== openPr.number
+    ) {
+      return false;
+    }
+    return evidence.headSha === currentHeadSha;
+  }
+  return false;
+}
+
+function normalizePersistedEvidence(
+  persisted: readonly (TriageEvidence | TriageEvidenceSerialized)[] | null | undefined
+): TriageEvidence[] {
+  if (!Array.isArray(persisted)) {
+    return [];
+  }
+  const normalized: TriageEvidence[] = [];
+  for (const entry of persisted) {
+    const evidence = entry instanceof TriageEvidence ? entry : TriageEvidence.fromJSON(entry);
+    if (evidence) {
+      normalized.push(evidence);
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Probes the task for unaddressed, current TRIAGE evidence (issue #573).
+ *
+ * Reuses the exact optional-port PR lookup and comment classification of the
+ * old `detectOpenReviewFeedback` (issues #237, #269, #397): an offline or
+ * rate-limited GitHub still yields an answer, and the tool's own replies and
+ * automated summaries are never feedback. Fresh PR-comment evidence is
+ * combined with persisted evidence (issue-matched, deduped by `source+key`,
+ * fresh wins), then filtered to the current head SHA and to keys the recorded
+ * disposition does NOT cover.
+ */
+export async function detectTriageEvidence(
+  runner: Pick<GetNextActionRunner, 'githubGateway'>,
   issue: number,
   cwd: string,
-  disposition: TriageDisposition | null
-): Promise<OpenReviewFeedback | null> {
+  disposition: TriageDisposition | null,
+  persistedEvidence: readonly (TriageEvidence | TriageEvidenceSerialized)[] = [],
+  options: { readonly fetchChecks?: boolean; readonly ciCache?: CiCheckFetchCache } = {}
+): Promise<TriageEvidenceDetection | null> {
   const gateway = runner.githubGateway;
-  if (!gateway?.findPullRequest) {
-    return null;
-  }
 
   try {
-    const pr = await findPullRequestOrNull(runner, issue, cwd);
+    const pr = gateway?.findPullRequest
+      ? await findPullRequestOrNull(runner, issue, cwd)
+      : null;
     // Only an OPEN PR's review feedback is actionable: a merged or closed one
     // was already resolved by whatever closed it.
-    if (!pr || pr.state !== 'OPEN' || !pr.number) {
-      return null;
-    }
+    const openPr = pr && pr.state === 'OPEN' && pr.number ? pr : null;
+    const currentHeadSha = openPr?.headRefOid ?? null;
 
-    let comments: readonly PullRequestReviewComment[] = [];
-    if (gateway.fetchPullRequestComments) {
-      const fetched = await gateway.fetchPullRequestComments(pr.number, { cwd });
-      if (fetched) {
-        comments = fetched;
+    let actionableComments: readonly PullRequestReviewComment[] = [];
+    if (openPr && gateway?.fetchPullRequestComments) {
+      try {
+        const fetched = await gateway.fetchPullRequestComments(openPr.number, { cwd });
+        if (fetched) {
+          // Same predicate as run-preflight-check.ts: an empty comment list is
+          // not feedback.
+          //
+          // The ACTIONABLE comments are the only ones that can route the
+          // pipeline (issue #269): the tool's own replies and the repository's
+          // automated summaries are not feedback. The selector is SHARED with
+          // the TRIAGE command (issue #397), so the dispatched set and the
+          // acted-on set are the same predicate.
+          actionableComments = fetched.length > 0 ? actionableReviewFeedback(fetched) : [];
+        }
+      } catch {
+        actionableComments = [];
       }
     }
 
-    // Same predicate as run-preflight-check.ts: an empty comment list is not
-    // feedback.
-    //
-    // The clause that used to follow — `|| comments.some(c => c.state ===
-    // 'CHANGES_REQUESTED')` — was dead: `CliGitHubGateway.fetchPullRequest
-    // Comments` only pushes a review when it has a non-empty body, so any
-    // entry carrying `state: 'CHANGES_REQUESTED'` already made the list
-    // non-empty. A CHANGES_REQUESTED verdict submitted with NO prose is
-    // therefore invisible to this port entirely — a real limitation, but not
-    // one a second operand on the same list can repair, and pretending
-    // otherwise made the predicate look stricter than it is.
-    if (comments.length === 0) {
-      return null;
+    const recordedAt = new Date().toISOString();
+    const fresh: TriageEvidence[] = [];
+    if (openPr) {
+      for (const comment of actionableComments) {
+        const meta: Record<string, unknown> = {};
+        if (typeof comment.id === 'number') {
+          meta.commentId = comment.id;
+        }
+        if (comment.surface) {
+          meta.surface = comment.surface;
+        }
+        if (comment.state) {
+          meta.state = comment.state;
+        }
+        // Issue #601: additive provenance for the AWAIT_CI Critique severity
+        // filter. Existing keys/shapes stay untouched when these are absent.
+        if (typeof comment.author === 'string' && comment.author.length > 0) {
+          meta.author = comment.author;
+        }
+        const severity = critiqueSeverityOfComment(comment);
+        if (severity !== null && severity.length > 0) {
+          meta.severity = severity;
+        }
+        if (typeof comment.category === 'string' && comment.category.length > 0) {
+          meta.category = comment.category;
+        }
+        meta.critiqueSource = isCritiqueReviewComment({
+          author: comment.author,
+          body: comment.body,
+          severity: comment.severity,
+          category: comment.category
+        });
+        fresh.push(
+          new TriageEvidence({
+            source: 'pr-comment',
+            key: feedbackKeyOf(comment),
+            summary: `- [${comment.author || 'Unknown'}]: ${comment.body}`,
+            issue,
+            prNumber: openPr.number,
+            headSha: openPr.headRefOid ?? null,
+            meta,
+            recordedAt
+          })
+        );
+      }
+
+      // Issue #578: failing checks on the OPEN PR's current head SHA. At most
+      // one `fetchFailedChecks` call per invocation, memoised by (PR, head
+      // SHA) via the shared cache. Logs/models are NEVER touched here.
+      if (
+        options.fetchChecks !== false &&
+        currentHeadSha !== null &&
+        gateway &&
+        typeof gateway.fetchFailedChecks === 'function'
+      ) {
+        const failedChecks = await fetchFailedChecksCached(
+          gateway,
+          openPr.number,
+          currentHeadSha,
+          cwd,
+          options.ciCache ?? createCiCheckFetchCache()
+        );
+        fresh.push(
+          ...buildFailedCheckEvidence(
+            failedChecks,
+            currentHeadSha,
+            issue,
+            openPr.number,
+            recordedAt
+          )
+        );
+      }
     }
 
-    // The ACTIONABLE comments are the only ones that can route the pipeline
-    // (issue #269): the tool's own replies and the repository's automated
-    // summaries are not feedback. The selector is SHARED with the TRIAGE
-    // command (issue #397), so the dispatched set and the acted-on set are
-    // the same predicate.
-    const actionable = actionableReviewFeedback(comments);
+    // Combine persisted (issue-matched) with fresh; fresh wins the same
+    // source+key pair.
+    const combined = new Map<string, TriageEvidence>();
+    for (const evidence of normalizePersistedEvidence(persistedEvidence)) {
+      if (evidence.issue === issue) {
+        combined.set(`${evidence.source}:${evidence.key}`, evidence);
+      }
+    }
+    for (const evidence of fresh) {
+      combined.set(`${evidence.source}:${evidence.key}`, evidence);
+    }
+
+    const detected = [...combined.values()].filter((evidence) =>
+      isCurrentEvidence(evidence, issue, openPr, currentHeadSha)
+    );
+    const actionable = detected.filter(
+      (evidence) => !dispositionCoversEvidence(disposition, evidence)
+    );
+
     if (actionable.length === 0) {
       return null;
     }
 
-    // The recorded disposition covers the feedback that was already
-    // disposed of. A NEW comment (a key the disposition does not cover) still
-    // routes — the tool does not go blind.
-    //
-    // The disposition applies to ONE pull request (issue #269, R4): a
-    // disposition recorded for PR #7 must never suppress feedback on PR #8.
-    // The check is cheap defence in depth — REST comment ids are globally
-    // unique today, and `TriageDisposition.merge` replaces the disposition
-    // when the PR changes — but the rule "for that PR" is explicit, and a
-    // disposition for another PR leaves the feedback undispositioned, so it
-    // routes to TRIAGE exactly as it would without any disposition.
-    const keys = feedbackKeysOf(actionable);
-    if (disposition && disposition.prNumber === pr.number && disposition.coversAll(keys)) {
-      return null;
-    }
-
     return {
-      prNumber: pr.number,
-      commentCount: actionable.length,
-      payload: actionable.map((c) => `- [${c.author || 'Unknown'}]: ${c.body}`).join('\n')
+      prNumber: openPr?.number ?? null,
+      evidence: actionable,
+      detected,
+      commentCount: actionable.filter((evidence) => evidence.source === 'pr-comment').length,
+      payload: actionable.map((evidence) => evidence.summary).join('\n'),
+      headSha: currentHeadSha
     };
   } catch {
     return null;

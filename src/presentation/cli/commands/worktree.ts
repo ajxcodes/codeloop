@@ -72,7 +72,7 @@ export async function runWorktreeCommand(cliContext: CliCommandContext): Promise
     // line for something that was not removed. Any refusal — absolute
     // path, `..`, separator, symlink, missing, unregistered — lands in the
     // catch and exits non-zero with the reason on stderr.
-    const workspaceDir = options.workspaceDir || process.cwd();
+    const workspaceDir = cliContext.lifecycleWorkspaceDir;
     try {
       const targetPath = await worktreeManager.resolveTaskWorktreePath(
         workspaceDir,
@@ -94,18 +94,21 @@ export async function runWorktreeCommand(cliContext: CliCommandContext): Promise
       // REPOSITORY's checkpoint, not the caller's worktree-local one. When
       // `worktree remove` runs from inside `.worktrees/<id>`, the caller's
       // state root IS the directory this command deletes first.
-      const repoRoot = worktreeManager.resolveRepositoryRoot
-        ? await worktreeManager.resolveRepositoryRoot(workspaceDir)
-        : workspaceDir;
+      const removalRoot =
+        cliContext.workspaceScope.mode === 'package'
+          ? cliContext.stateRoot
+          : worktreeManager.resolveRepositoryRoot
+            ? await worktreeManager.resolveRepositoryRoot(workspaceDir)
+            : cliContext.stateRoot;
       const removalStateRepo = new FileStateRepository({
-        workspaceDir: repoRoot,
+        workspaceDir: removalRoot,
         // Bind the ROOT checkpoint as the PRIMARY candidate and do NOT pass
         // `issue:`: that keeps the legacy root `.agyloop/state.json` on the
         // watchlist (the dual-checkpoint case pinned by cli-worktree-remove
         // T-P9). `clearDescriptor` adds `.agyloop/tasks/<id>.json` from its
         // own `issue` parameter and from the path-matched `listAllStates()`
         // sweep.
-        stateFilePath: path.join(repoRoot, DEFAULT_STATE_DIR, DEFAULT_STATE_FILE)
+        stateFilePath: path.join(removalRoot, DEFAULT_STATE_DIR, DEFAULT_STATE_FILE)
       });
       const removalUseCase = new ManageWorktreeUseCase(worktreeManager, removalStateRepo);
 
@@ -139,7 +142,7 @@ export async function runWorktreeCommand(cliContext: CliCommandContext): Promise
 
       const res = await removalUseCase.teardown({
         worktreePath: targetPath,
-        workspaceDir: repoRoot,
+        workspaceDir: cliContext.workspaceScope.workspaceDir,
         taskId: options.worktreeTarget,
         issue: targetIssue,
         dryRun: options.dryRun

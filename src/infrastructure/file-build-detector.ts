@@ -157,7 +157,8 @@ import {
   SCRIPT_NAME_TEST,
   NPM_DEFAULT_TEST_STUB,
   PYTEST_INDICATOR_KEYWORD,
-  PYTEST_CONFIG_HEADER
+  PYTEST_CONFIG_HEADER,
+  normalizeWorkspacePackagePath
 } from '../domain';
 
 import {
@@ -332,6 +333,13 @@ function parseChangedWorkflowFiles(output: string): string[] {
 }
 
 export class FileBuildDetector implements BuildDetectorPort {
+  private readonly packagePath: string | null;
+
+  constructor(options: { packagePath?: string | null } = {}) {
+    const normalized = normalizeWorkspacePackagePath(options.packagePath);
+    this.packagePath = normalized;
+  }
+
   /**
    * Inspects workspace markers and lockfiles to detect ecosystems and verification commands.
    *
@@ -377,11 +385,32 @@ export class FileBuildDetector implements BuildDetectorPort {
 
     try {
       const fileNames = scanDirectory(resolvedDir);
+      const rootScan = this.detectAt(resolvedDir, '');
+      const rootHasGradleWrapper =
+        fileNames.has(MARKER_GRADLEW) || fileNames.has(MARKER_GRADLEW_BAT);
+
+      if (this.packagePath) {
+        const packageDir = path.join(resolvedDir, ...this.packagePath.split('/'));
+        if (fs.existsSync(packageDir)) {
+          const packageScan = this.detectAt(packageDir, this.packagePath, {
+            rootPackageManager: rootScan.packageManager,
+            rootHasGradleWrapper
+          });
+          const ecosystems = packageScan.ecosystems;
+          const primaryEcosystem =
+            ecosystems.length > 0 ? ecosystems[0] : Ecosystem.unknown();
+          return {
+            workspaceDir: resolvedDir,
+            ecosystems,
+            primaryEcosystem,
+            commands: ecosystems.length > 0 ? packageScan.commands : DEFAULT_GATE_COMMANDS,
+            subprojects: []
+          };
+        }
+      }
 
       // Act Container Gate Resolution (root only: it describes the whole repo).
       const actCommand = this.resolveActCommand(resolvedDir, config);
-
-      const rootScan = this.detectAt(resolvedDir, '');
 
       // Discovery failure is non-fatal, exactly like `detectChangedWorkflowFiles`.
       let discovered: DiscoveredSubproject[] = [];
@@ -390,9 +419,6 @@ export class FileBuildDetector implements BuildDetectorPort {
       } catch {
         discovered = [];
       }
-
-      const rootHasGradleWrapper =
-        fileNames.has(MARKER_GRADLEW) || fileNames.has(MARKER_GRADLEW_BAT);
 
       const subScans = discovered.map((subproject) => ({
         subproject,
@@ -590,7 +616,8 @@ export class FileBuildDetector implements BuildDetectorPort {
     options: GateCommandResolutionOptions = {}
   ): Promise<GateCommandPlan> {
     const detected = await this.detectBestEffort(workspaceDir, config);
-    const detectedLint = detected?.commands.find((cmd) => cmd.id === CMD_ID_LINT) ?? null;
+    const detectedLint =
+      detected?.commands.find((cmd) => cmd.id === CMD_ID_LINT || isLintCommand(cmd)) ?? null;
     const planPath = options.planPath ?? null;
 
     const finalize = (

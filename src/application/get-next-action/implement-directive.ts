@@ -8,6 +8,7 @@ import { probeImplementation } from './discovery-context';
 import { buildGateFailureRemediation } from './failure-directives';
 import { buildBlankPlanPlannerDirective } from './failure-directives';
 import { buildMissingWorktreeDirective } from './failure-directives';
+import { routePayloadFields } from './invocation-route';
 
 export async function buildImplementAction(runner: GetNextActionRunner,
   sm: StateMachine,
@@ -15,7 +16,8 @@ export async function buildImplementAction(runner: GetNextActionRunner,
   config: any,
   cwd: string,
   writesEnabled: boolean,
-  wouldWrite: string[]
+  wouldWrite: string[],
+  leaseRecoveryPayload?: string | null
 ): Promise<DirectiveResult> {
   const activeIssue = sm.issue;
   const worktreePath = sm.worktree?.worktreePath || null;
@@ -144,7 +146,11 @@ export async function buildImplementAction(runner: GetNextActionRunner,
   // failures must reach the implementer. Both ride the EXISTING self-correction
   // channel — the same one `codeloop implement` already hydrates from the last
   // history entry.
-  const selfCorrectionBlocks = [remediation?.payload, gateFailure?.payload].filter(
+  const selfCorrectionBlocks = [
+    leaseRecoveryPayload,
+    remediation?.payload,
+    gateFailure?.payload
+  ].filter(
     (block): block is string => typeof block === 'string' && block.length > 0
   );
 
@@ -157,7 +163,8 @@ export async function buildImplementAction(runner: GetNextActionRunner,
     config,
     prReviewComments: sm.triagePayload,
     selfCorrectionPayload:
-      selfCorrectionBlocks.length > 0 ? selfCorrectionBlocks.join('\n\n') : null
+      selfCorrectionBlocks.length > 0 ? selfCorrectionBlocks.join('\n\n') : null,
+    cleanRoom: sm.cleanRoom
   });
 
   const invocationPayload: SubagentInvocationPayload = {
@@ -167,7 +174,8 @@ export async function buildImplementAction(runner: GetNextActionRunner,
         Role: ROLE_TITLE_IMPLEMENTER,
         Model: subagent.model,
         Workspace: 'inherit',
-        Prompt: `Execute code modifications strictly inside isolated worktree directory:\nCwd: ${worktreePath || cwd}\nBranch: ${taskBranch || '(auto)'}\n\n${prompt}`
+        Prompt: `Execute code modifications strictly inside isolated worktree directory:\nCwd: ${worktreePath || cwd}\nBranch: ${taskBranch || '(auto)'}\n\n${prompt}`,
+        ...routePayloadFields(subagent)
       }
     ]
   };

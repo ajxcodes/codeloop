@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "genesis_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "envelope_fields": [
+    "schema_version",
+    "seq",
+    "ts",
+    "actor",
+    "stage",
+    "type",
+    "payload",
+    "prev_hash",
+    "hash"
+  ],
+  "event_types": [
+    "INIT",
+    "STATE",
+    "TRANSITION",
+    "CONTEXT",
+    "PAUSE",
+    "RESUME",
+    "GATE_REPORT",
+    "REVIEW_VERDICT",
+    "REFUTATION",
+    "DEVIATION",
+    "TRIAGE_DISPOSITION",
+    "FAILOVER",
+    "RESET",
+    "REFUSED",
+    "LEASE_ACQUIRED",
+    "LEASE_HEARTBEAT",
+    "LEASE_RECLAIMED",
+    "LEASE_RELEASED",
+    "SWARM_RUN_STARTED",
+    "SWARM_ISSUE_DISPATCHED",
+    "SWARM_ISSUE_COMPLETED",
+    "SWARM_ISSUE_FAILED",
+    "SWARM_LEASE_ACQUIRED",
+    "SWARM_LEASE_HEARTBEAT",
+    "SWARM_LEASE_RECLAIMED",
+    "SWARM_LEASE_RELEASED",
+    "SWARM_RUN_STOPPED",
+    "FLEET_BUDGET_EXCEEDED",
+    "CLEAN_ROOM_VIOLATION"
+  ],
+  "audit_only_types": [
+    "GATE_REPORT",
+    "REFUTATION",
+    "FAILOVER",
+    "REFUSED",
+    "SWARM_RUN_STARTED",
+    "SWARM_ISSUE_DISPATCHED",
+    "SWARM_ISSUE_COMPLETED",
+    "SWARM_ISSUE_FAILED",
+    "SWARM_LEASE_ACQUIRED",
+    "SWARM_LEASE_HEARTBEAT",
+    "SWARM_LEASE_RECLAIMED",
+    "SWARM_LEASE_RELEASED",
+    "SWARM_RUN_STOPPED",
+    "FLEET_BUDGET_EXCEEDED",
+    "CLEAN_ROOM_VIOLATION"
+  ],
+  "worked_example": {
+    "hash_input": "{\"actor\":\"cli:transition\",\"payload\":{\"snapshot\":{\"currentStage\":\"TRIAGE\",\"issue\":595,\"mode\":\"standard\"}},\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"schema_version\":1,\"seq\":1,\"stage\":\"TRIAGE\",\"ts\":\"2026-12-23T00:00:00.000Z\",\"type\":\"INIT\"}",
+    "event": {
+      "actor": "cli:transition",
+      "payload": {
+        "snapshot": {
+          "currentStage": "TRIAGE",
+          "issue": 595,
+          "mode": "standard"
+        }
+      },
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "schema_version": 1,
+      "seq": 1,
+      "stage": "TRIAGE",
+      "ts": "2026-12-23T00:00:00.000Z",
+      "type": "INIT",
+      "hash": "a9f8e8f1692eadea3c4b7971ce0b19fa6b0e93bccfaddd1a949ab595a6a36d57"
+    },
+    "hash": "a9f8e8f1692eadea3c4b7971ce0b19fa6b0e93bccfaddd1a949ab595a6a36d57"
+  },
+  "chain": [
+    {
+      "type": "INIT",
+      "actor": "cli:transition",
+      "stage": "TRIAGE",
+      "payload": {
+        "snapshot": {
+          "currentStage": "TRIAGE",
+          "issue": 615,
+          "mode": "standard"
+        }
+      },
+      "ts": "2026-12-23T00:00:00.000Z"
+    },
+    {
+      "type": "FAILOVER",
+      "actor": "runner:failover",
+      "payload": {
+        "from": "opencode",
+        "to": "antigravity",
+        "attempt": 1,
+        "trigger": "quota",
+        "breaker": "quota",
+        "action": "retry",
+        "retryAfterSeconds": 30,
+        "provider": "opencode"
+      },
+      "ts": "2026-12-23T00:00:01.000Z"
+    },
+    {
+      "type": "REFUSED",
+      "actor": "bin:stale-dist",
+      "stage": "UNKNOWN",
+      "ts": "2026-12-23T00:00:02.000Z"
+    },
+    {
+      "type": "RESET",
+      "actor": "cli:reset",
+      "stage": "TRIAGE",
+      "payload": {
+        "scope": "issue",
+        "issue": 615,
+        "snapshot": null
+      },
+      "ts": "2026-12-23T00:00:03.000Z"
+    }
+  ]
+}

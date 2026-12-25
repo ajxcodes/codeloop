@@ -25,6 +25,48 @@ if (staleDist.refuse) {
   // 1 === EXIT_CODE_FAILURE (domain). That constant lives in dist/, and
   // importing it here would load the stale build this guard exists to stop.
   console.error(staleDist.message);
+  // Issue #595: log the stale-build refusal as a REFUSED ledger event,
+  // best-effort — the refusal still exits 1 even if logging fails. The
+  // standalone writer never requires dist/ and never shells out to git.
+  try {
+    const rawArgs = process.argv.slice(2);
+    const flagValue = (flag) => {
+      for (let i = 0; i < rawArgs.length; i++) {
+        if (rawArgs[i] === flag && i + 1 < rawArgs.length && !rawArgs[i + 1].startsWith('-')) {
+          return rawArgs[i + 1];
+        }
+        if (rawArgs[i].startsWith(flag + '=')) {
+          return rawArgs[i].slice(flag.length + 1);
+        }
+      }
+      return null;
+    };
+    const workspaceValue = flagValue('--workspace') || flagValue('--workspace-dir');
+    const workspaceDir = workspaceValue ? path.resolve(workspaceValue) : process.cwd();
+    const issueRaw = flagValue('--issue');
+    let issue = null;
+    if (issueRaw && /^#?\d+$/.test(issueRaw)) {
+      issue = Number(issueRaw.replace(/^#/, ''));
+    } else {
+      for (const arg of rawArgs) {
+        if (arg === '--') break;
+        if (/^#?\d+$/.test(arg)) {
+          issue = Number(arg.replace(/^#/, ''));
+          break;
+        }
+      }
+    }
+    const { appendRefusedEvent } = require('./ledger-append');
+    appendRefusedEvent({
+      workspaceDir,
+      issue,
+      argv: rawArgs,
+      subject: staleDist.refusalSubject,
+      message: staleDist.message
+    });
+  } catch (_err) {
+    // Logging must never mask or replace the refusal exit code.
+  }
   process.exit(1);
 }
 

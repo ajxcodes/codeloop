@@ -9,6 +9,8 @@ import { persistDispatchCounter } from './discovery-context';
 import { formatDispatchOrdinal } from './review-context';
 import { buildImplementAction } from './implement-directive';
 import { buildBlankPlanDiagnosis } from './failure-directives';
+import { routePayloadFields } from './invocation-route';
+import { resolveIngestDigests } from './ingest-context';
 
 export function buildInitializedDirective(ctx: StageDirectiveContext): DirectiveResult {
   const { baseBranch, taskBranch, worktreePath, activeIssue } = ctx;
@@ -155,7 +157,8 @@ export async function buildDiscoveryDirective(runner: GetNextActionRunner, ctx: 
     planDir: resolvedPlanDir,
     // Only a discovery-shaped document may become the `Write ONLY` target
     // (issue #320); with none resolved the prompt names the directory.
-    planPath: reportState?.path ?? undefined
+    planPath: reportState?.path ?? undefined,
+    ingestDigests: resolveIngestDigests(runner, sm)
   });
 
   const invocationPayload: SubagentInvocationPayload = {
@@ -165,7 +168,8 @@ export async function buildDiscoveryDirective(runner: GetNextActionRunner, ctx: 
         Role: ROLE_TITLE_DISCOVERY,
         Model: subagent.model,
         Workspace: 'inherit',
-        Prompt: prompt
+        Prompt: prompt,
+        ...routePayloadFields(subagent)
       }
     ]
   };
@@ -303,7 +307,9 @@ export async function buildPlanDirective(runner: GetNextActionRunner, ctx: Stage
     workspaceDir: cwd,
     config,
     planDir,
-    planPath
+    planPath,
+    ingestDigests: resolveIngestDigests(runner, sm),
+    cleanRoom: sm.cleanRoom
   });
 
   const invocationPayload: SubagentInvocationPayload = {
@@ -313,7 +319,8 @@ export async function buildPlanDirective(runner: GetNextActionRunner, ctx: Stage
         Role: ROLE_TITLE_PLANNER,
         Model: subagent.model,
         Workspace: 'inherit',
-        Prompt: prompt
+        Prompt: prompt,
+        ...routePayloadFields(subagent)
       }
     ]
   };
@@ -347,13 +354,13 @@ export async function buildPlanDirective(runner: GetNextActionRunner, ctx: Stage
 }
 
 export async function buildApprovalDirective(runner: GetNextActionRunner, ctx: StageDirectiveContext): Promise<DirectiveResult> {
-  const { sm, config, cwd, writesEnabled, wouldWrite, activeIssue, baseBranch, taskBranch, worktreePath } = ctx;
+  const { sm, config, cwd, writesEnabled, wouldWrite, activeIssue, baseBranch, taskBranch, worktreePath, leaseRecoveryPayload } = ctx;
 
   if (sm.mode === MODE_YOLO) {
     // The YOLO advancing command is `codeloop implement`, not
     // `transition QUALITY_GATE`, so the probe and the counter are NOT
     // touched here (issue #327): this directive is unchanged.
-    return await buildImplementAction(runner, sm, config, cwd, writesEnabled, wouldWrite);
+    return await buildImplementAction(runner, sm, config, cwd, writesEnabled, wouldWrite, leaseRecoveryPayload);
   }
 
   const planRecovery = buildBlankPlanDiagnosis(runner, sm, cwd, activeIssue);
@@ -371,7 +378,7 @@ export async function buildApprovalDirective(runner: GetNextActionRunner, ctx: S
 }
 
 export async function buildImplementDirective(runner: GetNextActionRunner, ctx: StageDirectiveContext): Promise<DirectiveResult> {
-  const { sm, baseBranch, taskBranch, worktreePath, config, cwd, writesEnabled, wouldWrite } = ctx;
+  const { sm, baseBranch, taskBranch, worktreePath, config, cwd, writesEnabled, wouldWrite, leaseRecoveryPayload } = ctx;
 
   if (sm.implementToGateLoops >= MAX_IMPLEMENT_GATE_LOOPS) {
     return {
@@ -386,5 +393,5 @@ export async function buildImplementDirective(runner: GetNextActionRunner, ctx: 
       humanSummary: `Too many consecutive failures (${sm.implementToGateLoops}). Please inspect the workspace manually and fix the issue before running "codeloop transition QUALITY_GATE" or "codeloop implement".`
     };
   }
-  return await buildImplementAction(runner, sm, config, cwd, writesEnabled, wouldWrite);
+  return await buildImplementAction(runner, sm, config, cwd, writesEnabled, wouldWrite, leaseRecoveryPayload);
 }

@@ -210,4 +210,64 @@ describe('Configuration & Model Routing Engine (TypeScript)', () => {
     assert.ok(models.some((m: { tier: string }) => m.tier === 'flash'));
     assert.ok(models.some((m: { tier: string }) => m.tier === 'flash_lite'));
   });
+
+  test('loadConfig supplies ci defaults and rejects invalid ci values', () => {
+    const loaded = loadConfig({ workspaceDir: tempDir });
+    assert.strictEqual(loaded.ci.requiredOnly, false);
+    assert.strictEqual(loaded.ci.intervalSeconds, 30);
+    assert.strictEqual(loaded.ci.graceSeconds, 30);
+    assert.strictEqual(loaded.ci.timeoutSeconds, 900);
+
+    const invalidPath = path.join(tempDir, 'invalid-ci.json');
+    fs.writeFileSync(
+      invalidPath,
+      JSON.stringify({ ci: { intervalSeconds: 0 } }),
+      'utf8'
+    );
+    assert.throws(
+      () => loadConfig({ workspaceDir: tempDir, customPath: invalidPath }),
+      /ci\./
+    );
+  });
+
+  test('lease TTL and abandon limits default and reject non-positive values', () => {
+    const { DEFAULT_CB_LEASE_TTL_SECONDS } = require('../dist/domain');
+    assert.strictEqual(DEFAULT_CONFIG.circuitBreakers.leaseTtlSeconds, DEFAULT_CB_LEASE_TTL_SECONDS);
+    assert.strictEqual(loadConfig({ workspaceDir: tempDir }).circuitBreakers.leaseTtlSeconds, DEFAULT_CB_LEASE_TTL_SECONDS);
+    assert.strictEqual(loadConfig({ workspaceDir: tempDir }).circuitBreakers.maxLeaseAbandons, 3);
+
+    const invalidTtlPath = path.join(tempDir, 'invalid-lease-ttl.json');
+    fs.writeFileSync(
+      invalidTtlPath,
+      JSON.stringify({ circuitBreakers: { leaseTtlSeconds: 0 } }),
+      'utf8'
+    );
+    assert.throws(
+      () => loadConfig({ workspaceDir: tempDir, customPath: invalidTtlPath }),
+      /circuitBreakers\.leaseTtlSeconds/
+    );
+
+    const invalidAbandonsPath = path.join(tempDir, 'invalid-lease-abandons.json');
+    fs.writeFileSync(
+      invalidAbandonsPath,
+      JSON.stringify({ circuitBreakers: { maxLeaseAbandons: -1 } }),
+      'utf8'
+    );
+    assert.throws(
+      () => loadConfig({ workspaceDir: tempDir, customPath: invalidAbandonsPath }),
+      /circuitBreakers\.maxLeaseAbandons/
+    );
+  });
+
+  test('CI ingester role defaults to flash tier in config and model routing', () => {
+    assert.strictEqual(DEFAULT_CONFIG.models.ingester, 'flash');
+    const shipped = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '..', 'config.default.json'), 'utf8')
+    );
+    assert.strictEqual(shipped.models.ingester, 'flash');
+    const resolved = resolveModel('ingester', DEFAULT_CONFIG);
+    assert.strictEqual(resolved.role, 'ingester');
+    assert.strictEqual(resolved.tier, 'flash');
+    assert.strictEqual(resolved.apiModel, 'gemini-3.5-flash');
+  });
 });

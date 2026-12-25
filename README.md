@@ -32,7 +32,7 @@ $$\text{Discovery (Bugs)} \longrightarrow \text{Plan} \longrightarrow \text{Appr
   - **Approved Plan Locking**: SHA-256 digest verification, pre-approval `### Baseline Evidence` execution, static sandboxing checks for `### Manual Smoke Test Protocol`, and audited `PLAN_DEVIATION` tracking.
   - **Measured Quality Gates**: Plan-derived `### Quality Gate Targets`, vacuous-diff refusal, workflow lint composition (`act` / `actionlint`), and mandatory `GATE_REPORT_JSON` filing.
   - **Two-Tier Code Review**: Automated **Critique CLI** static/AI diff diagnostics pinned via `<report>.provenance.json` sidecars + read-only **Reviewer Subagent** Acceptance Criteria verification (`AC_EVIDENCE:`), with audited false-positive refutation (`--refute`).
-- **Closed-Loop PR Triage & Milestone Releases**: Inspects inline review threads and PR conversation comments (`codeloop triage`), reconciles collector-branch merges (`codeloop sync`), and compiles SemVer-labeled milestone release PRs (`codeloop release`).
+- **Closed-Loop PR Triage & Milestone Releases**: Inspects inline review threads, PR conversation comments and operator free-text notes (`codeloop triage --feedback "<text>"`); in standard mode the triage subagent proposes and a human approves (`codeloop triage propose` then `codeloop triage approve`), reconciles collector-branch merges (`codeloop sync`), and compiles SemVer-labeled milestone release PRs (`codeloop release`).
 - **Operational Safety & Resilience**: Configurable circuit breakers, HTTP `429` / `RESOURCE_EXHAUSTED` quota halting (`exit 2`) with lossless `codeloop resume`, stale-build execution guards (`bin/stale-dist.js`), and emergency quarantine (`codeloop abort`).
 
 ---
@@ -115,6 +115,7 @@ $$\text{Discovery (Bugs)} \longrightarrow \text{Plan} \longrightarrow \text{Appr
 - **Plan Integrity & `PLAN_DEVIATION` Governance**: At `APPROVAL`, `codeloop` locks the plan's SHA-256 digest, verifies `### Baseline Evidence`, lints `### Manual Smoke Test Protocol` fences for temp-sandbox isolation, and validates `### Quality Gate Targets` (rejecting committed-tree-only assertions like `git diff --exit-code` that cannot pass pre-commit). If an approved plan literal cannot be satisfied as written, the implementer emits a `PLAN_DEVIATION:` block (`planSection`, `planLiteral`, `implementedAssertion`, `reason`, optional `files`), which the orchestrator files via `codeloop deviation --issue <n> --deviation-file <path>`. Both `transition REVIEW` and `codeloop commit` refuse while any deviation remains unacknowledged (`codeloop deviation --issue <n> --ack PD-1 --reason "<why>"`).
 - **Two-Tier Review, `AC_EVIDENCE`, & Audited Refutations**: Tier 1 runs `critique` in the task worktree against `--commit <base>` and verifies its `<report>.provenance.json` sidecar against the active base and `HEAD`. Tier 2 requires every `APPROVED` verdict to include an `AC_EVIDENCE:` block citing delivered files; citations outside the delivered change set mark criteria `unverifiable` and block certification. Non-actionable critique affirmations are separated from blocking findings automatically, and factually false findings verified by the operator can be refuted on the audit trail via `codeloop review --refute '<path>:<line>[#<severity>]=<reason>'`.
 - **Subagent Session Boundary**: Dispatched leaf subagents (`planner`, `implementer`, `gate`, `reviewer`, `triage`) are prohibited from mutating pipeline state or spawning nested subagents; `codeloop gate-report` and `codeloop review` reject invocations from inside a worker subagent environment.
+- **Clean Room Input Restriction (`--clean-room`)**: Per-task policy for reimplementation work. `--clean-room` with repeatable `--clean-room-allow <path>` and `--clean-room-forbid <path>` lists records allowed inputs and forbidden reference paths on the checkpoint and event ledger; all four role prompts carry the lists, and a reviewer-reported `CLEAN_ROOM_VIOLATION` forces `CHANGES_REQUESTED` and is recorded in the ledger. It is an agent policy, not an OS sandbox — see [`docs/clean-room.md`](docs/clean-room.md).
 
 ---
 
@@ -160,6 +161,15 @@ codeloop critique install
 codeloop critique status
 ```
 
+### 5. Optional Ether Sandbox Provider (Pre-flight, Quality Gates, Abort)
+CodeLoop is a thin consumer of [Ether](https://github.com/ajxcodes/ether) (`>= 0.1.5`): Ether owns runtime detection, MiniStack, nested services, and sandbox cleanup. Resolve `ether` via `sandbox.ether.etherBinary`, `ETHER_BIN`, the managed install path, or `PATH`; manage it with:
+```bash
+codeloop ether status [--json]
+codeloop ether install [--dry-run]
+codeloop ether update [--dry-run]
+```
+Pre-flight surfaces `ether doctor` health/warnings without failing when Ether is absent; eligible projects (`.ether.toml` or cloud signals) run `ether --json --worktree <task-id> up` before quality gates, merge every `data.env` binding into gate commands and the frozen smoke protocol, and always teardown with `down` + sandbox-scoped `prune --sandbox <id>`. Emergency abort delegates orphan cleanup to Ether (`abort --dry-run` plans without mutation). See [`docs/sandbox-integration.md`](docs/sandbox-integration.md) and Ether's consumer contract [`docs/codeloop-smoke-hooks.md`](https://github.com/ajxcodes/ether/blob/main/docs/codeloop-smoke-hooks.md).
+
 ---
 
 ## 🚀 Operational Modes & CLI Reference
@@ -200,23 +210,54 @@ codeloop commit --issue 320 --create-pr
 
 | Command | Purpose |
 |---|---|
-| `codeloop next [--issue <n>] [--json]` | Inspect state and emit the next `invoke_subagent` payload (`actionable`, `actionType`, `pause`) |
+| `codeloop next [--issue <n>] [--json]` | Inspect state and emit the next `invoke_subagent` payload (`actionable`, `actionType`, `pause`, additive `ciOutcome` at `AWAIT_CI`) |
+| `codeloop await-ci [status\|tick\|poll] [--issue <n>] [--json]` | Inspect (`status`) or execute one observation (`tick`) of the durable `AWAIT_CI` background poller; `poll` is the detached worker loop. Skips `skipped` checks, surfaces Critique `warning`/`error`/`critical` findings as TRIAGE evidence, ignores `suggestion`/`info`, and records named `critique_unavailable`/`critique_failed`/`critique_skipped`/`timed_out` outcomes without mutating or merging the PR |
 | `codeloop status [--issue <n>] [--json]` | Render multi-task status matrix, active worktrees, PR delivery state, and gate pauses |
 | `codeloop branch-info [--issue <n>] [--json]` | Read-only inspection of base collector branch, task branch, and PR target |
 | `codeloop transition <STAGE> [--issue <n>]` | Advance or walk back the state machine across legal stage transitions |
 | `codeloop gate-report --issue <n> --report-file <f>` | File a Quality Gate subagent's `GATE_REPORT_JSON` evidence block (`--report-stdin` supported) |
 | `codeloop review --issue <n> [--verdict-file <f>]` | File Reviewer `AC_EVIDENCE` verdict, cross-check `--critique-report`, or `--refute` false positives |
 | `codeloop deviation --issue <n> [...]` | File (`--deviation-file`), list, or acknowledge (`--ack <id> --reason <text>`) plan deviations |
-| `codeloop triage [action] [--issue <n>]` | Inspect PR comments or route via `implement`, `plan`, `discovery`, `completed`, or `dismiss -m "<notes>"` |
+| `codeloop ingest [--ingest-source <name> --ingest-status COMPLETED\|FAILED\|SKIPPED --digest-file <path\|->]` | File per-source inbound INGEST results into `artifacts/plans/` and the task checkpoint (or list reconciled sources with `--json`); legal only at `INGEST`; `--no-ingest` on plan/implement/yolo/default bypasses the stage |
+| `codeloop interview [--answers-file <path\|-> \| --answers-stdin]` | Record INTERVIEW spec answers into `artifacts/plans/<issue>-<slug>/spec.md`, record the spec hash in the plan and advance `INTERVIEW -> PLAN`; `--skip-interview` bypasses the gate without writing a spec. `yolo` writes an `## ASSUMPTIONS` spec instead of blocking; `next --json` reports `human_gate` until answered |
+| `codeloop triage [action] [--issue <n>]` | Bare `codeloop triage` lists PR comments (read-only). Standard mode: `codeloop triage propose --action <a> [--notes ...]` → human `codeloop triage approve`; operator notes via `codeloop triage --feedback "<text>"` (COMPLETED/AWAIT_CI/TRIAGE with OPEN PR). Direct `<action>` (`implement`, `plan`, `discovery`, `completed`, `dismiss -m "<notes>"`) routes unattended under `yolo`, `triage.requireApproval: "never"`, or non-note evidence under `operator-notes-only` (default is `always` in `.codeloop/config.json`) and records `approvedBy` plus `ASSUMED` |
 | `codeloop sync [--dry-run]` | Fast-forward collector branch and reconcile/auto-close issues for merged collector PRs |
 | `codeloop migrate-issue -i <n[,n]> -d <owner/repo>` | Cross-repo issue migration: copies title/body/comments with attribution, maps/filters labels, assigns a destination milestone, and closes the source with a back-link (`--dry-run`, `--keep-source`) |
 | `codeloop release [branch] [--dry-run]` | Compile deliverable changelog and open a SemVer-labeled (`release:*`) PR to `main` |
+| `codeloop phase <subcommand> [...]` | First-class phase orchestration: `init`, `status`, `next`, `prompt`, `run`, `merge`, `sync`, `release`, `merge-release`, `verify-release`, `post-release`, `record-check`, `reset`, `resume`. `phase status`/`phase next`/`phase run` support `--json`; mutating subcommands support `--dry-run`; `phase prompt` renders one deterministic orchestrator prompt and writes only with explicit `--out`; `phase run <phaseId> [--mode serial\|swarm\|hybrid]` executes ordered issues through the swarm coordinator (mode defaults to `phase.execution.mode`) |
+| `codeloop swarm <milestone> [--mode serial\|swarm\|hybrid] [--json] [--dry-run]` | Concurrent multi-issue swarm coordinator (issue #612): resolves dependency-ready milestone issues, leases and dispatches up to `phase.execution` concurrency into isolated worktrees/checkpoints, aggregates the fleet token budget (`FLEET_BUDGET_EXCEEDED` on exhaustion), and appends schema-v1 events to `.codeloop/swarm.events.jsonl` (verified by `codeloop verify`) |
+| `codeloop verify [--issue <n>]` | Re-walk the append-only event ledger (all scopes or one issue) and exit non-zero naming the first bad `seq`; includes the configured swarm events ledger (see [`docs/event-ledger.md`](docs/event-ledger.md)) |
+| `codeloop rebuild-state [--issue <n>] [--dry-run]` | Derive the `.agyloop/` checkpoint cache from the event ledger and report the rebuilt stage and pause |
 | `codeloop worktree [list\|clean\|prune\|remove <id>]` | Manage isolated `.worktrees/<id>` checkouts (`--prune-stale`, `--subagents`, `--all`) |
+| `codeloop ether [status\|install\|update]` | Manage the Ether sandbox provider (`>= 0.1.5`), checksum-verified managed install, doctor diagnostics, and pre-flight/gate/abort integration ([docs](docs/sandbox-integration.md)) |
 | `codeloop resume [--issue <n>]` | Clear a persisted gate pause (e.g. `CIRCUIT_BREAKER`) and bank human/quota wait duration |
 | `codeloop halt --reason quota [--issue <n>]` | Record an external HTTP `429` / quota exhaustion at `CIRCUIT_BREAKER` and exit with code `2` |
 | `codeloop abort [--issue <n>] [--quarantine]` | Emergency stop: terminate subagents, clear locks, and quarantine dirty task worktrees |
 | `codeloop reset [--issue <n> \| --all]` | Reset a specific task checkpoint or clear workspace checkpoints |
 | `codeloop config` / `codeloop models` / `codeloop prompt [role]` | Inspect resolved configuration, Gemini/OpenCode model mappings, and role tool whitelists |
+
+### MCP Server (`codeloop mcp`)
+
+`codeloop mcp` runs a stdio Model Context Protocol server exposing seven CodeLoop control-surface tools: `next`, `status`, `branch-info`, `triage-list`, `gate-report`, `review`, and `deviation`. It spawns the worktree's own CLI per call, inherits `AGY_SUBAGENT` guardrails, and serves generated JSON-schema tool definitions. See [`docs/mcp-server.md`](docs/mcp-server.md) for the launch options, stdio transport, tool mapping, result/error semantics, guardrails, and the CodeDeck `AgentAdapter` contract.
+
+### Phase Orchestration
+
+`codeloop phase` lets an operator declare an entire milestone phase once in a tracked definition (`.codeloop/phases/<id>.json` or a `.json` path; see [`examples/phases/example.json`](examples/phases/example.json) and [`docs/phase-orchestration.md`](docs/phase-orchestration.md)) and lets codeloop own the invariant workflow, durable progress, deterministic prompt rendering, and mechanical commands:
+
+- `codeloop phase init <definition>` validates schema, collector/base branches, milestone, umbrella/ordered issues, branch inference and duplicate ordering before writing anything; any failure exits 1 with a named error and zero writes.
+- `codeloop phase status <phaseId> [--json]` is read-only and reports the phase step, ordered issues, PR/check state, release/tag verification, post-release results, stop/human-gate state and planned next action.
+- `codeloop phase next <phaseId> [--json] [--dry-run]` re-reads live GitHub/git state and emits a single truthful, resumable directive (`start_issue`, `resume_issue`, `await_checks`, `merge_pr`, `sync_issue`, `release`, `merge_release`, `verify_release`, `await_tag`, `post_release`, `complete`, `blocked`, `human_gate`). For active issues it embeds the exact per-issue `codeloop next --issue <n> --json` directive through the same use-case wiring, so gates, review, approval and triage are never bypassed. `--dry-run` performs zero writes and lists suppressed writes in `wouldWrite`.
+- `codeloop phase prompt <definition> [--out <path>]` renders one deterministic orchestrator prompt: phase-specific sections come from the definition and all invariant rules come from one shared template (host-driven subagent dispatch, per-issue lifecycle, PR policy, sync/closure, release, post-release hooks, stop conditions and secrets hygiene). Nothing is written unless an explicit `--out` path is supplied, and `--out` is refused on every other command; `--dry-run` writes no file.
+- `codeloop phase run <phaseId> [--mode serial|swarm|hybrid] [--json] [--dry-run]` executes the phase's ordered issues through the swarm coordinator (default mode from `phase.execution.mode`) and `codeloop swarm <milestone> [--mode ...] [--json] [--dry-run]` resolves the milestone's dependency-ready issues directly. Each dispatched issue receives a distinct worktree (`.worktrees/<issue>`), task checkpoint (`.agyloop/tasks/<issue>.json`), swarm worker checkpoint (`.codeloop/swarm/<runKey>/issues/<issue>.json`), and `StageLease`. `phase.execution` configures concurrency (`maxConcurrentIssues`, `maxConcurrentSubagents`), fleet budget (`tokenBudget` / `onBudgetExhausted`), lease TTL/heartbeat, ordered `waves`, `serialGroups`, `eventsFile` (default `.codeloop/swarm.events.jsonl`) and `checkpointRoot` (default `.codeloop/swarm`). Budget exhaustion halts new dispatches and records `FLEET_BUDGET_EXCEEDED`; events use the shared schema-v1 envelope and are included in `codeloop verify`; merges/sync stay serialized in queue order via the exposed `mergeCandidate`.
+- Mechanical commands (`merge`, `sync`, `release`, `merge-release`, `verify-release`, `post-release`, `record-check`, `reset`, `resume`) are idempotent, honor `--dry-run`, fail closed on ambiguity, and never move/delete published tags or use admin/force merge options.
+- Phase checkpoints live in the git-ignored `.agyloop/phases/<workspaceHash12>-<phaseId>.json`, separate from per-issue checkpoints; corrupt state fails closed naming `codeloop phase reset <phaseId>`.
+- Operator-owned: credentials, branch protections, auto-tag workflow, real deploy/smoke commands (declare them in `postRelease.checks`), human approvals, and resolving blocked stops. Do not put secrets in a phase definition; generated prompts, reports and checkpoints redact tokens, credentials, URL secrets and configured `redactPatterns`.
+
+### Milestone Releases & Verification
+
+Milestone releases use three SemVer labels: `release:major` (breaking changes, an `!` commit marker, or `BREAKING CHANGE`), `release:minor` (`feat` commits), and `release:patch` (otherwise), with precedence `major > minor > patch`. `codeloop release` and `codeloop phase release` open the SemVer-labeled PR to `main`; after merge, the main-only pinned `ajxcodes/auto-tag` workflow in `.github/workflows/ci.yml` publishes the tag and GitHub Release and updates the floating tags. Phase 7 targets `0.8.0` / `release:minor` from the `phase/7` collector.
+
+Verification and release mechanics are documented in [`docs/phase-orchestration.md`](docs/phase-orchestration.md), [`docs/event-ledger.md`](docs/event-ledger.md), [`docs/architecture-audit-phase-7.md`](docs/architecture-audit-phase-7.md), and [`docs/mcp-server.md`](docs/mcp-server.md). `codeloop verify` re-walks the task ledgers and the configured swarm events ledger; `codeloop rebuild-state` derives the `.agyloop/` cache from the ledger.
 
 ### Cross-Repo Issue Migration
 
@@ -248,6 +289,7 @@ Deliberate differences from `migrate.sh`:
 - **Delivery Requires a Merged PR**: Running `codeloop commit` without `--create-pr` pushes the branch and prints the exact `gh pr create …` command, leaving the run undelivered until that PR is opened and merged. Passing `--create-pr` (implied automatically by `--commit-after`) opens the PR directly with sanitized descriptions, milestone metadata, and `Closes #<id>`.
 - **Collector-Branch `Closes #N` Behavior**: A PR that targets a collector branch (`phase/*` / `feature/*`) is not a default-branch PR. GitHub's documented **closing keyword** rule (`Closes #N`) covers the default branch only, and collector-branch merges do not consistently auto-close issues across GitHub workflows (some collector merges auto-close immediately, while others remain open). `codeloop commit` therefore states the measured base — a collector branch, not the default branch — and prints conditional guidance: if `Closes #N` does not close the issue on merge, run `codeloop sync` to close it.
 - **Automatic `TRIAGE` Exit**: Once an associated PR is merged or closed on GitHub, `codeloop next` automatically transitions `TRIAGE` $\rightarrow$ `COMPLETED` and reports idle without requiring a manual `codeloop resume`.
+- **Model-Proposed, Human-Approved Triage**: With `triage.requireApproval: "always"` (default) in `.codeloop/config.json`, direct `codeloop triage <action>` is refused with guidance to run `propose` then `approve`. While a proposal is pending, `next --json` returns `actionType: "human_gate"` and `status --json` exposes `pendingProposal`. `triage.requireApproval` also supports `operator-notes-only` (only operator-note evidence requires approval) and `never` (unattended `approvedBy: "config"` + `ASSUMED`); `yolo` mode behaves as `never` with `approvedBy: "yolo"` + `ASSUMED`. New evidence after a proposal makes `approve` refuse as stale until re-proposed; non-actionable notes dispose as `dismiss` with notes reason without livelocking.
 
 ### Strict `--issue` Resolution & Exit Codes
 
@@ -302,6 +344,66 @@ Running `codeloop init` scaffolds `.codeloop/config.json` (and seamlessly migrat
 | **`reviewer`** | `flash` / `pro` | Two-tier `critique` correlation and `AC_EVIDENCE` acceptance criteria verification |
 | **`triage`** | `inherit` | PR review thread & conversation comment classification and lifecycle routing |
 
+### Per-Role Runner Routing & Failover Chains
+
+Routing is opt-in and absent by default. Add a `routing` section to `.codeloop/config.json` to pin a concrete runner/model chain per role (`planner`, `implementer`, `ingester`, `gate`, `reviewer`, `triage`; `discovery` inherits `planner`). Hops are tried in declaration order on quota exhaustion (`429` / `RESOURCE_EXHAUSTED`) or when the token budget is exceeded; an exhausted chain still checkpoints at `CIRCUIT_BREAKER` (exit code 2). `routing.localFirst: true` resolves an unconfigured role to local Ollama (`opencode` + `ollama/ornith:9b-128k`) before a paid fallback, while explicit per-role routes win:
+
+```json
+{
+  "routing": {
+    "localFirst": true,
+    "roles": {
+      "planner": {
+        "runner": "antigravity",
+        "model": "pro",
+        "fallback": ["opencode:cloud", "opencode:ollama/ornith:9b-128k"]
+      }
+    }
+  }
+}
+```
+
+Each handoff is recorded as an audit-only `FAILOVER` event in the event ledger. `codeloop config` prints the resolved chains when routing is configured.
+
+### Monorepo Workspace Scoping (opt-in)
+
+Repositories with multiple independently-developed packages can declare a `workspace` section in `.codeloop/config.json`:
+
+```json
+{
+  "workspace": {
+    "defaultPackage": "web",
+    "packages": [
+      {
+        "name": "web",
+        "path": "apps/web",
+        "collectorBranch": "phase/7-web",
+        "verification": {
+          "gates": ["pnpm --filter web test"],
+          "fastCheck": ["pnpm --filter web run typecheck"]
+        }
+      },
+      {
+        "name": "api",
+        "path": "apps/api",
+        "verification": {
+          "gates": [
+            "dotnet test projects/dotnet/App.csproj",
+            "docker compose -f projects/compose/web.yml config"
+          ]
+        }
+      }
+    ]
+  }
+}
+```
+
+When the section is present, codeloop becomes package-scoped while the git root stays the repository/worktree root: checkpoints and gate evidence live under `<package>/.agyloop/`, plans under `artifacts/plans/<package>/`, and worktrees at `.worktrees/<package>/<taskId>` on package-qualified task branches (`task/<id>-<package>-<slug>`). Package verification commands are overlaid onto the effective config and are used by the quality gate when the approved plan does not declare its own Quality Gate Targets; a package's optional `collectorBranch` overrides repo-wide collector inference.
+
+Package selection precedence is (1) the invocation directory or `--workspace <dir>` inside a declared package path (longest match), then (2) the package segment of a linked worktree under `.worktrees/<package>/<taskId>`, then (3) `workspace.defaultPackage`. No new CLI flag is introduced. `codeloop init` detects pnpm workspaces and polyglot `projects/*` layouts and scaffolds the section automatically.
+
+**Zero-migration default:** a repository without a `workspace` section behaves exactly as before — the root `.agyloop/`, root `artifacts/plans/`, and `.worktrees/<taskId>` locations are unchanged.
+
 ---
 
 ## 📂 Persistent Workspace Layout
@@ -309,10 +411,12 @@ Running `codeloop init` scaffolds `.codeloop/config.json` (and seamlessly migrat
 ```text
 <project-root>/
 ├── .codeloop/
-│   └── config.json                         # Tracked project & verification profile (from `codeloop init`)
+│   ├── config.json                         # Tracked project & verification profile (from `codeloop init`)
+│   └── phases/<id>.json                    # Tracked phase orchestration definitions (issue #593)
 ├── .agyloop/                               # Gitignored runtime checkpoints (symlinked safely in worktrees)
 │   ├── state.json                          # Root workspace checkpoint
-│   └── tasks/<issue>.json                  # Isolated per-issue state machine checkpoints
+│   ├── tasks/<issue>.json                  # Isolated per-issue state machine checkpoints
+│   └── phases/<hash12>-<phaseId>.json      # Phase-level checkpoints (gitignored; workspace + phase keyed)
 ├── .worktrees/
 │   └── <issue>/                            # Isolated task branch checkout (`task/<id>-*` or `fix/<id>-*`)
 └── artifacts/plans/<issue>-<slug>/         # Gitignored persistent task specifications & telemetry

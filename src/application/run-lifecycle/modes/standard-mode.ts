@@ -1,6 +1,6 @@
 import { RunLifecycleParams, RunLifecycleResult } from '../types';
 import type { PreFlightCheckResult } from '../../../domain';
-import { StateMachine, STAGE_INITIALIZED, STAGE_DISCOVERY, STAGE_APPROVAL, MODE_STANDARD, GATE_APPROVAL, NOTE_PAUSED_APPROVAL_GATE, STAGE_COMPLETED, NOTE_ALREADY_COMPLETED, STAGE_IMPLEMENT, NOTE_GATES_VACUOUS_STANDARD, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT, StageName, NOTE_LIFECYCLE_COMPLETED, NOTE_PAUSED_COMMIT_GATE, GATE_COMMIT } from '../../../domain';
+import { StateMachine, STAGE_INITIALIZED, STAGE_INGEST, STAGE_DISCOVERY, STAGE_INTERVIEW, STAGE_APPROVAL, MODE_STANDARD, GATE_APPROVAL, NOTE_PAUSED_APPROVAL_GATE, STAGE_COMPLETED, NOTE_ALREADY_COMPLETED, STAGE_IMPLEMENT, NOTE_GATES_VACUOUS_STANDARD, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT, STAGE_AWAIT_CI, StageName, NOTE_LIFECYCLE_COMPLETED, NOTE_PAUSED_COMMIT_GATE, GATE_COMMIT, NOTE_PR_CREATED_WAITING_FOR_CI, NOTE_PR_EXISTS_WAITING_FOR_CI, NOTE_INGEST_PENDING, NOTE_INTERVIEW_PENDING } from '../../../domain';
 import { StartImplementationResult } from '../../start-implementation';
 import { QualityGateRunResult } from '../../run-quality-gate';
 import { RunReviewResult } from '../../run-review';
@@ -18,8 +18,8 @@ export async function runStandardMode(runner: LifecycleModeRunner,
   workspace: string,
   preflightResult?: PreFlightCheckResult
 ): Promise<RunLifecycleResult> {
-  // 1. If at INITIALIZED or DISCOVERY: run planning and halt at APPROVAL gate
-  if (sm.currentStage === STAGE_INITIALIZED || sm.currentStage === STAGE_DISCOVERY) {
+  // 1. If at INITIALIZED, DISCOVERY or INTERVIEW: run planning and halt at APPROVAL gate
+  if (sm.currentStage === STAGE_INITIALIZED || sm.currentStage === STAGE_DISCOVERY || sm.currentStage === STAGE_INTERVIEW) {
     const planResult = await runner.startPlanningUseCase.execute({
       mode: sm.mode,
       issue: sm.issue,
@@ -28,9 +28,11 @@ export async function runStandardMode(runner: LifecycleModeRunner,
       dryRun: params.dryRun,
       configPath: params.configPath,
       skipDiscovery: params.skipDiscovery,
+      skipInterview: params.skipInterview,
       planPath: params.planPath,
       planDir: params.planDir,
       noSync: params.noSync,
+      noIngest: params.noIngest,
       onProgress: params.onProgress,
       workspaceDir: workspace
     });
@@ -48,7 +50,11 @@ export async function runStandardMode(runner: LifecycleModeRunner,
           ? formatDiscoveryParkMessage(runner, planResult)
           : isApproval
             ? NOTE_PAUSED_APPROVAL_GATE
-            : `Pipeline advanced to ${planResult.stateMachine.currentStage}.`
+            : planResult.stateMachine.currentStage === STAGE_INGEST
+              ? NOTE_INGEST_PENDING
+              : planResult.stateMachine.currentStage === STAGE_INTERVIEW
+                ? NOTE_INTERVIEW_PENDING
+                : `Pipeline advanced to ${planResult.stateMachine.currentStage}.`
     };
   }
 
@@ -217,7 +223,13 @@ export async function runStandardMode(runner: LifecycleModeRunner,
         draftCommitResult: draftResult,
         executeCommitResult: execResult,
         worktree: execResult.success ? null : worktree,
-        message: NOTE_LIFECYCLE_COMPLETED
+        message: execResult.success
+          ? execResult.currentStage === STAGE_AWAIT_CI
+            ? execResult.prCreated
+              ? NOTE_PR_CREATED_WAITING_FOR_CI
+              : NOTE_PR_EXISTS_WAITING_FOR_CI
+            : NOTE_LIFECYCLE_COMPLETED
+          : 'Commit not executed.'
       };
     }
 
@@ -249,7 +261,13 @@ export async function runStandardMode(runner: LifecycleModeRunner,
         draftCommitResult: draftResult,
         executeCommitResult: execResult,
         worktree: execResult.success ? null : worktree,
-        message: execResult.success ? NOTE_LIFECYCLE_COMPLETED : NOTE_PAUSED_COMMIT_GATE
+        message: execResult.success
+          ? execResult.currentStage === STAGE_AWAIT_CI
+            ? execResult.prCreated
+              ? NOTE_PR_CREATED_WAITING_FOR_CI
+              : NOTE_PR_EXISTS_WAITING_FOR_CI
+            : NOTE_LIFECYCLE_COMPLETED
+          : NOTE_PAUSED_COMMIT_GATE
       };
     }
 

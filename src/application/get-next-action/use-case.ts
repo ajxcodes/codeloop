@@ -1,13 +1,15 @@
-import { GetNextActionParams, NextActionResult, DirectiveResult } from './types';
-import { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGateway, WorktreeManagerPort, BuildDetectorPort, GateReportRepositoryPort, WorkspaceMutationProbePort, CritiquePort } from '../../ports';
+import { GetNextActionParams, NextActionResult, DirectiveResult, StageLeaseView } from './types';
+import { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGateway, WorktreeManagerPort, BuildDetectorPort, GateReportRepositoryPort, WorkspaceMutationProbePort, CritiquePort, CiLogDistillerPort, CommandExecutorPort, CiPollerPort } from '../../ports';
 import { ResolveSubagentUseCase } from '../resolve-subagent';
 import type { InferBaseBranchUseCase } from '../infer-base-branch';
 import type { ImplementationProbe } from '../detect-implementation-diff';
-import { StateMachine, parseIssueToken, ValidationError, IssueNumber, STAGE_COMPLETED, STAGE_TRIAGE, NOTE_PAUSED_TRIAGE_GATE, GATE_TRIAGE, STAGE_DISCOVERY, NOTE_RESTARTED_FROM_COMPLETED, formatTriageGateEndedNote, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, STAGE_INITIALIZED, STAGE_PLAN, STAGE_APPROVAL, STAGE_IMPLEMENT, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT } from '../../domain';
+import { StateMachine, parseIssueToken, ValidationError, IssueNumber, STAGE_COMPLETED, STAGE_TRIAGE, NOTE_PAUSED_TRIAGE_GATE, GATE_TRIAGE, STAGE_DISCOVERY, STAGE_INTERVIEW, NOTE_RESTARTED_FROM_COMPLETED, formatTriageGateEndedNote, TRIAGE_EXIT_PULL_REQUEST_TERMINAL, STAGE_INITIALIZED, STAGE_INGEST, STAGE_PLAN, STAGE_APPROVAL, STAGE_IMPLEMENT, STAGE_QUALITY_GATE, STAGE_REVIEW, STAGE_COMMIT, STAGE_AWAIT_CI, NOTE_AWAIT_CI_GATE_TITLE, NOTE_WAITING_FOR_CI_DIRECTIVE_TITLE, StageLease, GATE_CIRCUIT_BREAKER } from '../../domain';
 import { resolveCompletedReentry, resolveTriageReentry } from '../lifecycle-reentry-policy';
 import { findPullRequestOrNull } from './review-context';
-import { detectOpenReviewFeedback } from './review-context';
+import { detectTriageEvidence } from './review-context';
 import { saveContext } from './discovery-context';
+import { buildIngestDirective } from './ingest-directive';
+import { buildInterviewDirective } from './interview-directive';
 import { buildInitializedDirective } from './stage-directives';
 import { buildDiscoveryDirective } from './stage-directives';
 import { buildPlanDirective } from './stage-directives';
@@ -19,6 +21,32 @@ import { buildCommitDirective } from './gate-directives';
 import { buildTriageDirective } from './gate-directives';
 import { buildCompletedDirective } from './gate-directives';
 import type { StageDirectiveContext } from './types';
+import type { EtherSandboxService } from '../ether-sandbox-service';
+import { evaluateAwaitCiGate, recheckCompletedCi, buildCiOutcomeView, resolveCiSettings, type AwaitCiOutcome } from '../await-ci';
+import { ensureAwaitCiPoller } from '../ci-poller';
+import { createCiCheckFetchCache, enrichCiEvidenceForTriage } from '../ci-evidence';
+import {
+  resolveLeaseConfig,
+  evaluateActiveLease,
+  buildLeaseRecoveryPayload
+} from '../lease-service';
+
+function toLeaseView(lease: StageLease | null, now: string): StageLeaseView | null {
+  if (!lease) {
+    return null;
+  }
+  const remainingMs = Date.parse(lease.expiresAt) - Date.parse(now);
+  return {
+    leaseId: lease.leaseId,
+    stage: lease.stage,
+    role: lease.role,
+    attempt: lease.attempt,
+    acquiredAt: lease.acquiredAt,
+    expiresAt: lease.expiresAt,
+    ttlSeconds: lease.ttlSeconds,
+    expiresInSeconds: Math.max(0, Math.ceil(remainingMs / 1000))
+  };
+}
 
 export class GetNextActionUseCase {
   readonly stateRepo: StateRepository;
@@ -45,6 +73,18 @@ export class GetNextActionUseCase {
    */
   readonly workspaceMutationProbe?: WorkspaceMutationProbePort;
 
+  /** The CI log distiller (issue #578). Optional; absence degrades to fallback. */
+  readonly ciLogDistiller?: CiLogDistillerPort;
+
+  /** Optional Ether sandbox provider guidance for the dispatched gate (#608). */
+  readonly etherSandboxService?: EtherSandboxService;
+
+  /** Optional command executor for read-only CLI ingest sources (#609). */
+  readonly commandExecutor?: CommandExecutorPort;
+
+  /** Optional durable AWAIT_CI background poller (issue #601). */
+  readonly ciPoller?: CiPollerPort;
+
   constructor(
     stateRepo: StateRepository,
     configRepo: ConfigRepository,
@@ -69,7 +109,17 @@ export class GetNextActionUseCase {
     // Issue #389: the DISCOVERY scoped-write probe. Optional so every existing
     // 1–11 arg call site keeps compiling; without it the boundary is
     // unmeasured and `stageFindings` is absent (never an empty claim).
-    workspaceMutationProbe?: WorkspaceMutationProbePort
+    workspaceMutationProbe?: WorkspaceMutationProbePort,
+    // Issue #578: the CI log distiller. Optional; without it enrichment
+    // records the name+URL fallback digest instead of blocking TRIAGE.
+    ciLogDistiller?: CiLogDistillerPort,
+    // Issue #608: thin Ether sandbox provider guidance on the GATE directive.
+    etherSandboxService?: EtherSandboxService,
+    // Issue #609: read-only CLI ingest execution via CommandExecutorPort.
+    commandExecutor?: CommandExecutorPort,
+    // Issue #601: durable AWAIT_CI background poller (optional, last arg so
+    // every existing positional call site keeps compiling).
+    ciPoller?: CiPollerPort
   ) {
     this.stateRepo = stateRepo;
     this.configRepo = configRepo;
@@ -84,6 +134,10 @@ export class GetNextActionUseCase {
     this.implementationProbe = implementationProbe;
     this.gateReportRepo = gateReportRepo;
     this.workspaceMutationProbe = workspaceMutationProbe;
+    this.ciLogDistiller = ciLogDistiller;
+    this.etherSandboxService = etherSandboxService;
+    this.commandExecutor = commandExecutor;
+    this.ciPoller = ciPoller;
   }
 
   public async execute(params: GetNextActionParams = {}): Promise<NextActionResult> {
@@ -101,6 +155,10 @@ export class GetNextActionUseCase {
     wouldWrite: string[]
   ): Promise<DirectiveResult> {
     const cwd = params.workspaceDir || process.cwd();
+    const now =
+      typeof params.now === 'string' && params.now.trim().length > 0
+        ? params.now
+        : new Date().toISOString();
     const snapshot = await this.stateRepo.load();
     const sm = snapshot ? StateMachine.fromSnapshot(snapshot) : StateMachine.createInitial();
 
@@ -109,6 +167,8 @@ export class GetNextActionUseCase {
     // while declaring it. `wouldWrite` is the operator-visible declaration.
     const persisted = snapshot !== null;
     const writesEnabled = persisted && params.dryRun !== true;
+    // Issue #578: memoise failed-check fetches by (PR, head SHA) for this run.
+    const ciCache = createCiCheckFetchCache();
 
     const config = this.configRepo.loadConfig({
       customPath: params.configPath,
@@ -183,6 +243,13 @@ export class GetNextActionUseCase {
     // It is the same class of write — evidence-driven, never an invented
     // advance — and it is also declared in `wouldWrite` under `--dry-run`.
     //
+    // Issue #575 adds the AWAIT_CI evidence-driven gate writes: `ciWatch`
+    // fetch/cache state and the AWAIT_CI -> COMPLETED/TRIAGE transition when a
+    // terminal outcome or accepted evidence is measured. A COMPLETED run with a
+    // re-checkable watch may likewise move to TRIAGE when new evidence lands.
+    // These are the only new permitted writes; `--dry-run` still declares
+    // every one in `wouldWrite` and persists nothing.
+    //
     // Issue #389 adds ONE more permitted context-field write:
     // `discoveryMutationBaseline`. It is captured at the FIRST real DISCOVERY
     // dispatch read (never while paused at a gate), at most once per round, so
@@ -190,6 +257,56 @@ export class GetNextActionUseCase {
     // It never advances a stage, `transition()` clears it when the round ends,
     // and `--dry-run` declares it in `wouldWrite` rather than persisting it.
     const restartOptIn = params.restart === true;
+
+    // Issue #575: a COMPLETED run whose CI watch timed out, remained pending,
+    // failed, or was declined may re-check checks and apply the entry decision.
+    let recheckHumanGate: AwaitCiOutcome | null = null;
+    if (sm.currentStage === STAGE_COMPLETED && sm.ciWatch) {
+      const recheckCtx: StageDirectiveContext = {
+        sm,
+        config,
+        cwd,
+        activeIssue,
+        baseBranch: sm.baseBranch || 'main',
+        taskBranch: sm.worktree?.branch ?? null,
+        worktreePath: sm.worktree?.worktreePath ?? null,
+        writesEnabled,
+        wouldWrite
+      };
+      const recheck = await recheckCompletedCi(this, recheckCtx, Date.now());
+      if (recheck) {
+        if (recheck.kind === 'triage' || recheck.kind === 'human_gate' || recheck.changed) {
+          await saveContext(
+            this,
+            sm,
+            writesEnabled,
+            `checkpoint: CI re-check (${recheck.kind})`,
+            wouldWrite
+          );
+        }
+        if (recheck.kind === 'human_gate') {
+          recheckHumanGate = recheck;
+        }
+      }
+    }
+    if (recheckHumanGate) {
+      return {
+        currentStage: STAGE_COMPLETED,
+        nextStage: STAGE_TRIAGE,
+        actionType: 'human_gate',
+        title: recheckHumanGate.title ?? NOTE_AWAIT_CI_GATE_TITLE,
+        description: recheckHumanGate.description ?? '',
+        humanSummary: recheckHumanGate.humanSummary ?? '',
+        baseBranch: sm.baseBranch || 'main',
+        taskBranch: sm.worktree?.branch ?? null,
+        worktreePath: sm.worktree?.worktreePath ?? null,
+        triageEvidence: sm.triageEvidence.map((evidence) => evidence.toJSON()),
+        pendingProposal:
+          sm.triageProposal && sm.triageProposal.approvedBy === null
+            ? sm.triageProposal.toJSON()
+            : null
+      };
+    }
 
     if (sm.currentStage === STAGE_COMPLETED) {
       // Probe the CHECKPOINT's own issue, not `activeIssue`.
@@ -202,9 +319,35 @@ export class GetNextActionUseCase {
       // issue was recorded (`issue: null`), which cannot be resolved from the
       // checkpoint itself.
       const feedbackIssue = sm.issue ?? activeIssue;
-      const feedback = feedbackIssue
-        ? await detectOpenReviewFeedback(this, feedbackIssue, cwd, sm.triageDisposition)
+      const rawFeedback = feedbackIssue
+        ? await detectTriageEvidence(
+            this,
+            feedbackIssue,
+            cwd,
+            sm.triageDisposition,
+            sm.triageEvidence,
+            { ciCache }
+          )
         : null;
+      const feedback =
+        rawFeedback && sm.triageEntry?.decision === 'declined'
+          ? (() => {
+              const remaining = rawFeedback.evidence.filter(
+                (evidence) => !sm.triageEntry!.covers(evidence.key)
+              );
+              if (remaining.length === 0) {
+                return null;
+              }
+              return {
+                ...rawFeedback,
+                evidence: remaining,
+                commentCount: remaining.filter(
+                  (evidence) => evidence.source === 'pr-comment'
+                ).length,
+                payload: remaining.map((evidence) => evidence.summary).join('\n')
+              };
+            })()
+          : rawFeedback;
       const decision = resolveCompletedReentry({
         currentStage: sm.currentStage,
         restartOptIn,
@@ -215,6 +358,7 @@ export class GetNextActionUseCase {
         // Byte-identical to RunLifecycleUseCase's TRIAGE route, now sharing one
         // rule definition (`shouldRouteToTriage`) with it.
         if (sm.canTransition(STAGE_TRIAGE)) {
+          sm.setTriageEvidence(feedback.detected);
           sm.setTriagePayload(feedback.payload);
           sm.transition(STAGE_TRIAGE, {
             note: NOTE_PAUSED_TRIAGE_GATE,
@@ -224,10 +368,24 @@ export class GetNextActionUseCase {
           // TRIAGE is in HUMAN_WAIT_GATES, so transition() preserves the pause
           // rather than consuming it as a stale mechanical halt.
           sm.pauseAtGate(GATE_TRIAGE);
+          let digestChanged = false;
+          if (writesEnabled) {
+            digestChanged = await enrichCiEvidenceForTriage(
+              {
+                githubGateway: this.githubGateway,
+                ciLogDistiller: this.ciLogDistiller,
+                configRepo: this.configRepo
+              },
+              { sm, config, cwd },
+              { currentHeadSha: feedback.headSha ?? sm.ciWatch?.headSha ?? null }
+            );
+          }
           await saveContext(this,
             sm,
             writesEnabled,
-            'checkpoint: stage TRIAGE (pausedAtGate TRIAGE)',
+            digestChanged
+              ? 'checkpoint: stage TRIAGE (pausedAtGate TRIAGE, CI digest)'
+              : 'checkpoint: stage TRIAGE (pausedAtGate TRIAGE)',
             wouldWrite
           );
         }
@@ -318,6 +476,65 @@ export class GetNextActionUseCase {
     const worktreePath = sm.worktree?.worktreePath || null;
     const taskBranch = sm.worktree?.branch || null;
     const baseBranch = sm.baseBranch || 'main';
+
+    // ---- Stage lease lifecycle (issue #606) --------------------------------
+    // Evaluate the active lease at the ONE chokepoint after context/issue
+    // resolution and before the stage switch. An expired lease is reclaimed,
+    // its abandonment counted, and either the breaker trips or the current
+    // stage is rebuilt with a recovery payload.
+    const leaseConfig = resolveLeaseConfig(config);
+    let leaseReclaimed = false;
+    let selfCorrectionPayload: string | null = null;
+    const saveLeaseContext = async (reason: string): Promise<void> => {
+      try {
+        await saveContext(this, sm, writesEnabled, reason, wouldWrite);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `[codeloop] Warning: could not persist stage lease at ${this.stateRepo.getStateFilePath()}: ${message}`
+        );
+      }
+    };
+    const leaseEvaluation = evaluateActiveLease(sm, now);
+    if (leaseEvaluation.expired && leaseEvaluation.activeLease) {
+      const reclaimed = leaseEvaluation.activeLease;
+      leaseReclaimed = true;
+      sm.clearActiveLease();
+      sm.incrementLeaseAbandonCount();
+      if (sm.leaseAbandonCount >= leaseConfig.maxLeaseAbandons) {
+        sm.pauseAtGate(GATE_CIRCUIT_BREAKER);
+        await saveLeaseContext('checkpoint: stage lease reclaimed (CIRCUIT_BREAKER)');
+        return {
+          currentStage: sm.currentStage,
+          nextStage: sm.currentStage,
+          actionType: 'human_gate',
+          title: 'Stage Lease Abandonment Circuit Breaker',
+          description: `Stage lease ${reclaimed.leaseId} expired and hit the abandonment limit (${sm.leaseAbandonCount}/${leaseConfig.maxLeaseAbandons}). The pipeline is paused at ${GATE_CIRCUIT_BREAKER}; run \`codeloop resume\` to clear the breaker.`,
+          humanSummary: `Stage lease ${reclaimed.leaseId} was abandoned ${sm.leaseAbandonCount} time(s), reaching the limit of ${leaseConfig.maxLeaseAbandons}. The pipeline is paused at ${GATE_CIRCUIT_BREAKER}; inspect the workspace and run \`codeloop resume\`.`,
+          baseBranch,
+          taskBranch,
+          worktreePath,
+          lease: null,
+          leaseReclaimed: true,
+          leaseAbandonCount: sm.leaseAbandonCount,
+          selfCorrectionPayload: null,
+          triageEvidence: sm.triageEvidence.map((evidence) => evidence.toJSON()),
+          pendingProposal:
+            sm.triageProposal && sm.triageProposal.approvedBy === null
+              ? sm.triageProposal.toJSON()
+              : null
+        };
+      }
+      await saveLeaseContext('checkpoint: stage lease reclaimed');
+      selfCorrectionPayload = buildLeaseRecoveryPayload(
+        sm,
+        reclaimed,
+        now,
+        sm.leaseAbandonCount + 1,
+        leaseConfig.maxLeaseAbandons
+      );
+    }
+
     const ctx: StageDirectiveContext = {
       sm,
       config,
@@ -327,50 +544,278 @@ export class GetNextActionUseCase {
       taskBranch,
       worktreePath,
       writesEnabled,
-      wouldWrite
+      wouldWrite,
+      leaseRecoveryPayload: selfCorrectionPayload,
+      etherSandboxService: this.etherSandboxService
     };
 
+    let directive: DirectiveResult;
     switch (sm.currentStage) {
       case STAGE_INITIALIZED: {
-      return buildInitializedDirective(ctx);
+      directive = buildInitializedDirective(ctx);
+      break;
+      }
+
+      case STAGE_INGEST: {
+      directive = await buildIngestDirective(this, ctx);
+      break;
       }
 
       case STAGE_DISCOVERY: {
-      return await buildDiscoveryDirective(this, ctx);
+      directive = await buildDiscoveryDirective(this, ctx);
+      break;
+      }
+
+      case STAGE_INTERVIEW: {
+      directive = buildInterviewDirective(this, ctx);
+      break;
       }
 
       case STAGE_PLAN: {
-      return await buildPlanDirective(this, ctx);
+      directive = await buildPlanDirective(this, ctx);
+      break;
       }
 
       case STAGE_APPROVAL: {
-      return await buildApprovalDirective(this, ctx);
+      directive = await buildApprovalDirective(this, ctx);
+      break;
       }
 
       case STAGE_IMPLEMENT: {
-      return await buildImplementDirective(this, ctx);
+      directive = await buildImplementDirective(this, ctx);
+      break;
       }
 
       case STAGE_QUALITY_GATE: {
-      return await buildQualityGateDirective(this, ctx);
+      directive = await buildQualityGateDirective(this, ctx);
+      break;
       }
 
       case STAGE_REVIEW: {
-      return await buildReviewDirective(this, ctx);
+      directive = await buildReviewDirective(this, ctx);
+      break;
       }
 
       case STAGE_COMMIT: {
-      return buildCommitDirective(this, ctx);
+      directive = buildCommitDirective(this, ctx);
+      break;
       }
 
       case STAGE_TRIAGE: {
-      return buildTriageDirective(this, ctx);
+      const hasPendingProposal =
+        sm.triageProposal !== null && sm.triageProposal.approvedBy === null;
+      if (!hasPendingProposal && writesEnabled) {
+        const triageIssue = sm.issue ?? activeIssue;
+        const triagePr = triageIssue
+          ? await findPullRequestOrNull(this, triageIssue, cwd)
+          : null;
+        const openPr = triagePr && triagePr.state === 'OPEN' ? triagePr : null;
+        const digestChanged = await enrichCiEvidenceForTriage(
+          {
+            githubGateway: this.githubGateway,
+            ciLogDistiller: this.ciLogDistiller,
+            configRepo: this.configRepo
+          },
+          { sm, config, cwd },
+          { currentHeadSha: openPr?.headRefOid ?? null }
+        );
+        if (digestChanged) {
+          await saveContext(
+            this,
+            sm,
+            writesEnabled,
+            'checkpoint: TRIAGE CI digest',
+            wouldWrite
+          );
+        }
+      }
+      directive = buildTriageDirective(this, ctx);
+      break;
+      }
+
+      case STAGE_AWAIT_CI: {
+        const outcome = await evaluateAwaitCiGate(
+          this,
+          ctx,
+          Date.now()
+        );
+        if (
+          outcome.kind === 'wait' &&
+          writesEnabled &&
+          sm.ciWatch &&
+          this.ciPoller
+        ) {
+          try {
+            await ensureAwaitCiPoller(this.ciPoller, {
+              sm,
+              issue: sm.issue ?? activeIssue,
+              workspaceDir: cwd,
+              configPath: params.configPath ?? null,
+              nowMs: Date.now(),
+              intervalMs: resolveCiSettings(config).intervalMs
+            });
+          } catch {
+            // Issue #601: a poller start failure never breaks `next`.
+          }
+        }
+        const ciOutcome =
+          buildCiOutcomeView(
+            sm.ciWatch,
+            outcome.kind === 'wait' ? 'pending' : null
+          ) ?? outcome.ciOutcome;
+        if (outcome.kind === 'wait') {
+          await saveContext(
+            this,
+            sm,
+            writesEnabled,
+            'checkpoint: CI watch (waiting)',
+            wouldWrite
+          );
+          const retry = outcome.retryAfterSeconds ?? 1;
+          directive = {
+            currentStage: STAGE_AWAIT_CI,
+            nextStage: STAGE_AWAIT_CI,
+            actionType: 'wait',
+            retryAfterSeconds: retry,
+            title: NOTE_WAITING_FOR_CI_DIRECTIVE_TITLE,
+            description: `Waiting for CI checks to settle; retry in ${retry}s.`,
+            humanSummary: `Waiting for CI checks to settle; retry in ${retry}s.`,
+            baseBranch,
+            taskBranch,
+            worktreePath,
+            ...(outcome.warning ? { warning: outcome.warning } : {}),
+            ...(ciOutcome ? { ciOutcome } : {})
+          };
+        } else if (outcome.kind === 'completed') {
+          await saveContext(
+            this,
+            sm,
+            writesEnabled,
+            'checkpoint: stage COMPLETED (CI watch)',
+            wouldWrite
+          );
+          const completed = buildCompletedDirective(this, ctx);
+          directive = {
+            ...completed,
+            ...(outcome.warning ? { warning: outcome.warning } : {}),
+            ...(outcome.reason
+              ? { humanSummary: `${completed.humanSummary} ${outcome.reason}` }
+              : {}),
+            ...(ciOutcome ? { ciOutcome } : {})
+          };
+        } else if (outcome.kind === 'triage') {
+          if (writesEnabled) {
+            await enrichCiEvidenceForTriage(
+              {
+                githubGateway: this.githubGateway,
+                ciLogDistiller: this.ciLogDistiller,
+                configRepo: this.configRepo
+              },
+              { sm, config, cwd },
+              { currentHeadSha: sm.ciWatch?.headSha ?? outcome.headSha ?? null }
+            );
+          }
+          await saveContext(
+            this,
+            sm,
+            writesEnabled,
+            'checkpoint: stage TRIAGE (CI evidence)',
+            wouldWrite
+          );
+          directive = {
+            ...buildTriageDirective(this, ctx),
+            ...(ciOutcome ? { ciOutcome } : {})
+          };
+        } else if (outcome.kind === 'human_gate') {
+          await saveContext(
+            this,
+            sm,
+            writesEnabled,
+            'checkpoint: AWAIT_CI human gate',
+            wouldWrite
+          );
+          directive = {
+            currentStage: STAGE_AWAIT_CI,
+            nextStage: STAGE_TRIAGE,
+            actionType: 'human_gate',
+            title: outcome.title ?? NOTE_AWAIT_CI_GATE_TITLE,
+            description: outcome.description ?? '',
+            humanSummary: outcome.humanSummary ?? '',
+            baseBranch,
+            taskBranch,
+            worktreePath,
+            ...(ciOutcome ? { ciOutcome } : {})
+          };
+        } else {
+          directive = buildCompletedDirective(this, ctx);
+        }
+        break;
       }
 
       case STAGE_COMPLETED:
       default: {
-      return buildCompletedDirective(this, ctx);
+      directive = buildCompletedDirective(this, ctx);
+      break;
       }
     }
+
+    let finalDirective = directive;
+    // A reclaimed lease's recovery payload travels with EVERY role's prompt.
+    if (selfCorrectionPayload && finalDirective.invocationPayload) {
+      const subagents = finalDirective.invocationPayload.Subagents.map((item) =>
+        item.Prompt.includes(selfCorrectionPayload)
+          ? item
+          : { ...item, Prompt: `${item.Prompt}\n\n${selfCorrectionPayload}` }
+      );
+      finalDirective = {
+        ...finalDirective,
+        invocationPayload: {
+          ...finalDirective.invocationPayload,
+          Subagents: subagents
+        }
+      };
+    }
+
+    let leaseForResult: StageLease | null = sm.activeLease;
+    if (finalDirective.actionType === 'subagent' && finalDirective.role) {
+      const current = sm.activeLease;
+      const reusable =
+        current !== null &&
+        !current.isExpired(now) &&
+        current.stage === sm.currentStage &&
+        current.role === finalDirective.role;
+      if (!reusable) {
+        const acquired = StageLease.acquire({
+          issue: sm.issue ?? activeIssue ?? null,
+          stage: sm.currentStage,
+          role: finalDirective.role,
+          attempt: sm.leaseAbandonCount + 1,
+          now,
+          ttlSeconds: leaseConfig.leaseTtlSeconds
+        });
+        sm.setActiveLease(acquired);
+        await saveLeaseContext('checkpoint: stage lease');
+        leaseForResult = acquired;
+      } else {
+        leaseForResult = current;
+      }
+    } else if (sm.activeLease) {
+      sm.clearActiveLease();
+      await saveLeaseContext('checkpoint: release stage lease');
+      leaseForResult = null;
+    }
+
+    return {
+      ...finalDirective,
+      lease: toLeaseView(leaseForResult, now),
+      leaseReclaimed,
+      leaseAbandonCount: sm.leaseAbandonCount,
+      selfCorrectionPayload,
+      triageEvidence: sm.triageEvidence.map((evidence) => evidence.toJSON()),
+      pendingProposal:
+        sm.triageProposal && sm.triageProposal.approvedBy === null
+          ? sm.triageProposal.toJSON()
+          : null
+    };
   }
 }

@@ -15,6 +15,7 @@ import {
   ROLE_REVIEWER,
   ROLE_DISCOVERY,
   ROLE_TRIAGE,
+  ROLE_INGESTER,
   DEFAULT_PROMPTS_DIR,
   PROMPT_FILE_PLANNER,
   PROMPT_FILE_IMPLEMENTER,
@@ -22,11 +23,13 @@ import {
   PROMPT_FILE_REVIEWER,
   PROMPT_FILE_DISCOVERY,
   PROMPT_FILE_TRIAGE,
+  PROMPT_FILE_INGEST,
   DEFAULT_PLANNER_SYSTEM_PROMPT,
   DEFAULT_IMPLEMENTER_SYSTEM_PROMPT,
   DEFAULT_GATE_SYSTEM_PROMPT,
   DEFAULT_REVIEWER_SUBAGENT_SYSTEM_PROMPT,
   DEFAULT_DISCOVERY_SYSTEM_PROMPT,
+  DEFAULT_INGEST_SYSTEM_PROMPT,
   buildDefaultTriageSystemPrompt
 } from '../domain';
 
@@ -60,6 +63,9 @@ export class FilePromptRepository implements PromptRepository {
     }
     if (role === ROLE_TRIAGE) {
       return buildDefaultTriageSystemPrompt();
+    }
+    if (role === ROLE_INGESTER) {
+      return DEFAULT_INGEST_SYSTEM_PROMPT;
     }
 
     return '';
@@ -98,6 +104,9 @@ export class FilePromptRepository implements PromptRepository {
     }
     if (role === ROLE_TRIAGE) {
       return PROMPT_FILE_TRIAGE;
+    }
+    if (role === ROLE_INGESTER) {
+      return PROMPT_FILE_INGEST;
     }
     return `${role}.md`;
   }

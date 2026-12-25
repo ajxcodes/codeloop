@@ -1,10 +1,14 @@
-import { COMMAND_INIT, COMMAND_RESUME, COMMAND_HALT, COMMAND_GATE_REPORT, COMMAND_DEVIATION, COMMAND_REVIEW, COMMAND_SYNC, COMMAND_MIGRATE_ISSUE, EXIT_CODE_FAILURE, COMMAND_OPENCODE } from '../../domain';
+import { COMMAND_INIT, COMMAND_RESUME, COMMAND_HALT, COMMAND_GATE_REPORT, COMMAND_DEVIATION, COMMAND_REVIEW, COMMAND_SYNC, COMMAND_VERIFY, COMMAND_REBUILD_STATE, COMMAND_USAGE, COMMAND_INGEST, COMMAND_INTERVIEW, COMMAND_LEASE, COMMAND_AWAIT_CI, COMMAND_MIGRATE_ISSUE, COMMAND_OPENCODE, COMMAND_PHASE, COMMAND_MCP, COMMAND_ETHER, COMMAND_SWARM, EXIT_CODE_FAILURE } from '../../domain';
 import type { CliCommandContext } from './context';
 import { runInitCommand, runNextCommand, runResetCommand, runResumeCommand, runHaltCommand, runAbortCommand, runTransitionCommand, runDefaultCommand } from './commands/lifecycle';
 import { runBranchInfoCommand, runStatusCommand, runConfigCommand, runModelsCommand } from './commands/inspection';
 import { runWorktreeCommand } from './commands/worktree';
 import { runCritiqueCommand, runTriageCommand } from './commands/triage';
 import { runGateReportCommand, runDeviationCommand } from './commands/evidence';
+import { runVerifyCommand, runRebuildStateCommand } from './commands/ledger';
+import { runUsageCommand } from './commands/usage';
+import { runIngestCommand } from './commands/ingest';
+import { runInterviewCommand } from './commands/interview';
 import { runReviewCommand } from './commands/review';
 import { runPromptCommand, runReleaseCommand, runCommitCommand } from './commands/delivery';
 import { runPlanCommand, runImplementCommand } from './commands/planning';
@@ -12,6 +16,12 @@ import { runSyncCommand } from './commands/sync';
 import { runMigrateIssueCommand } from './commands/migration';
 import { runYoloCommand } from './commands/yolo';
 import { runOpencodeCommand } from './commands/opencode';
+import { runPhaseCommand } from './commands/phase';
+import { runSwarmCommand } from './commands/swarm';
+import { runLeaseCommand } from './commands/lease';
+import { runAwaitCiCommand } from './commands/await-ci';
+import { runMcpCommand } from './commands/mcp';
+import { runEtherCommand } from './commands/ether';
 
 /**
  * The thin dispatcher: one branch per top-level subcommand (issue #547).
@@ -77,6 +87,10 @@ export async function dispatch(ctx: CliCommandContext): Promise<number> {
       return await runCritiqueCommand(ctx);
     }
 
+    case COMMAND_ETHER: {
+      return await runEtherCommand(ctx);
+    }
+
     case 'triage': {
       return await runTriageCommand(ctx);
     }
@@ -117,6 +131,34 @@ export async function dispatch(ctx: CliCommandContext): Promise<number> {
       return await runSyncCommand(ctx);
     }
 
+    case COMMAND_VERIFY: {
+      return await runVerifyCommand(ctx);
+    }
+
+    case COMMAND_REBUILD_STATE: {
+      return await runRebuildStateCommand(ctx);
+    }
+
+    case COMMAND_USAGE: {
+      return await runUsageCommand(ctx);
+    }
+
+    case COMMAND_INGEST: {
+      return await runIngestCommand(ctx);
+    }
+
+    case COMMAND_INTERVIEW: {
+      return await runInterviewCommand(ctx);
+    }
+
+    case COMMAND_LEASE: {
+      return await runLeaseCommand(ctx);
+    }
+
+    case COMMAND_AWAIT_CI: {
+      return await runAwaitCiCommand(ctx);
+    }
+
     case COMMAND_MIGRATE_ISSUE: {
       return await runMigrateIssueCommand(ctx);
     }
@@ -132,6 +174,18 @@ export async function dispatch(ctx: CliCommandContext): Promise<number> {
 
     case COMMAND_OPENCODE: {
       return await runOpencodeCommand(ctx);
+    }
+
+    case COMMAND_PHASE: {
+      return await runPhaseCommand(ctx);
+    }
+
+    case COMMAND_SWARM: {
+      return await runSwarmCommand(ctx);
+    }
+
+    case COMMAND_MCP: {
+      return await runMcpCommand(ctx);
     }
 
     default: {

@@ -1,8 +1,9 @@
 import { resolveCommandContext } from '../scope';
 import { formatStageBadge } from '../formatting';
-import { ROLE_PLANNER, SUBAGENT_ROLES, EXIT_CODE_FAILURE, DEFAULT_PROMPTS_DIR, EXIT_CODE_SUCCESS, NOTE_RELEASE_NOTES_DEPENDENCY, MilestoneReleaseError, StateMachine } from '../../../domain';
+import { ROLE_PLANNER, SUBAGENT_ROLES, EXIT_CODE_FAILURE, DEFAULT_PROMPTS_DIR, EXIT_CODE_SUCCESS, NOTE_RELEASE_NOTES_DEPENDENCY, MilestoneReleaseError, StateMachine, STAGE_AWAIT_CI } from '../../../domain';
 import { ResolveSubagentUseCase, MilestoneReleaseUseCase, DraftCommitUseCase, ExecuteCommitUseCase } from '../../../application';
 import { paint } from '../../color-policy';
+import { ensureCiPollerAfterCommand } from '../ci-poller-bootstrap';
 import * as fs from 'fs';
 import type { CliCommandContext } from '../context';
 
@@ -54,7 +55,7 @@ export async function runPromptCommand(cliContext: CliCommandContext): Promise<n
 }
 
 export async function runReleaseCommand(cliContext: CliCommandContext): Promise<number> {
-  const { worktreeManager, githubGateway, configRepo, commandExecutor, options } = cliContext;
+  const { worktreeManager, githubGateway, configRepo, commandExecutor, options, lifecycleWorkspaceDir } = cliContext;
 
   console.log('\n🚀 CodeLoop: Milestone Release PR Orchestrator');
   try {
@@ -71,7 +72,7 @@ export async function runReleaseCommand(cliContext: CliCommandContext): Promise<
       dryRun: options.dryRun,
       refresh: options.refresh,
       configPath: options.configPath,
-      workspaceDir: process.cwd()
+      workspaceDir: lifecycleWorkspaceDir
     });
 
     // Issue #315 (AC-30) / #339 (items 8/9): ANSI is for a terminal only.
@@ -135,7 +136,7 @@ export async function runReleaseCommand(cliContext: CliCommandContext): Promise<
 }
 
 export async function runCommitCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, options, commandExecutor, githubGateway, planGenerator, promptsAllowed, confirmationPrompt, worktreeManager } = cliContext;
+  const { stateRepo, issueValue, options, commandExecutor, githubGateway, planGenerator, promptsAllowed, confirmationPrompt, worktreeManager, lifecycleWorkspaceDir } = cliContext;
 
   console.log(`\n📦 CodeLoop: Semantic Conventional Commit Gate`);
   try {
@@ -145,7 +146,7 @@ export async function runCommitCommand(cliContext: CliCommandContext): Promise<n
     const ctx = await resolveCommandContext(stateRepo, issueValue);
     const snapshot = ctx.snapshot;
     const sm = snapshot ? StateMachine.fromSnapshot(snapshot) : null;
-    const rootWorkspaceDir = options.workspaceDir || process.cwd();
+    const rootWorkspaceDir = lifecycleWorkspaceDir;
     const effectiveWorkspaceDir = sm?.worktree?.worktreePath || rootWorkspaceDir;
 
     let finalMessage = options.message;
@@ -234,12 +235,20 @@ export async function runCommitCommand(cliContext: CliCommandContext): Promise<n
     });
 
     if (execResult.confirmed && execResult.success) {
+      if (execResult.currentStage === STAGE_AWAIT_CI) {
+        // Issue #601: entering AWAIT_CI ensures the durable background poller.
+        await ensureCiPollerAfterCommand(cliContext, ctx.repo, issueValue ?? ctx.issue, {
+          dryRun: options.dryRun,
+          configPath: options.configPath
+        });
+      }
       console.log(`\n✓ Successfully committed: ${paint('1', String(execResult.commitHash))}`);
       // Issue #315 (AC-24): a terminal stage is not the same claim as
       // delivery. When the checkpoint recorded no PR, say so on the advance
       // line instead of letting COMPLETED imply the work shipped.
       const deliveryRecord = execResult.stateMachine.pullRequest;
       const noPrRecorded = !deliveryRecord || deliveryRecord.status === 'missing';
+      const waitingCi = execResult.currentStage === STAGE_AWAIT_CI;
       console.log(
         `✓ Pipeline advanced to ${formatStageBadge(execResult.currentStage)}.${noPrRecorded ? ' — no PR (see below)' : ''}`
       );
@@ -264,12 +273,12 @@ export async function runCommitCommand(cliContext: CliCommandContext): Promise<n
         const headBranch = execResult.stateMachine.worktree?.branch ?? '';
         console.log(
           execResult.prUrl
-            ? `\n✓ PR created: ${execResult.prUrl}`
-            : `\n✓ PR created for branch '${headBranch}' (URL unavailable).`
+            ? `\n✓ PR created${waitingCi ? '; waiting for CI' : ''}: ${execResult.prUrl}`
+            : `\n✓ PR created${waitingCi ? '; waiting for CI' : ''} for branch '${headBranch}' (URL unavailable).`
         );
       } else if (execResult.prExists) {
         const headBranch = execResult.stateMachine.worktree?.branch ?? '';
-        console.log(`\n✓ PR already exists for branch '${headBranch}'.`);
+        console.log(`\n✓ PR already exists${waitingCi ? '; waiting for CI' : ''} for branch '${headBranch}'.`);
       } else if (execResult.prCommand) {
         // Issue #315 (AC-25 / #332): one copy-pasteable command AND the
         // reason it exists. "Commit succeeded" is not "run delivered".

@@ -1,15 +1,16 @@
 import { resolveCommandContext } from '../scope';
+import { ensureCiPollerAfterCommand } from '../ci-poller-bootstrap';
 import { persistedHaltExitCode, lifecycleHaltExitCode } from '../runtime-guards';
-import { printSuppliedPlanSummary, printPlanScaffoldSummary, printImplementerDirective } from '../renderers';
+import { printSuppliedPlanSummary, printPlanScaffoldSummary, printImplementerDirective, renderEtherPreflight } from '../renderers';
 import { formatStageBadge } from '../formatting';
 import { RESUME_COMMAND } from '../parsing';
-import { MODE_YOLO, EXIT_CODE_SUCCESS, NOTE_IMPLEMENTATION_EVIDENCE_MISSING, NOTE_IMPLEMENTATION_UNMEASURABLE, NOTE_IMPLEMENTATION_PARK_UNCHANGED, NOTE_IMPLEMENTATION_STALE_WORKTREE, NOTE_IMPLEMENTATION_PARK_DISPATCH, PLAN_EMPTY_PARK_REPEAT_THRESHOLD, NOTE_IMPLEMENTATION_PLAN_EMPTY_REPEAT, NOTE_IMPLEMENTATION_PLAN_EMPTY, NOTE_IMPLEMENTATION_PLAN_EMPTY_NEXT, NOTE_IMPLEMENTATION_PARK_NEXT, EXIT_CODE_FAILURE, NOTE_GATES_VACUOUS_YOLO, VERDICT_SKIPPED, STAGE_COMMIT, MilestoneSealedError, InvalidTransitionError } from '../../../domain';
+import { MODE_YOLO, EXIT_CODE_SUCCESS, NOTE_IMPLEMENTATION_EVIDENCE_MISSING, NOTE_IMPLEMENTATION_UNMEASURABLE, NOTE_IMPLEMENTATION_PARK_UNCHANGED, NOTE_IMPLEMENTATION_STALE_WORKTREE, NOTE_IMPLEMENTATION_PARK_DISPATCH, PLAN_EMPTY_PARK_REPEAT_THRESHOLD, NOTE_IMPLEMENTATION_PLAN_EMPTY_REPEAT, NOTE_IMPLEMENTATION_PLAN_EMPTY, NOTE_IMPLEMENTATION_PLAN_EMPTY_NEXT, NOTE_IMPLEMENTATION_PARK_NEXT, EXIT_CODE_FAILURE, NOTE_GATES_VACUOUS_YOLO, VERDICT_SKIPPED, STAGE_COMMIT, STAGE_AWAIT_CI, MilestoneSealedError, InvalidTransitionError } from '../../../domain';
 import { DetectImplementationDiffUseCase } from '../../../application';
 import { paint } from '../../color-policy';
 import type { CliCommandContext } from '../context';
 
 export async function runYoloCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed, configRepo, planGenerator, githubGateway, worktreeManager, buildDetector, makeInferBaseBranchUseCase, commandExecutor, critique } = cliContext;
+  const { stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed, cleanRoomPolicy, configRepo, planGenerator, githubGateway, worktreeManager, buildDetector, makeInferBaseBranchUseCase, commandExecutor, critique } = cliContext;
 
   console.log(`\n⚡ Starting CodeLoop [YOLO] Fast-Path Mode`);
   try {
@@ -32,13 +33,23 @@ export async function runYoloCommand(cliContext: CliCommandContext): Promise<num
       dryRun: options.dryRun,
       configPath: options.configPath,
       skipDiscovery: options.skipDiscovery,
+      skipInterview: options.skipInterview,
       planPath: options.planPath,
       planDir: options.planDir,
       worktree: options.noWorktree ? false : true,
       noSync: options.noSync,
+      noIngest: options.noIngest,
       baseBranch: options.baseBranch || undefined,
+      cleanRoom: cleanRoomPolicy,
       interactive: promptsAllowed
     });
+    renderEtherPreflight(result.sandboxPreflight);
+    if (!options.dryRun && result.currentStage === STAGE_AWAIT_CI) {
+      await ensureCiPollerAfterCommand(cliContext, ctx.repo, issueValue ?? ctx.issue, {
+        dryRun: options.dryRun,
+        configPath: options.configPath
+      });
+    }
 
     const yoloBreakerHalt = persistedHaltExitCode(result);
     if (yoloBreakerHalt !== null) {

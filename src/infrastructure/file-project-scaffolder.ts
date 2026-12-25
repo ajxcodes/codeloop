@@ -13,7 +13,9 @@ import {
   LegacyLayout,
   GitIgnoreChange,
   VerificationConfig,
-  VerificationCommandConfig
+  VerificationCommandConfig,
+  WorkspaceConfig,
+  WorkspacePackageConfig
 } from '../ports';
 import {
   CODELOOP_STATE_DIR,
@@ -38,7 +40,12 @@ import {
   ECOSYSTEM_PYTHON,
   ECOSYSTEM_GRADLE,
   ECOSYSTEM_MAVEN,
-  ECOSYSTEM_DOTNET
+  ECOSYSTEM_DOTNET,
+  WORKSPACE_PACKAGE_NAME_PATTERN,
+  normalizeWorkspacePackagePath,
+  CMD_ID_SCOPE_SEPARATOR,
+  CMD_SCOPE_WITH_DIR,
+  CMD_SCOPE_SEPARATOR
 } from '../domain';
 import {
   classifyDirectory,
@@ -116,6 +123,29 @@ function readPackageScriptsAt(dir: string): Record<string, string> {
   return {};
 }
 
+/** Reads one directory's valid `package.json` name, or null. */
+function readPackageNameAt(dir: string): string | null {
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(dir, MARKER_PACKAGE_JSON), 'utf8')
+    ) as Record<string, unknown>;
+    const name = typeof pkg?.name === 'string' ? pkg.name.trim() : '';
+    return name && WORKSPACE_PACKAGE_NAME_PATTERN.test(name) ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Derives a workspace-safe package name from a repo-relative path basename. */
+function slugPackageName(relPath: string): string {
+  const base = relPath.split('/').filter(Boolean).pop() || 'package';
+  const slug = base
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'package';
+}
+
 export class FileProjectScaffolder implements ProjectScaffolderPort {
   public async detectMarkers(workspaceDir: string): Promise<ProjectMarkers> {
     const rootFileNames = scanDirectory(workspaceDir);
@@ -169,6 +199,7 @@ export class FileProjectScaffolder implements ProjectScaffolderPort {
       ecosystems: ecosystemTypesFor(subproject.fileNames),
       packageManager: lockfilePackageManager(subproject.fileNames),
       scripts: readPackageScriptsAt(subproject.dir),
+      packageName: readPackageNameAt(subproject.dir),
       e2eTool: findTool(E2E_TOOLS, subproject.dir),
       migrationTool: findTool(MIGRATION_TOOLS, subproject.dir)
     }));
@@ -320,6 +351,88 @@ export class FileProjectScaffolder implements ProjectScaffolderPort {
     };
   }
 
+  public buildWorkspaceConfig(
+    markers: ProjectMarkers,
+    gateCommands: readonly { id: string; label: string; command: string }[]
+  ): WorkspaceConfig | undefined {
+    if (!markers.monorepo) return undefined;
+    const rawSubprojects = markers.subprojects ?? [];
+    if (rawSubprojects.length === 0) return undefined;
+
+    const candidates = rawSubprojects
+      .map((subproject) => ({
+        subproject,
+        normalizedPath: normalizeWorkspacePackagePath(subproject.path)
+      }))
+      .filter((entry): entry is { subproject: SubprojectMarkers; normalizedPath: string } =>
+        entry.normalizedPath !== null
+      )
+      .sort((a, b) => (a.normalizedPath < b.normalizedPath ? -1 : a.normalizedPath > b.normalizedPath ? 1 : 0));
+    if (candidates.length === 0) return undefined;
+
+    const usedNames = new Set<string>();
+    const allocateName = (base: string): string => {
+      if (!usedNames.has(base)) {
+        usedNames.add(base);
+        return base;
+      }
+      let suffix = 2;
+      while (usedNames.has(`${base}-${suffix}`)) suffix += 1;
+      const name = `${base}-${suffix}`;
+      usedNames.add(name);
+      return name;
+    };
+
+    const packages: WorkspacePackageConfig[] = [];
+    for (const { subproject, normalizedPath } of candidates) {
+      const declaredName =
+        typeof subproject.packageName === 'string' &&
+        WORKSPACE_PACKAGE_NAME_PATTERN.test(subproject.packageName.trim())
+          ? subproject.packageName.trim()
+          : null;
+      const name = allocateName(declaredName ?? slugPackageName(normalizedPath));
+
+      const gates: VerificationCommandConfig[] = [];
+      const seenCommands = new Set<string>();
+      const cdPrefix = `${CMD_SCOPE_WITH_DIR} ${normalizedPath} ${CMD_SCOPE_SEPARATOR} `;
+      const idScopeSuffix = `${CMD_ID_SCOPE_SEPARATOR}${normalizedPath}`;
+
+      for (const gate of gateCommands) {
+        const targetsPackage =
+          gate.id.endsWith(idScopeSuffix) ||
+          gate.command.startsWith(cdPrefix) ||
+          gate.command.includes(`${normalizedPath}/`);
+        if (!targetsPackage) continue;
+
+        let command = gate.command;
+        if (
+          markers.packageManager === PKG_MGR_PNPM &&
+          declaredName &&
+          command.startsWith(`${cdPrefix}${PKG_MGR_PNPM} `)
+        ) {
+          command = `${PKG_MGR_PNPM} --filter ${declaredName} ${command.slice(
+            `${cdPrefix}${PKG_MGR_PNPM} `.length
+          )}`;
+        }
+        const dedupeKey = normalizeCommand(command);
+        if (seenCommands.has(dedupeKey)) continue;
+        seenCommands.add(dedupeKey);
+        gates.push({ id: gate.id, label: gate.label, command });
+      }
+
+      packages.push({
+        name,
+        path: normalizedPath,
+        ...(gates.length > 0 ? { verification: { gates } } : {})
+      });
+    }
+
+    if (packages.length === 0) return undefined;
+    const defaultPackage =
+      packages.find((pkg) => pkg.name === 'web')?.name ?? packages[0].name;
+    return { defaultPackage, packages };
+  }
+
   private migrationCommand(tool: string): { apply: string; status: string } {
     switch (tool) {
       case 'prisma':
@@ -441,10 +554,14 @@ export class FileProjectScaffolder implements ProjectScaffolderPort {
       return k;
     };
 
+    const safeRuleKeys = new Set(safeRules.map(key));
     const isIndirectIgnore = (line: string): boolean => {
       const trimmed = line.trim();
       if (trimmed.startsWith('#') || trimmed.startsWith('!')) return false;
       const k = key(line);
+      // Managed granular rules are never treated as user blanket/indirect
+      // ignores, even when they carry a `**/` prefix for nested packages.
+      if (safeRuleKeys.has(k)) return false;
       if (k === '.*') return true;
       if (/^\.?(?:codeloop|agyloop)\*/.test(k)) return true;
       if (k.includes('**/.codeloop') || k.includes('**/.agyloop')) return true;

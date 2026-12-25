@@ -4,10 +4,10 @@ const _messages = () => require('./messages');
 import { LifecycleGateName, STAGE_QUALITY_GATE } from './lifecycle-stages';
 import { READ_ONLY_TOOLS, TOOL_FIND_BY_NAME, TOOL_GREP_SEARCH, TOOL_LIST_DIR, TOOL_REPLACE_FILE_CONTENT, TOOL_RUN_COMMAND, TOOL_VIEW_FILE, TOOL_WRITE_TO_FILE } from './tools';
 import { ERROR_CODES, ERR_QUOTA_EXHAUSTED } from './errors';
-import { GATE_APPROVAL, GATE_CIRCUIT_BREAKER, GATE_COMMIT, GATE_TRIAGE, VERDICT_APPROVED, VERDICT_CHANGES_REQUESTED, VERDICT_SKIPPED } from './gate-verdicts';
+import { GATE_AWAIT_CI, GATE_APPROVAL, GATE_CIRCUIT_BREAKER, GATE_COMMIT, GATE_TRIAGE, VERDICT_APPROVED, VERDICT_CHANGES_REQUESTED, VERDICT_SKIPPED } from './gate-verdicts';
 import { MARKER_BUILD_GRADLE, MARKER_BUILD_GRADLE_KTS, MARKER_EXT_CSPROJ, MARKER_EXT_FSPROJ, MARKER_EXT_SLN, MARKER_PLAYWRIGHT_CONFIG_CJS, MARKER_PLAYWRIGHT_CONFIG_JS, MARKER_PLAYWRIGHT_CONFIG_MJS, MARKER_PLAYWRIGHT_CONFIG_TS, MARKER_PYPROJECT_TOML, MARKER_PYTEST_INI, MARKER_REQUIREMENTS_TXT, MARKER_SETTINGS_GRADLE, MARKER_SETTINGS_GRADLE_KTS, MARKER_SETUP_PY } from './output-labels';
 import { PLAN_DEVIATIONS_COMMIT_HEADER, PlanDeviationSummary, formatPlanDeviationsForCommitBody } from './plan-contract';
-import { COMMAND_NEXT, COMMAND_PLAN, COMMAND_RESUME, COMMAND_REVIEW, COMMAND_TRANSITION, FLAG_CRITIQUE_REPORT, FLAG_REVIEW_OUTPUT, FLAG_VERDICT_FILE, FLAG_VERDICT_STDIN } from './cli-contract';
+import { COMMAND_LEASE, COMMAND_NEXT, COMMAND_PLAN, COMMAND_RESUME, COMMAND_REVIEW, COMMAND_TRANSITION, FLAG_CRITIQUE_REPORT, FLAG_REVIEW_OUTPUT, FLAG_VERDICT_FILE, FLAG_VERDICT_STDIN } from './cli-contract';
 import { CRITIQUE_REPORT_RETURN_PREFIX } from './critique';
 
 
@@ -64,6 +64,9 @@ export const SECONDS_PER_MINUTE = 60 as const;
 export const EXIT_CODE_SUCCESS = 0 as const;
 
 export const EXIT_CODE_FAILURE = 1 as const;
+
+/** Recoverable token-budget circuit-breaker pause (issue #604). */
+export const EXIT_CODE_CIRCUIT_BREAKER_PAUSE = 2 as const;
 
 export const MAX_IMPLEMENT_GATE_LOOPS = 3 as const;
 
@@ -175,6 +178,35 @@ export const STATE_MUTATING_COMMANDS = Object.freeze([
   // `gate-report`, it is NOT carved out: the implementer emits the block and
   // the orchestrator files it, so a subagent cannot certify its own finding.
   'deviation',
+  // `rebuild-state` writes the checkpoint cache from the event ledger
+  // (issue #595); `verify` stays read-only and is deliberately absent.
+  'rebuild-state',
+  // `usage` records per-stage token usage in the task checkpoint and Summary.md
+  // (issue #604); root/operator-only so a subagent cannot self-report usage.
+  'usage',
+  // `ingest` files a per-source ingest result into the checkpoint and plan
+  // vault (issue #609); root/operator-only, with no carve-out: a dispatched
+  // ingest operator must never file its own status.
+  'ingest',
+  // `interview` records the INTERVIEW stage spec answers / assumptions and
+  // advances to PLAN (issue #610); root/operator-only.
+  'interview',
+  // `await-ci` inspects or advances the durable AWAIT_CI polling job (issue
+  // #601); root/operator-only, with no carve-out so a subagent cannot tick it.
+  'await-ci',
+  // `lease` renews the stage dispatch lease (issue #606); root/operator-only.
+  COMMAND_LEASE,
+  // Phase orchestration mutates phase checkpoints, branches, PRs and tags
+  // (issue #593); it is root/operator-only like the other lifecycle commands.
+  'phase',
+  // Swarm orchestration mutates swarm checkpoints, leases, worktrees and the
+  // swarm event ledger (issue #612); root/operator-only.
+  'swarm',
+  // `ether` management writes the user data dir (issue #608); root/operator-only.
+  'ether',
+  // `mcp` (issue #607) is deliberately absent: the stdio server never mutates
+  // state itself and spawns the CLI with inherited env, so each child command
+  // (`gate-report`/`review`/`deviation` included) enforces its own subagent ban.
   null
 ] as const);
 
@@ -224,6 +256,8 @@ export const PROMPT_FILE_DISCOVERY = 'discovery.md' as const;
 
 export const PROMPT_FILE_TRIAGE = 'triage.md' as const;
 
+export const PROMPT_FILE_INGEST = 'ingest.md' as const;
+
 
 /**
  * The plan's verification headings (issue #298). Case-insensitive, optional
@@ -268,6 +302,9 @@ export const ENV_NODE_ENV = 'NODE_ENV' as const;
 export const ENV_NODE_VALUE_TEST = 'test' as const;
 
 export const ENV_NODE_TEST_CONTEXT = 'NODE_TEST_CONTEXT' as const;
+
+/** Set on the detached AWAIT_CI poll worker so it skips operator abort handlers (issue #601). */
+export const ENV_CI_POLL_WORKER = 'CODELOOP_CI_POLL_WORKER' as const;
 
 export const ENV_ALLOW_WORKTREE_ISSUE_MISMATCH = 'AGYLOOP_ALLOW_WORKTREE_ISSUE_MISMATCH' as const;
 
@@ -916,6 +953,7 @@ export const SECTION_COMMIT_DETAILS_TITLE = '## Commit & Release Details' as con
 export const LIFECYCLE_GATES = Object.freeze({
   APPROVAL: GATE_APPROVAL,
   COMMIT: GATE_COMMIT,
+  AWAIT_CI: GATE_AWAIT_CI,
   TRIAGE: GATE_TRIAGE,
   CIRCUIT_BREAKER: GATE_CIRCUIT_BREAKER
 });
@@ -945,6 +983,7 @@ export const LIFECYCLE_GATES = Object.freeze({
 export const HUMAN_WAIT_GATES: readonly string[] = Object.freeze([
   GATE_APPROVAL,
   GATE_COMMIT,
+  GATE_AWAIT_CI,
   GATE_TRIAGE
 ]);
 
@@ -1285,6 +1324,16 @@ export const WORKTREE_WRITE_SUBCOMMANDS: readonly string[] = Object.freeze([
   'rm'
 ]);
 
+/** Stage lease subcommand vocabulary (issue #606). */
+export const LEASE_SUBCOMMAND_STATUS = 'status' as const;
+
+export const LEASE_SUBCOMMAND_HEARTBEAT = 'heartbeat' as const;
+
+export const LEASE_SUBCOMMANDS: readonly string[] = Object.freeze([
+  LEASE_SUBCOMMAND_STATUS,
+  LEASE_SUBCOMMAND_HEARTBEAT
+]);
+
 
 /**
  * The ONE routing-command template the triage directive names (issue #241, D1).
@@ -1298,6 +1347,39 @@ export const WORKTREE_WRITE_SUBCOMMANDS: readonly string[] = Object.freeze([
 export const TRIAGE_ROUTING_COMMAND_TEMPLATE = 'codeloop triage {action} --issue {issue}' as const;
 
 export const TRIAGE_ROUTING_COMMAND_NO_ISSUE_TEMPLATE = 'codeloop triage {action}' as const;
+
+/** The frozen ledger-ready triage proposal schema version (issue #574). */
+export const TRIAGE_PROPOSAL_SCHEMA_VERSION = 1 as const;
+
+/** Who approved a triage proposal. */
+export const TRIAGE_APPROVAL_SOURCES = Object.freeze(['human', 'yolo', 'config'] as const);
+
+export type TriageApprovalSource = (typeof TRIAGE_APPROVAL_SOURCES)[number];
+
+/** Configured `triage.requireApproval` policies. */
+export const TRIAGE_REQUIRE_APPROVAL_MODES = Object.freeze([
+  'always',
+  'operator-notes-only',
+  'never'
+] as const);
+
+export type TriageRequireApproval = (typeof TRIAGE_REQUIRE_APPROVAL_MODES)[number];
+
+export const TRIAGE_REQUIRE_APPROVAL_DEFAULT = 'always' as const;
+
+/** Stages at which operator `triage --feedback` is accepted (typed wide for #575). */
+export const TRIAGE_FEEDBACK_STAGES: readonly string[] = Object.freeze([
+  'COMPLETED',
+  'AWAIT_CI',
+  'TRIAGE'
+]);
+
+/** The propose command templates named by prompts and directives. */
+export const TRIAGE_PROPOSE_COMMAND_TEMPLATE =
+  'codeloop triage propose --action {action} --issue {issue}' as const;
+
+export const TRIAGE_PROPOSE_COMMAND_NO_ISSUE_TEMPLATE =
+  'codeloop triage propose --action {action}' as const;
 
 
 /**
@@ -1365,18 +1447,42 @@ export function formatTriageRoutingCommand(
 
 
 /**
- * The triage subagent's default system prompt (issue #241, D1/D4).
+ * Renders the propose command a triage subagent runs in approval-gated modes.
+ */
+export function formatTriageProposeCommand(
+  params: { readonly action?: string | null; readonly issue?: number | string | null } = {}
+): string {
+  const action = params.action && String(params.action).trim() ? String(params.action) : '<action>';
+  const hasIssue =
+    params.issue !== null && params.issue !== undefined && String(params.issue).trim().length > 0;
+
+  if (!hasIssue) {
+    return TRIAGE_PROPOSE_COMMAND_NO_ISSUE_TEMPLATE.replace('{action}', action);
+  }
+
+  return TRIAGE_PROPOSE_COMMAND_TEMPLATE
+    .replace('{action}', action)
+    .replace('{issue}', String(params.issue));
+}
+
+
+/**
+ * The triage subagent's default system prompt (issues #241, #574).
  *
- * Lives here rather than as a `DEFAULT_*` constant so it can interpolate the
- * action vocabulary and the routing command without a declaration-order cycle.
+ * Proposes by default (human/root approves); names the direct route only for
+ * non-gated policies (`yolo`, `triage.requireApproval: "never"`, or non-note
+ * evidence under `operator-notes-only`).
  */
 export function buildDefaultTriageSystemPrompt(): string {
   return [
     '# CodeLoop Triage Subagent System Prompt',
-    'You are the Triage Subagent. Your goal is to inspect PR comments and route the pipeline.',
-    `Route with \`${formatTriageRoutingCommand()}\`, where \`<action>\` is one of: ${formatTriageActionList()}.`,
+    'You are the Triage Subagent. Your goal is to inspect PR review comments and operator notes and propose a disposition for human approval.',
+    `Propose with \`${formatTriageProposeCommand()}\`, where \`<action>\` is one of: ${formatTriageActionList()}.`,
     `${formatTriageActionSideEffects()}.`,
-    'A routing action requires the checkpoint to be at the TRIAGE gate (`codeloop next` is the entry path).'
+    'Proposing requires the checkpoint to be at the TRIAGE gate and does not transition or dispose of feedback.',
+    'You are the model judging actionability: an operator note (`note:` evidence) that is not actionable disposes as `dismiss` with its reason recorded via `--notes "<reason>"` (or `-m "<reason>"`); `dismiss` always requires non-empty notes.',
+    'A human or root operator approves your proposal with `codeloop triage approve` — you never run approve yourself.',
+    `Only under \`yolo\` mode, \`triage.requireApproval: "never"\`, or non-note evidence under \`operator-notes-only\` is direct \`${formatTriageRoutingCommand()}\` valid: it atomically proposes, approves and applies, recording approvedBy (\`yolo\`/\`config\`) plus an ASSUMED note.`
   ].join('\n');
 }
 
@@ -1414,8 +1520,38 @@ export const TRIAGE_DISPOSITION_SURFACES = Object.freeze([
 
 
 export type TriageDispositionSurface = (typeof TRIAGE_DISPOSITION_SURFACES)[number];
+
+
+// ============================================================================
+// Triage Evidence (issue #573)
+// ============================================================================
+
+/**
+ * The frozen schema version of a serialized `TriageEvidence` record.
+ *
+ * Declared before ajxcodes/projects#124 absorbs the records into the event
+ * ledger so the migration replays the same shape without a second model.
+ */
+export const TRIAGE_EVIDENCE_SCHEMA_VERSION = 1 as const;
+
+
+/** The sources a piece of TRIAGE evidence can come from. */
+export const TRIAGE_EVIDENCE_SOURCES = Object.freeze([
+  'pr-comment',
+  'ci-check',
+  'operator-note'
+] as const);
+
+
+export type TriageEvidenceSource = (typeof TRIAGE_EVIDENCE_SOURCES)[number];
+
+
+/** The operator-facing label of the triage evidence lines. */
+export const LABEL_TRIAGE_EVIDENCE = 'Triage Evidence' as const;
+
+
 const TRIAGE_DISPOSITION_RECORDED_FRAME =
-  'recorded (action={actionUpper}, PR #{prNumber}, {count} feedback item(s), at {recordedAt})' as const;
+  'recorded (action={actionUpper}, {subject}, {count} feedback item(s), at {recordedAt})' as const;
 
 
 /**
@@ -1425,7 +1561,8 @@ const TRIAGE_DISPOSITION_RECORDED_FRAME =
  *
  * - `{action}` — the disposition action, as recorded (`completed`);
  * - `{actionUpper}` — the same action, upper-cased (`COMPLETED`);
- * - `{prNumber}` — the pull request the disposition applies to;
+ * - `{subject}` — `PR #N` when the disposition carries a pull request,
+ *   otherwise `task #N` (issue #573);
  * - `{count}` — the number of dispositioned feedback items;
  * - `{recordedAt}` — the instant the disposition was recorded;
  * - `{label}` — the operator-facing label of the line.
@@ -1442,9 +1579,9 @@ const TRIAGE_DISPOSITION_RECORDED_FRAME =
  */
 
 export const TRIAGE_DISPOSITION_LINE_TEMPLATES = Object.freeze({
-  'history-note': 'Triage disposition recorded: {action} (PR #{prNumber}, {count} feedback item(s) at {recordedAt})',
+  'history-note': 'Triage disposition recorded: {action} ({subject}, {count} feedback item(s) at {recordedAt})',
   'idle-report':
-    'Triage disposition recorded: action={action}, PR #{prNumber}, {count} feedback item(s), at {recordedAt}.',
+    'Triage disposition recorded: action={action}, {subject}, {count} feedback item(s), at {recordedAt}.',
   'triage-cli': `{label} : ${TRIAGE_DISPOSITION_RECORDED_FRAME}`,
   'status-report': `{label} : ${TRIAGE_DISPOSITION_RECORDED_FRAME}`
 } as const);
@@ -1795,18 +1932,24 @@ export const REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED = 'reviewer-output+critique
 
 export const REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_UNVERIFIABLE = 'reviewer-output+unverifiable-evidence-escalation' as const;
 
+/** Issue #614: the reviewer reported a clean-room forbidden-path violation. */
+export const REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_CLEAN_ROOM = 'reviewer-output+clean-room-violation-escalation' as const;
+
 
 export type ReviewSource =
   | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT)
   | (typeof REVIEW_SOURCE_CRITIQUE_REPORT)
   | (typeof REVIEW_SOURCE_SKIPPED)
   | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED)
-  | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_UNVERIFIABLE);
+  | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_UNVERIFIABLE)
+  | (typeof REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_CLEAN_ROOM);
 
 
 export const FORGE_GITHUB = 'github' as const;
 
 export const FORGE_GITLAB = 'gitlab' as const;
+
+export const FORGE_GITEA = 'gitea' as const;
 
 export const FORGE_GENERIC = 'generic' as const;
 
@@ -1838,7 +1981,22 @@ export const INIT_GITIGNORE_RULES: readonly string[] = Object.freeze([
   '.agyloop/locks/',
   '.agyloop/logs/',
   '.agyloop/critique-update-cache.json',
+  '.agyloop/phases/',  // first-class phase checkpoints (issue #593)
   '.agyloop/*.bak',
+  // Package-scoped state lives beside each package checkpoint in monorepos.
+  '**/.agyloop/state.json',
+  '**/.agyloop/tasks/',
+  '**/.agyloop/critique/',
+  '**/.agyloop/locks/',
+  '**/.agyloop/logs/',
+  '**/.agyloop/critique-update-cache.json',
+  '**/.agyloop/phases/',
+  '**/.agyloop/*.bak',
+  // Swarm orchestration state + fleet event stream (issue #612).
+  '.codeloop/swarm/',
+  '.codeloop/swarm.events.jsonl',
+  '.codeloop/swarm.events.head.json',
+  '.codeloop/swarm.events.jsonl.lock',
   '.worktrees/'
 ]);
 
@@ -2105,3 +2263,21 @@ export const CB_ACTION_FAILOVER = 'failover' as const;
 
 /** Breaker name recorded when the primary runner fails over to a fallback runner. */
 export const CB_FAILOVER_BREAKER_NAME = 'runnerFailover' as const;
+
+/** Breaker identity for token-budget-driven failover (issue #605). */
+export const CB_BREAKER_TOKEN_BUDGET = 'tokenBudgetThreshold' as const;
+
+/** Failover trigger recorded when a provider quota rejection caused a handoff. */
+export const FAILOVER_TRIGGER_QUOTA = 'quota' as const;
+
+/** Failover trigger recorded when cumulative token usage exceeded the budget. */
+export const FAILOVER_TRIGGER_TOKEN_BUDGET = 'token-budget' as const;
+
+/** Ledger event type recorded for every runner handoff decision (issue #605). */
+export const LEDGER_EVENT_FAILOVER = 'FAILOVER' as const;
+
+/** Ledger actor identity for failover events emitted by the runner factory. */
+export const LEDGER_ACTOR_RUNNER_FAILOVER = 'runner:failover' as const;
+
+/** Ledger stage placeholder when the emitting caller supplies no lifecycle stage. */
+export const LEDGER_STAGE_UNKNOWN = 'UNKNOWN' as const;

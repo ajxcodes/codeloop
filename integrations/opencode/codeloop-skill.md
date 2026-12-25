@@ -56,11 +56,13 @@ A verdict block that cannot be parsed is a hard failure: the review is recorded 
 
 ## Triaging PR Review Comments
 
-When `codeloop next --json` reports the pipeline is at the **TRIAGE** gate, dispatch the triage subagent (its prompt names the same command):
+When `codeloop next --json` reports the pipeline is at the **TRIAGE** gate, dispatch the triage subagent (its prompt names the propose command). In standard mode (`triage.requireApproval: "always"`, the default), the triage subagent **proposes** and a human approves:
 
 ```
-codeloop triage <action> --issue <id>
+codeloop triage propose --action <action> --notes "<reason>" --issue <id>
 ```
+
+Then `codeloop next --json` returns `actionType: "human_gate"` (`actionable: false`, no `invocationPayload`) and `status --json` exposes `pendingProposal`. After presenting the proposal to the human operator, root runs `codeloop triage approve` (applies once as `approvedBy: "human"` and clears it; a second approve refuses; new PR comments or new `--feedback` notes make it stale — re-run `propose`). Root never runs arbitrary direct routing `<action>` or `propose` in gated mode: root may run bare `codeloop triage` (read-only list), relay operator notes with `codeloop triage --feedback "<text>"`, and run `codeloop triage approve` on human confirmation. `AGY_SUBAGENT=1` may run list and `propose`, never `approve` or `--feedback`.
 
 Valid actions (all five, each with its side effect):
 
@@ -68,9 +70,11 @@ Valid actions (all five, each with its side effect):
 - `plan` — routes to `PLAN` for structural plan revision.
 - `discovery` — routes to `DISCOVERY` for investigative root-cause analysis.
 - `completed` — records a disposition and posts nothing to the PR (the non-destructive exit).
-- `dismiss` — records a disposition and replies to/resolves the PR threads using `-m "<notes>"` (writes to GitHub; without `-m` nothing is posted and the dismissal is refused). A dismissal that handles zero items records nothing and stays at `TRIAGE`; the non-destructive exit is `completed`. A thread is skipped only when the tool's own dismissal marker is present — a merely resolved thread is replied to, never skipped.
+- `dismiss` — records a disposition and replies to/resolves the PR threads using `-m "<notes>"` (writes to GitHub; without `-m` nothing is posted and PR dismissal is refused; operator-note-only dismiss requires a non-empty `--notes` reason and posts nothing to GitHub). A PR-only dismissal that handles zero items records nothing and stays at `TRIAGE`; the non-destructive exit is `completed`. A thread is skipped only when the tool's own dismissal marker is present — a merely resolved thread is replied to, never skipped.
 
-A routing action requires the checkpoint to be at the **TRIAGE** gate: run `codeloop next --json` first. List mode (`codeloop triage` with no action) is read-only and never mutates state.
+Non-actionable operator notes (`note:` evidence) are judged by the triage model and disposed via `dismiss` with a `--notes` reason (or `completed`), recording the covered note keys so the gate never re-opens for them. `triage --feedback` is accepted only at `COMPLETED`, `AWAIT_CI` or `TRIAGE` with an OPEN PR, opens `TRIAGE` from `COMPLETED`, dedups identical normalized text (`note:<sha256>`), refuses with a plan-deviation pointer at other stages, and never creates a task or checkpoint. Policy `triage.requireApproval` in `.codeloop/config.json` is `always` (default) | `operator-notes-only` | `never`; `yolo` mode behaves as `never`. Under non-gated policy (`yolo`, `never`, or non-note evidence under `operator-notes-only`), direct `codeloop triage <action> --issue <id>` is valid and atomically proposes, approves and applies, recording `approvedBy` (`yolo`/`config`) plus an `ASSUMED` note.
+
+A direct routing or propose action requires the checkpoint to be at the **TRIAGE** gate: run `codeloop next --json` first. List mode (`codeloop triage` with no action) is read-only and never mutates state.
 
 **The gate also ends when the pull request is merged or closed**: `codeloop next` then records `COMPLETED` and reports idle — no `codeloop resume` and no disposition are needed. Only an OPEN PR's feedback is actionable; the check is the same one that routes *into* the gate. Fail closed: if GitHub cannot be read, the gate stays.
 
@@ -79,6 +83,18 @@ A routing action requires the checkpoint to be at the **TRIAGE** gate: run `code
 `codeloop next --json` returns `actionable: false` plus a `pause` object (`{ gate, pausedAt, resumeCommand, message }`) when the pipeline is halted. `actionable` means "a subagent may be dispatched right now": it is `true` only for a `subagent` directive with no persisted pause. It is `false` for every human gate (COMMIT included), for a persisted pause, for `COMPLETED` and `INITIALIZED`, and for every stage whose completion condition is already met — those report `actionType: "advance"` with no `invocationPayload` and name the command to run instead. A human gate's `resumeCommand` is `null` — there is nothing to resume; run the command its message names. The most common persisted cause is a provider quota rejection (HTTP 429 / `RESOURCE_EXHAUSTED`, exit code `2`), which is checkpointed — nothing is lost.
 
 Resolve the blocking condition, then run the command that ANSWERS the gate — `codeloop implement` for `APPROVAL`, `codeloop commit` for `COMMIT`, `codeloop next` for a terminal `TRIAGE` — or `codeloop resume` (accepts `--json` and `--dry-run`) for a pause with no forward command, **before** calling `codeloop next --json` again. `next` never clears a pause other than the terminal TRIAGE exit above; `resume` is the way out of a pause that no forward command answers (e.g. `CIRCUIT_BREAKER`), so never loop on `next` to clear it.
+
+## Phase Orchestration
+
+For multi-issue phases, `codeloop phase` drives the invariant workflow above the per-issue lifecycle:
+
+- `codeloop phase init <definition>` validates the tracked definition (`.codeloop/phases/<id>.json` or a `.json` path; see `examples/phases/example.json`), collector/base/milestone/ordered issues and branch inference before creating the collector branch and phase checkpoint. Validation failures exit 1 with named errors and zero writes.
+- `codeloop phase status <phaseId> --json` is read-only and reports step, issues, PR/checks, release/tag, post-release results and stops.
+- `codeloop phase next <phaseId> --json` (with `--dry-run` for zero writes) re-reads live state and returns the next directive. When an issue is active it embeds the exact per-issue `codeloop next --issue <n> --json` directive; the root still dispatches the stage subagents named there and never edits source or bypasses APPROVAL, QUALITY_GATE, REVIEW, COMMIT or TRIAGE.
+- `codeloop phase prompt <definition>` renders one deterministic orchestrator prompt from the phase definition plus a shared invariant template; it prints to stdout unless explicit `--out <path>` is given (`--out` is refused elsewhere and writes nothing with `--dry-run`).
+- `codeloop phase merge|sync|release|merge-release|verify-release|post-release|record-check|reset|resume` are idempotent mechanical commands with `--dry-run` support; stop conditions fail closed and persist named stops that `codeloop phase resume` clears.
+
+Operator-owned steps remain: credentials/auth, branch protections, the auto-tag workflow, real deploy/smoke commands in `postRelease.checks`, human approvals, and resolving blocked stops. Never store secrets in a definition; generated prompts, checkpoints, comments and reports redact secrets and configured `redactPatterns`.
 
 ## Model Configuration
 OpenCode subagent invocations run with `--model <model>`, defaulting to `ollama/ornith:9b-128k` (or overridden via `OPENCODE_MODEL` environment variable or `--model` CLI argument).

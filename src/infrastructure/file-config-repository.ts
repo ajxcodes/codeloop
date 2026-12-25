@@ -10,7 +10,9 @@ import * as os from 'os';
 import {
   ConfigRepository,
   CodeLoopConfig,
-  ConfigLoadOptions
+  ConfigLoadOptions,
+  VerificationConfig,
+  WorkspaceConfig
 } from '../ports';
 import {
   ModelTierName,
@@ -20,6 +22,7 @@ import {
   ROLE_IMPLEMENTER,
   ROLE_GATE,
   ROLE_REVIEWER,
+  ROLE_INGESTER,
   TIER_PRO,
   TIER_INHERIT,
   TIER_FLASH_LITE,
@@ -32,12 +35,36 @@ import {
   DEFAULT_CB_MAX_CONCURRENT_SUBAGENTS,
   DEFAULT_CB_MAX_WALL_CLOCK_DURATION_SECONDS,
   DEFAULT_CB_TOKEN_BUDGET_THRESHOLD,
+  DEFAULT_CB_LEASE_TTL_SECONDS,
+  DEFAULT_CB_MAX_LEASE_ABANDONS,
   CB_ACTION_PAUSE_FOR_HUMAN,
   CB_ACTIONS,
   ValidationError,
   DEFAULT_OPENCODE_MODEL,
-  isRunnerType
+  isRunnerType,
+  TRIAGE_REQUIRE_APPROVAL_DEFAULT,
+  TRIAGE_REQUIRE_APPROVAL_MODES,
+  DEFAULT_CI_REQUIRED_ONLY,
+  DEFAULT_CI_INTERVAL_SECONDS,
+  DEFAULT_CI_GRACE_SECONDS,
+  DEFAULT_CI_TIMEOUT_SECONDS,
+  ETHER_MIN_VERSION,
+  validateRunnerRouting,
+  resolveRunnerRoute as resolveConfiguredRunnerRoute,
+  resolveEffectiveRoutingRole,
+  ResolvedRunnerRoute,
+  INGEST_SOURCE_NAME_PATTERN,
+  parseReadOnlyIngestCommand,
+  validateWorkspaceConfigIdentity,
+  resolveSwarmExecutionConfig,
+  DEFAULT_VISUAL_PARITY_THRESHOLD,
+  DEFAULT_VISUAL_PARITY_BASELINE_DIR,
+  DEFAULT_VISUAL_PARITY_CAPTURE_COMMAND,
+  DEFAULT_VISUAL_PARITY_CAPTURE_TIMEOUT_SECONDS,
+  isSafeRelativeVisualParityPath
 } from '../domain';
+
+const DEFAULT_PHASE_EXECUTION = resolveSwarmExecutionConfig({});
 
 export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
   runner: 'auto',
@@ -48,7 +75,8 @@ export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
     [ROLE_PLANNER]: TIER_PRO,
     [ROLE_IMPLEMENTER]: TIER_INHERIT,
     [ROLE_GATE]: TIER_FLASH_LITE,
-    [ROLE_REVIEWER]: TIER_FLASH
+    [ROLE_REVIEWER]: TIER_FLASH,
+    [ROLE_INGESTER]: TIER_FLASH
   }),
   options: Object.freeze({
     commitAfter: false,
@@ -62,7 +90,37 @@ export const DEFAULT_CONFIG: CodeLoopConfig = Object.freeze({
     maxConcurrentSubagents: DEFAULT_CB_MAX_CONCURRENT_SUBAGENTS,
     maxWallClockDurationSeconds: DEFAULT_CB_MAX_WALL_CLOCK_DURATION_SECONDS,
     tokenBudgetThreshold: DEFAULT_CB_TOKEN_BUDGET_THRESHOLD,
+    leaseTtlSeconds: DEFAULT_CB_LEASE_TTL_SECONDS,
+    maxLeaseAbandons: DEFAULT_CB_MAX_LEASE_ABANDONS,
     actionOnTrip: CB_ACTION_PAUSE_FOR_HUMAN
+  }),
+  triage: Object.freeze({ requireApproval: TRIAGE_REQUIRE_APPROVAL_DEFAULT }),
+  ci: Object.freeze({
+    requiredOnly: DEFAULT_CI_REQUIRED_ONLY,
+    intervalSeconds: DEFAULT_CI_INTERVAL_SECONDS,
+    graceSeconds: DEFAULT_CI_GRACE_SECONDS,
+    timeoutSeconds: DEFAULT_CI_TIMEOUT_SECONDS
+  }),
+  sandbox: Object.freeze({
+    ether: Object.freeze({
+      enabled: true,
+      required: false,
+      minVersion: ETHER_MIN_VERSION,
+      gateHook: true,
+      teardown: true,
+      cloudSignals: true
+    })
+  }),
+  visualParity: Object.freeze({
+    enabled: true,
+    threshold: DEFAULT_VISUAL_PARITY_THRESHOLD,
+    baselineDir: DEFAULT_VISUAL_PARITY_BASELINE_DIR,
+    captureCommand: DEFAULT_VISUAL_PARITY_CAPTURE_COMMAND,
+    captureTimeoutSeconds: DEFAULT_VISUAL_PARITY_CAPTURE_TIMEOUT_SECONDS
+  }),
+  ingest: Object.freeze({ enabled: false, sources: Object.freeze([]) }),
+  phase: Object.freeze({
+    execution: DEFAULT_PHASE_EXECUTION
   })
 });
 
@@ -205,6 +263,11 @@ export class FileConfigRepository implements ConfigRepository {
       DEFAULT_CONFIG.opencode?.model ||
       DEFAULT_OPENCODE_MODEL;
 
+    const phase = this.validateAndNormalizePhase(
+      (resolved as { readonly phase?: unknown }).phase,
+      resolved.circuitBreakers
+    );
+
     resolved = {
       ...resolved,
       runner,
@@ -215,12 +278,179 @@ export class FileConfigRepository implements ConfigRepository {
       circuitBreakers: {
         ...DEFAULT_CONFIG.circuitBreakers,
         ...(resolved.circuitBreakers || {})
-      }
+      },
+      triage: { ...DEFAULT_CONFIG.triage, ...(resolved.triage || {}) },
+      ci: { ...DEFAULT_CONFIG.ci, ...(resolved.ci || {}) },
+      sandbox: {
+        ...DEFAULT_CONFIG.sandbox,
+        ...(resolved.sandbox || {}),
+        ether: {
+          ...DEFAULT_CONFIG.sandbox?.ether,
+          ...(resolved.sandbox?.ether || {})
+        }
+      },
+      ingest: {
+        ...DEFAULT_CONFIG.ingest,
+        ...(resolved.ingest || {})
+      },
+      visualParity: {
+        ...DEFAULT_CONFIG.visualParity,
+        ...(resolved.visualParity || {})
+      },
+      phase
     };
 
     this.validateCircuitBreakers(resolved.circuitBreakers);
+    this.validateTriageConfig(resolved.triage);
+    this.validateCiConfig(resolved.ci);
+    this.validateSandboxConfig(resolved.sandbox);
+    this.validateVisualParityConfig(resolved.visualParity);
+    this.validateIngestConfig(resolved.ingest);
+    validateRunnerRouting(resolved.routing);
+
+    if (resolved.workspace !== undefined) {
+      resolved = {
+        ...resolved,
+        workspace: this.validateAndNormalizeWorkspace(resolved.workspace)
+      };
+    }
 
     return resolved;
+  }
+
+  private validateAndNormalizePhase(
+    rawPhase: unknown,
+    circuitBreakers?: CodeLoopConfig['circuitBreakers']
+  ): NonNullable<CodeLoopConfig['phase']> {
+    const execution = resolveSwarmExecutionConfig({
+      phase: rawPhase as { readonly execution?: unknown } | null | undefined,
+      circuitBreakers: circuitBreakers ?? null
+    });
+    return { execution };
+  }
+
+  private validateAndNormalizeWorkspace(raw: unknown): WorkspaceConfig {
+    const identity = validateWorkspaceConfigIdentity(raw);
+    const rawRecord = raw as Record<string, unknown>;
+    const rawPackages = Array.isArray(rawRecord.packages)
+      ? (rawRecord.packages as readonly unknown[])
+      : [];
+
+    return {
+      defaultPackage: identity.defaultPackage,
+      packages: identity.packages.map((pkg, index) => {
+        const rawPkg =
+          rawPackages[index] && typeof rawPackages[index] === 'object'
+            ? (rawPackages[index] as Record<string, unknown>)
+            : {};
+        let verification: VerificationConfig | undefined;
+        if ('verification' in rawPkg && rawPkg.verification !== undefined) {
+          this.validatePackageVerification(
+            rawPkg.verification,
+            `workspace.packages[${index}].verification`
+          );
+          verification = rawPkg.verification as VerificationConfig;
+        }
+        return {
+          name: pkg.name,
+          path: pkg.path,
+          ...(pkg.collectorBranch ? { collectorBranch: pkg.collectorBranch } : {}),
+          ...(verification !== undefined ? { verification } : {})
+        };
+      })
+    };
+  }
+
+  private validatePackageVerification(raw: unknown, prefix: string): void {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new ValidationError(prefix, raw, 'Package verification must be a plain object.');
+    }
+    const verification = raw as Record<string, unknown>;
+    for (const key of ['gates', 'fastCheck'] as const) {
+      if (!(key in verification) || verification[key] === undefined) continue;
+      const list = verification[key];
+      if (!Array.isArray(list)) {
+        throw new ValidationError(`${prefix}.${key}`, list, `${key} must be an array.`);
+      }
+      for (let index = 0; index < list.length; index += 1) {
+        const entry = list[index];
+        if (typeof entry === 'string') {
+          if (!entry.trim()) {
+            throw new ValidationError(
+              `${prefix}.${key}[${index}]`,
+              entry,
+              'Each verification command must be a non-empty string or an object with a non-empty command.'
+            );
+          }
+          continue;
+        }
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          throw new ValidationError(
+            `${prefix}.${key}[${index}]`,
+            entry,
+            'Each verification command must be a non-empty string or an object with a non-empty command.'
+          );
+        }
+        const command = (entry as Record<string, unknown>).command;
+        if (typeof command !== 'string' || !command.trim()) {
+          throw new ValidationError(
+            `${prefix}.${key}[${index}].command`,
+            command,
+            'Verification command must be a non-empty string.'
+          );
+        }
+      }
+    }
+
+    if ('smoke' in verification && verification.smoke !== undefined) {
+      const smoke = verification.smoke;
+      if (!smoke || typeof smoke !== 'object' || Array.isArray(smoke)) {
+        throw new ValidationError(`${prefix}.smoke`, smoke, 'smoke must be a plain object.');
+      }
+      const smokeRecord = smoke as Record<string, unknown>;
+      for (const field of ['setup', 'teardown'] as const) {
+        if (smokeRecord[field] !== undefined && typeof smokeRecord[field] !== 'string') {
+          throw new ValidationError(`${prefix}.smoke.${field}`, smokeRecord[field], 'Must be a string.');
+        }
+      }
+      if (smokeRecord.steps !== undefined) {
+        if (!Array.isArray(smokeRecord.steps)) {
+          throw new ValidationError(`${prefix}.smoke.steps`, smokeRecord.steps, 'steps must be an array.');
+        }
+        for (let index = 0; index < smokeRecord.steps.length; index += 1) {
+          const step = smokeRecord.steps[index];
+          if (!step || typeof step !== 'object' || Array.isArray(step)) {
+            throw new ValidationError(
+              `${prefix}.smoke.steps[${index}]`,
+              step,
+              'Each smoke step must be an object with a non-empty command.'
+            );
+          }
+          const command = (step as Record<string, unknown>).command;
+          if (typeof command !== 'string' || !command.trim()) {
+            throw new ValidationError(
+              `${prefix}.smoke.steps[${index}].command`,
+              command,
+              'Smoke step command must be a non-empty string.'
+            );
+          }
+        }
+      }
+    }
+  }
+
+  public resolveRunnerRoute(
+    role: string,
+    config: CodeLoopConfig
+  ): ResolvedRunnerRoute | null {
+    const effectiveRole = resolveEffectiveRoutingRole(role);
+    return resolveConfiguredRunnerRoute(role, {
+      routing: config.routing,
+      runner: config.runner,
+      opencode: config.opencode,
+      models: config.models,
+      roleModel: this.resolveModel(effectiveRole, config).apiModel
+    });
   }
 
   /**
@@ -309,6 +539,209 @@ export class FileConfigRepository implements ConfigRepository {
     }
   }
 
+  private validateTriageConfig(triage?: CodeLoopConfig['triage']): void {
+    if (
+      triage?.requireApproval !== undefined &&
+      !(TRIAGE_REQUIRE_APPROVAL_MODES as readonly string[]).includes(triage.requireApproval)
+    ) {
+      throw new ValidationError(
+        'triage.requireApproval',
+        triage.requireApproval,
+        `Must be one of: ${TRIAGE_REQUIRE_APPROVAL_MODES.join(', ')}`
+      );
+    }
+  }
+
+  private validateCiConfig(ci?: CodeLoopConfig['ci']): void {
+    if (!ci) return;
+    if (ci.requiredOnly !== undefined && typeof ci.requiredOnly !== 'boolean') {
+      throw new ValidationError('ci.requiredOnly', ci.requiredOnly, 'Must be a boolean');
+    }
+    for (const field of ['intervalSeconds', 'graceSeconds', 'timeoutSeconds'] as const) {
+      const value = ci[field];
+      if (
+        value !== undefined &&
+        (typeof value !== 'number' || !Number.isFinite(value) || value <= 0)
+      ) {
+        throw new ValidationError(`ci.${field}`, value, 'Must be a positive number');
+      }
+    }
+  }
+
+  private validateSandboxConfig(sandbox?: CodeLoopConfig['sandbox']): void {
+    const ether = sandbox?.ether;
+    if (!ether) return;
+    for (const field of ['enabled', 'required', 'gateHook', 'teardown', 'cloudSignals'] as const) {
+      const value = ether[field];
+      if (value !== undefined && typeof value !== 'boolean') {
+        throw new ValidationError(`sandbox.ether.${field}`, value, 'Must be a boolean');
+      }
+    }
+    if (ether.etherBinary !== undefined) {
+      if (typeof ether.etherBinary !== 'string' || ether.etherBinary.trim().length === 0) {
+        throw new ValidationError(
+          'sandbox.ether.etherBinary',
+          ether.etherBinary,
+          'Must be a non-empty string path'
+        );
+      }
+    }
+    if (ether.minVersion !== undefined) {
+      if (
+        typeof ether.minVersion !== 'string' ||
+        !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(ether.minVersion.trim())
+      ) {
+        throw new ValidationError(
+          'sandbox.ether.minVersion',
+          ether.minVersion,
+          'Must be a SemVer version such as 0.1.5'
+        );
+      }
+    }
+  }
+
+  private validateVisualParityConfig(vp?: CodeLoopConfig['visualParity']): void {
+    if (!vp) return;
+    if (vp.enabled !== undefined && typeof vp.enabled !== 'boolean') {
+      throw new ValidationError('visualParity.enabled', vp.enabled, 'Must be a boolean');
+    }
+    if (
+      vp.threshold !== undefined &&
+      (typeof vp.threshold !== 'number' ||
+        !Number.isFinite(vp.threshold) ||
+        vp.threshold < 0 ||
+        vp.threshold > 1)
+    ) {
+      throw new ValidationError(
+        'visualParity.threshold',
+        vp.threshold,
+        'Must be a finite number in 0..1'
+      );
+    }
+    if (
+      vp.baselineDir !== undefined &&
+      !isSafeRelativeVisualParityPath(vp.baselineDir)
+    ) {
+      throw new ValidationError(
+        'visualParity.baselineDir',
+        vp.baselineDir,
+        'Must be a non-empty safe relative path with no traversal'
+      );
+    }
+    if (
+      vp.captureCommand !== undefined &&
+      (typeof vp.captureCommand !== 'string' || vp.captureCommand.trim().length === 0)
+    ) {
+      throw new ValidationError(
+        'visualParity.captureCommand',
+        vp.captureCommand,
+        'Must be a non-empty string'
+      );
+    }
+    if (
+      vp.captureTimeoutSeconds !== undefined &&
+      (typeof vp.captureTimeoutSeconds !== 'number' ||
+        !Number.isFinite(vp.captureTimeoutSeconds) ||
+        vp.captureTimeoutSeconds <= 0)
+    ) {
+      throw new ValidationError(
+        'visualParity.captureTimeoutSeconds',
+        vp.captureTimeoutSeconds,
+        'Must be a positive number'
+      );
+    }
+  }
+
+  private validateIngestConfig(ingest?: CodeLoopConfig['ingest']): void {
+    if (!ingest) return;
+    if (ingest.enabled !== undefined && typeof ingest.enabled !== 'boolean') {
+      throw new ValidationError('ingest.enabled', ingest.enabled, 'Must be a boolean');
+    }
+    if (ingest.sources !== undefined && !Array.isArray(ingest.sources)) {
+      throw new ValidationError('ingest.sources', ingest.sources, 'Must be an array of ingest sources');
+    }
+    const seenNames = new Set<string>();
+    const sources = ingest.sources ?? [];
+    for (let index = 0; index < sources.length; index += 1) {
+      const raw = sources[index] as unknown;
+      const prefix = `ingest.sources[${index}]`;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new ValidationError(prefix, raw, 'Each ingest source must be a plain object');
+      }
+      const source = raw as Record<string, unknown>;
+      if (typeof source.name !== 'string' || !INGEST_SOURCE_NAME_PATTERN.test(source.name)) {
+        throw new ValidationError(
+          `${prefix}.name`,
+          source.name,
+          'Source name must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'
+        );
+      }
+      const folded = source.name.toLowerCase();
+      if (seenNames.has(folded)) {
+        throw new ValidationError(
+          `${prefix}.name`,
+          source.name,
+          `Duplicate ingest source name '${source.name}' (names are case-insensitive)`
+        );
+      }
+      seenNames.add(folded);
+      if (source.type !== 'mcp' && source.type !== 'cli') {
+        throw new ValidationError(`${prefix}.type`, source.type, "Must be 'mcp' or 'cli'");
+      }
+      if (typeof source.prompt !== 'string' || source.prompt.trim().length === 0) {
+        throw new ValidationError(`${prefix}.prompt`, source.prompt, 'Prompt must be a non-empty string');
+      }
+      if (source.type === 'mcp') {
+        if (typeof source.server !== 'string' || source.server.trim().length === 0) {
+          throw new ValidationError(`${prefix}.server`, source.server, 'MCP ingest source requires a non-empty server');
+        }
+        if (source.resources !== undefined) {
+          if (!Array.isArray(source.resources)) {
+            throw new ValidationError(`${prefix}.resources`, source.resources, 'resources must be an array of strings');
+          }
+          for (let ri = 0; ri < source.resources.length; ri += 1) {
+            const resource = source.resources[ri];
+            if (typeof resource !== 'string' || resource.trim().length === 0) {
+              throw new ValidationError(
+                `${prefix}.resources[${ri}]`,
+                resource,
+                'Each resource must be a non-empty string'
+              );
+            }
+          }
+        }
+      } else {
+        if (typeof source.command !== 'string' || source.command.trim().length === 0) {
+          throw new ValidationError(`${prefix}.command`, source.command, 'CLI ingest source requires a non-empty command');
+        }
+        const parsed = parseReadOnlyIngestCommand(source.command);
+        if (!parsed.ok) {
+          throw new ValidationError(`${prefix}.command`, source.command, parsed.reason);
+        }
+        if (
+          source.timeoutSeconds !== undefined &&
+          (typeof source.timeoutSeconds !== 'number' ||
+            !Number.isFinite(source.timeoutSeconds) ||
+            source.timeoutSeconds <= 0)
+        ) {
+          throw new ValidationError(`${prefix}.timeoutSeconds`, source.timeoutSeconds, 'Must be a positive number');
+        }
+        if (
+          source.maxOutputBytes !== undefined &&
+          (typeof source.maxOutputBytes !== 'number' ||
+            !Number.isSafeInteger(source.maxOutputBytes) ||
+            source.maxOutputBytes <= 0)
+        ) {
+          throw new ValidationError(
+            `${prefix}.maxOutputBytes`,
+            source.maxOutputBytes,
+            'Must be a positive safe integer'
+          );
+        }
+      }
+    }
+  }
+
   private validateCircuitBreakers(cb?: CodeLoopConfig['circuitBreakers']): void {
     if (!cb) return;
 
@@ -326,6 +759,22 @@ export class FileConfigRepository implements ConfigRepository {
     }
     if (cb.tokenBudgetThreshold !== undefined && (typeof cb.tokenBudgetThreshold !== 'number' || cb.tokenBudgetThreshold <= 0)) {
       throw new ValidationError('circuitBreakers.tokenBudgetThreshold', cb.tokenBudgetThreshold, 'Must be a positive number');
+    }
+    if (
+      cb.leaseTtlSeconds !== undefined &&
+      (typeof cb.leaseTtlSeconds !== 'number' ||
+        !Number.isFinite(cb.leaseTtlSeconds) ||
+        cb.leaseTtlSeconds <= 0)
+    ) {
+      throw new ValidationError('circuitBreakers.leaseTtlSeconds', cb.leaseTtlSeconds, 'Must be a positive number');
+    }
+    if (
+      cb.maxLeaseAbandons !== undefined &&
+      (typeof cb.maxLeaseAbandons !== 'number' ||
+        !Number.isFinite(cb.maxLeaseAbandons) ||
+        cb.maxLeaseAbandons <= 0)
+    ) {
+      throw new ValidationError('circuitBreakers.maxLeaseAbandons', cb.maxLeaseAbandons, 'Must be a positive number');
     }
     if (cb.actionOnTrip !== undefined) {
       const allowedActions = Object.values(CB_ACTIONS);

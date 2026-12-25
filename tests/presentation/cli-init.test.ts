@@ -7,6 +7,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { execFileSync } = require('node:child_process');
 
 const { runCli } = require('../../dist/presentation');
 const { EXIT_CODE_SUCCESS } = require('../../dist/domain');
@@ -87,5 +88,21 @@ describe('CLI init', () => {
     // Config stays trackable, and it is the only thing in `.codeloop/`.
     assert.ok(fs.existsSync(path.join(dir, '.codeloop', 'config.json')));
     assert.ok(!rules.some((rule: string) => rule.endsWith('.codeloop/config.json') && !rule.startsWith('!')));
+  });
+
+  test('init gitignore rules also ignore nested package state directories', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    assert.strictEqual(await runCli(['init', '--yes', '--workspace', dir]), EXIT_CODE_SUCCESS);
+
+    const nested = path.join(dir, 'apps', 'web', '.agyloop', 'tasks', '611.json');
+    fs.mkdirSync(path.dirname(nested), { recursive: true });
+    fs.writeFileSync(nested, '{}', 'utf8');
+
+    const ignored = execFileSync(
+      'git',
+      ['check-ignore', 'apps/web/.agyloop/tasks/611.json'],
+      { cwd: dir, encoding: 'utf8' }
+    );
+    assert.strictEqual(ignored.trim(), 'apps/web/.agyloop/tasks/611.json');
   });
 });

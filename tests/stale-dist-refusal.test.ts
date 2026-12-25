@@ -58,7 +58,7 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
     fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
   }
   fs.mkdirSync(path.join(dir, 'stub'), { recursive: true });
-  for (const name of ['codeloop.js', 'agyloop.js', 'stale-dist.js']) {
+  for (const name of ['codeloop.js', 'agyloop.js', 'stale-dist.js', 'ledger-append.js']) {
     fs.copyFileSync(path.join(ROOT, 'bin', name), path.join(dir, 'bin', name));
   }
   const hasDist = options.dist !== false;
@@ -352,7 +352,7 @@ describe('Stale build refusal', () => {
     assert.strictEqual(subcommandFromArgv(['worktree']), 'list');
 
     // The sets are the classifier's contract, not incidental strings.
-    assert.deepStrictEqual([...STALE_UNSAFE_WRITE_COMMANDS], ['abort', 'triage', 'worktree']);
+    assert.deepStrictEqual([...STALE_UNSAFE_WRITE_COMMANDS], ['abort', 'triage', 'worktree', 'phase']);
     assert.deepStrictEqual(
       [...TRIAGE_WRITE_ACTIONS],
       ['implement', 'plan', 'discovery', 'completed', 'dismiss']
@@ -792,4 +792,120 @@ describe('Stale build refusal', () => {
       assert.match(source, /&\s+node\b[\s\S]*exit \$LASTEXITCODE/, `bin/${name} must propagate node's exit code`);
     }
   });
+});
+
+test('refuses triage propose, approve and --feedback on stale checkouts before dist loads', () => {
+  const fixture = makeFixture();
+  try {
+    const rows: string[][] = [
+      ['triage', 'propose', '--action', 'plan', '--issue', '574'],
+      ['triage', 'approve', '--issue', '574'],
+      ['triage', '--feedback', 'retry storm note', '--issue', '574'],
+      ['triage', '--feedback=retry storm', '--issue', '574'],
+      ['triage', '--feedback', 'propose']
+    ];
+    for (const argv of rows) {
+      const res = spawnLauncher(fixture, 'codeloop.js', argv);
+      assert.strictEqual(res.status, 1);
+      assert.ok(res.stderr.includes('Refusing to run'));
+      assert.strictEqual(fs.existsSync(fixture.sentinel), false, `dist must not load for ${argv.join(' ')}`);
+    }
+
+    const listRes = spawnLauncher(fixture, 'codeloop.js', ['triage']);
+    assert.strictEqual(listRes.status, 0, listRes.stderr);
+    const helpRes = spawnLauncher(fixture, 'codeloop.js', ['triage', '--help']);
+    assert.strictEqual(helpRes.status, 0, helpRes.stderr);
+  } finally {
+    fs.rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test('refuses phase init and phase next on a stale checkout but keeps status/prompt/read-only', () => {
+  const fixture = makeFixture();
+  try {
+    for (const argv of [
+      ['phase', 'init', '.codeloop/phases/x.json'],
+      ['phase', 'next', 'x'],
+      ['phase', 'merge', 'x'],
+    ]) {
+      const res = spawnLauncher(fixture, 'codeloop.js', argv);
+      assert.strictEqual(res.status, 1, `'${argv.join(' ')}' must be refused: ${res.stderr}`);
+      assert.ok(res.stderr.includes('Refusing to run'), res.stderr);
+      assert.strictEqual(fs.existsSync(fixture.sentinel), false, 'dist must not load');
+    }
+    for (const argv of [['phase', 'status', 'x'], ['phase', 'prompt', 'x'], ['phase']]) {
+      const res = spawnLauncher(fixture, 'codeloop.js', argv);
+      assert.strictEqual(res.status, 0, `'${argv.join(' ')}' must run read-only: ${res.stderr}`);
+      assert.ok(res.stderr.includes('Notice: src/ contains modifications newer than dist/'), res.stderr);
+      assert.ok(res.stdout.includes('STUB-SUCCESS'), res.stdout);
+      fs.rmSync(fixture.sentinel, { force: true });
+    }
+  } finally {
+    fs.rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test('TR-9: stale-build refusal logs a REFUSED event naming the refused command', () => {
+  const fixture = makeFixture();
+  try {
+    const res = spawnLauncher(fixture, 'codeloop.js', ['sync']);
+    assert.strictEqual(res.status, 1, res.stderr);
+    assert.ok(res.stderr.includes('npm run build'), res.stderr);
+    const ledgerPath = path.join(fixture.dir, '.agyloop', 'ledger', 'state.jsonl');
+    assert.ok(fs.existsSync(ledgerPath), `REFUSED event ledger must exist at ${ledgerPath}`);
+    const events = fs
+      .readFileSync(ledgerPath, 'utf8')
+      .trimEnd()
+      .split('\n')
+      .map((line: string) => JSON.parse(line));
+    const refused = events.find((event: any) => event.type === 'REFUSED');
+    assert.ok(refused, 'ledger must contain a REFUSED event');
+    assert.strictEqual(refused.payload.subject, 'sync');
+    assert.strictEqual(refused.schema_version, 1);
+    const { verifyLedger } = require('../bin/ledger-append.js');
+    const verification = verifyLedger(ledgerPath);
+    assert.strictEqual(verification.ok, true, JSON.stringify(verification));
+    assert.strictEqual(fs.existsSync(fixture.gitLog), false, 'no git command may run');
+  } finally {
+    fs.rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test('classifies triage proposal and feedback writes without changing TRIAGE_WRITE_ACTIONS', () => {
+  assert.deepStrictEqual([...TRIAGE_WRITE_ACTIONS], [...TRIAGE_DISPOSITION_ACTIONS]);
+  assert.strictEqual(isUnsafeWriteInvocation('triage', 'propose'), true);
+  assert.strictEqual(isUnsafeWriteInvocation('triage', 'approve'), true);
+  assert.strictEqual(isUnsafeWriteInvocation('triage', null, true), true);
+  assert.strictEqual(isUnsafeWriteInvocation('triage', null), false);
+  assert.deepStrictEqual([...STALE_UNSAFE_WRITE_COMMANDS], ['abort', 'triage', 'worktree', 'phase']);
+  assert.strictEqual(isUnsafeWriteInvocation('phase', 'init'), true);
+  assert.strictEqual(isUnsafeWriteInvocation('phase', 'next'), true);
+  assert.strictEqual(isUnsafeWriteInvocation('phase', 'status'), false);
+  assert.strictEqual(isUnsafeWriteInvocation('phase', 'prompt'), false);
+  assert.strictEqual(isUnsafeWriteInvocation('phase', null), false);
+
+  const fixture = makeFixture();
+  try {
+    const feedbackEval = evaluateStaleDist(
+      ['triage', '--feedback', 'propose'],
+      fixture.dir,
+      { isMain: true }
+    );
+    assert.strictEqual(feedbackEval.refuse, true);
+    assert.strictEqual(feedbackEval.refusalSubject, 'triage --feedback');
+
+    const proposeEval = evaluateStaleDist(
+      ['triage', 'propose', '--action', 'plan'],
+      fixture.dir,
+      { isMain: true }
+    );
+    assert.strictEqual(proposeEval.refuse, true);
+    assert.strictEqual(proposeEval.refusalSubject, 'triage propose');
+
+    const approveEval = evaluateStaleDist(['triage', 'approve'], fixture.dir, { isMain: true });
+    assert.strictEqual(approveEval.refuse, true);
+    assert.strictEqual(approveEval.refusalSubject, 'triage approve');
+  } finally {
+    fs.rmSync(fixture.dir, { recursive: true, force: true });
+  }
 });

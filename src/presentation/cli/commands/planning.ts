@@ -1,12 +1,12 @@
 import { resolveCommandContext } from '../scope';
 import { persistedHaltExitCode, lifecycleHaltExitCode } from '../runtime-guards';
-import { printSuppliedPlanSummary, printPlanScaffoldSummary } from '../renderers';
+import { printSuppliedPlanSummary, printPlanScaffoldSummary, renderEtherPreflight } from '../renderers';
 import { formatStageBadge } from '../formatting';
-import { MODE_PLAN, STAGE_INITIALIZED, STAGE_DISCOVERY, STAGE_PLAN, GATE_APPROVAL, STAGE_APPROVAL, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, EXIT_CODE_SUCCESS, MilestoneSealedError, EXIT_CODE_FAILURE, MODE_IMPLEMENT, STAGE_IMPLEMENT } from '../../../domain';
+import { MODE_PLAN, STAGE_INITIALIZED, STAGE_INGEST, STAGE_INTERVIEW, STAGE_DISCOVERY, STAGE_PLAN, GATE_APPROVAL, STAGE_APPROVAL, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_INGEST_PENDING, NOTE_INTERVIEW_PENDING, EXIT_CODE_SUCCESS, MilestoneSealedError, EXIT_CODE_FAILURE, MODE_IMPLEMENT, STAGE_IMPLEMENT } from '../../../domain';
 import type { CliCommandContext } from '../context';
 
 export async function runPlanCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed } = cliContext;
+  const { stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed, cleanRoomPolicy } = cliContext;
 
   console.log(`\n🚀 Starting CodeLoop [PLAN-ONLY] Mode`);
   try {
@@ -20,15 +20,19 @@ export async function runPlanCommand(cliContext: CliCommandContext): Promise<num
       dryRun: options.dryRun,
       configPath: options.configPath,
       skipDiscovery: options.skipDiscovery,
+      skipInterview: options.skipInterview,
       planPath: options.planPath,
       planDir: options.planDir,
       // Issue #533 AC2/AC3: the same `--no-sync` contract as `implement`.
       // The progress channel is stderr because plan's stdout is the
       // operator report and `--json` consumers may parse it.
       noSync: options.noSync,
+      noIngest: options.noIngest,
+      cleanRoom: cleanRoomPolicy,
       onProgress: (message) => console.error(message),
       interactive: promptsAllowed
     });
+    renderEtherPreflight(result.sandboxPreflight);
 
     const planBreakerHalt = persistedHaltExitCode(result);
     if (planBreakerHalt !== null) {
@@ -83,6 +87,7 @@ export async function runPlanCommand(cliContext: CliCommandContext): Promise<num
     const enteredAtDiscoveryWork =
       previousStage === null ||
       previousStage === STAGE_INITIALIZED ||
+      previousStage === STAGE_INGEST ||
       previousStage === STAGE_DISCOVERY;
     const plannerIsNextActionable =
       stageAfterThisRun === STAGE_PLAN &&
@@ -149,6 +154,10 @@ export async function runPlanCommand(cliContext: CliCommandContext): Promise<num
     } else if (result.pausedAtGate === GATE_APPROVAL) {
       console.log(`🛑 Paused at ${formatStageBadge(STAGE_APPROVAL)} gate.`);
       console.log(`Review artifacts in artifacts/plans/ and run 'codeloop implement' to continue.\n`);
+    } else if (result.currentStage === STAGE_INGEST) {
+      console.log(`\n${NOTE_INGEST_PENDING}\n`);
+    } else if (result.currentStage === STAGE_INTERVIEW) {
+      console.log(`\n${NOTE_INTERVIEW_PENDING}\n`);
     } else if (result.planResult?.discoveryParked === true) {
       // Issue #237, finding 3: a parked re-entry looks exactly like a
       // successful advance (`currentStage` is still DISCOVERY), so without
@@ -182,7 +191,7 @@ export async function runPlanCommand(cliContext: CliCommandContext): Promise<num
 }
 
 export async function runImplementCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed } = cliContext;
+  const { stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed, cleanRoomPolicy } = cliContext;
 
   console.log(`\n🚀 Resuming CodeLoop Implementation`);
   try {
@@ -198,11 +207,14 @@ export async function runImplementCommand(cliContext: CliCommandContext): Promis
       dryRun: options.dryRun,
       worktree: options.noWorktree ? false : true,
       noSync: options.noSync,
+      noIngest: options.noIngest,
       baseBranch: options.baseBranch || undefined,
       planPath: options.planPath,
       planDir: options.planDir,
+      cleanRoom: cleanRoomPolicy,
       interactive: promptsAllowed
     });
+    renderEtherPreflight(result.sandboxPreflight);
 
     const implementBreakerHalt = persistedHaltExitCode(result);
     if (implementBreakerHalt !== null) {

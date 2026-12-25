@@ -7,13 +7,21 @@
  * Pure domain entity: 100% free of filesystem, child processes, or network I/O.
  */
 
-import { StageName, STAGE_INITIALIZED, STAGE_APPROVAL, STAGE_COMPLETED, STAGE_DISCOVERY, STAGE_PLAN, STAGE_IMPLEMENT, STAGE_REVIEW } from '../lifecycle-stages';
+import { StageName, STAGE_INITIALIZED, STAGE_INGEST, STAGE_APPROVAL, STAGE_COMPLETED, STAGE_DISCOVERY, STAGE_INTERVIEW, STAGE_PLAN, STAGE_IMPLEMENT, STAGE_REVIEW, STAGE_TRIAGE } from '../lifecycle-stages';
 import { ExecutionMode, MODE_PLAN, MODE_STANDARD, EXECUTION_MODES } from '../execution-modes';
 import { STATE_SCHEMA_VERSION, HUMAN_WAIT_GATES } from '../vocabulary';
 import { Stage } from '../value-objects/stage';
 import { IssueNumber } from '../value-objects/issue-number';
 import { WorktreeDescriptor } from '../value-objects/worktree-descriptor';
 import { TriageDisposition, TriageDispositionSerialized } from '../value-objects/triage-disposition';
+import {
+  TriageEvidence,
+  TriageEvidenceSerialized,
+  hydrateTriageEvidence
+} from '../value-objects/triage-evidence';
+import { TriageProposal, TriageProposalSerialized } from '../value-objects/triage-proposal';
+import { CiWatch, CiWatchSerialized } from '../value-objects/ci-watch';
+import { TriageEntry, TriageEntrySerialized } from '../value-objects/triage-entry';
 import {
   WorkspaceMutationBaseline,
   isWorkspaceMutationBaseline
@@ -32,6 +40,19 @@ import {
   planDeviationIdentity,
   PlanDeviationProps
 } from '../value-objects/plan-deviation';
+import {
+  StageTokenUsage,
+  StageTokenUsageProps,
+  StageTokenUsageSerialized,
+  TaskTokenLedger,
+  TokenSavingsSummary
+} from '../value-objects/token-usage';
+import { StageLease, StageLeaseSerialized } from '../value-objects/stage-lease';
+import { CleanRoomPolicy, CleanRoomPolicySerialized } from '../value-objects/clean-room-policy';
+import {
+  IngestSourceRecord,
+  hydrateIngestSourceRecords
+} from '../value-objects/ingest';
 import { InvalidTransitionError, ValidationError } from '../errors';
 
 export interface StateHistoryEntry {
@@ -50,7 +71,9 @@ export interface StateHistoryEntry {
  */
 const PLAN_PHASE_STAGES: ReadonlySet<string> = new Set<string>([
   STAGE_INITIALIZED,
+  STAGE_INGEST,
   STAGE_DISCOVERY,
+  STAGE_INTERVIEW,
   STAGE_PLAN,
   STAGE_APPROVAL
 ]);
@@ -94,6 +117,20 @@ export interface StateMachineSnapshot {
    * TRIAGE detector must see the pull request's feedback afresh.
    */
   readonly triageDisposition?: TriageDispositionSerialized | null;
+  /**
+   * The source-tagged TRIAGE evidence records (issue #573). Optional and
+   * written ONLY when non-empty, so a legacy checkpoint serializes
+   * byte-identically; the frozen record shape is ledger-ready.
+   */
+  readonly triageEvidence?: readonly TriageEvidenceSerialized[] | null;
+  /** Pending (unapproved) triage proposal (issue #574); omitted when none. */
+  readonly triageProposal?: TriageProposalSerialized | null;
+  /** Last applied approved triage proposal provenance (issue #574). */
+  readonly lastTriageApproval?: TriageProposalSerialized | null;
+  /** The post-PR CI watch recorded by AWAIT_CI (issue #575). */
+  readonly ciWatch?: CiWatchSerialized | null;
+  /** The recorded AWAIT_CI TRIAGE entry decision (issue #575). */
+  readonly triageEntry?: TriageEntrySerialized | null;
   /**
    * The sha256 of the NORMALIZED approved plan (issue #298). A checkpoint
    * without one predates the contract and is reported UNVERIFIED, never
@@ -169,6 +206,33 @@ export interface StateMachineSnapshot {
    * approved serializes byte-identically to the pre-#525 checkpoint.
    */
   readonly approvedPlanSnapshot?: ApprovedPlanSnapshot | null;
+  /**
+   * Per-stage provider token usage (issue #604). OPTIONAL and written ONLY
+   * when non-empty, so a run with no recorded usage serializes byte-identically
+   * to the pre-#604 checkpoint.
+   */
+  readonly tokenLedger?: readonly StageTokenUsageSerialized[] | null;
+  /**
+   * Per-source inbound ingest state (issue #609). OPTIONAL and written ONLY
+   * when non-empty, so legacy checkpoints serialize byte-identically.
+   */
+  readonly ingestSources?: readonly IngestSourceRecord[] | null;
+  /** Persisted INTERVIEW spec reference (issue #610). Optional; omitted when absent. */
+  readonly specPath?: string | null;
+  readonly specHash?: string | null;
+  readonly specAssumptions?: boolean;
+  /**
+   * The currently active stage dispatch lease (issue #606). OPTIONAL and
+   * omitted when absent so legacy checkpoints serialize byte-identically.
+   */
+  readonly activeLease?: StageLeaseSerialized | null;
+  /**
+   * How many times the current stage round's lease has been abandoned
+   * (issue #606). OPTIONAL and omitted while zero.
+   */
+  readonly leaseAbandonCount?: number;
+  /** Per-task clean-room input restriction policy (issue #614); omitted when absent. */
+  readonly cleanRoom?: CleanRoomPolicySerialized | null;
 }
 
 export interface StateStatusSummary {
@@ -183,6 +247,8 @@ export interface StateStatusSummary {
   readonly planPath?: string | null;
   readonly triagePayload?: string | null;
   readonly triageDisposition?: TriageDispositionSerialized | null;
+  readonly ciWatch?: CiWatchSerialized | null;
+  readonly triageEntry?: TriageEntrySerialized | null;
   readonly stepCount: number;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -196,6 +262,10 @@ export interface StateStatusSummary {
   readonly planDispatchCount: number;
   readonly implementationDispatchCount: number;
   readonly planEmptyParkCount: number;
+  readonly tokenLedger: readonly StageTokenUsageSerialized[];
+  readonly tokenSavings: TokenSavingsSummary;
+  /** Always present; legacy checkpoints report `[]` (issue #609). */
+  readonly ingestSources: readonly IngestSourceRecord[];
 }
 
 export class StateMachine {
@@ -211,6 +281,11 @@ export class StateMachine {
   private _approvedPlanPath: string | null;
   private _triagePayload: string | null;
   private _triageDisposition: TriageDisposition | null;
+  private _triageEvidence: TriageEvidence[];
+  private _triageProposal: TriageProposal | null;
+  private _lastTriageApproval: TriageProposal | null;
+  private _ciWatch: CiWatch | null;
+  private _triageEntry: TriageEntry | null;
   private _createdAt: string;
   private _updatedAt: string;
   private _history: StateHistoryEntry[];
@@ -229,6 +304,14 @@ export class StateMachine {
   private _planDeviations: RecordedPlanDeviation[];
   private _planBaselineSnapshot: PlanBaselineSnapshot | null;
   private _approvedPlanSnapshot: ApprovedPlanSnapshot | null;
+  private _tokenLedger: TaskTokenLedger;
+  private _ingestSources: IngestSourceRecord[];
+  private _specPath: string | null;
+  private _specHash: string | null;
+  private _specAssumptions: boolean;
+  private _activeLease: StageLease | null;
+  private _leaseAbandonCount = 0;
+  private _cleanRoom: CleanRoomPolicy | null;
 
   constructor(options: {
     stage?: Stage;
@@ -243,6 +326,11 @@ export class StateMachine {
     approvedPlanPath?: string | null;
     triagePayload?: string | null;
     triageDisposition?: TriageDisposition | null;
+    triageEvidence?: readonly (TriageEvidence | TriageEvidenceSerialized)[] | null;
+    triageProposal?: TriageProposal | TriageProposalSerialized | null;
+    lastTriageApproval?: TriageProposal | TriageProposalSerialized | null;
+    ciWatch?: CiWatch | CiWatchSerialized | null;
+    triageEntry?: TriageEntry | TriageEntrySerialized | null;
     createdAt?: string;
     updatedAt?: string;
     history?: readonly StateHistoryEntry[];
@@ -261,6 +349,14 @@ export class StateMachine {
     planDeviations?: readonly RecordedPlanDeviation[];
     planBaselineSnapshot?: PlanBaselineSnapshot | null;
     approvedPlanSnapshot?: ApprovedPlanSnapshot | null;
+    tokenLedger?: TaskTokenLedger | readonly (StageTokenUsage | StageTokenUsageSerialized | unknown)[] | null;
+    ingestSources?: readonly IngestSourceRecord[] | null;
+    specPath?: string | null;
+    specHash?: string | null;
+    specAssumptions?: boolean;
+    activeLease?: StageLease | StageLeaseSerialized | null;
+    leaseAbandonCount?: number;
+    cleanRoom?: CleanRoomPolicy | CleanRoomPolicySerialized | null;
   } = {}) {
     this._stage = options.stage || new Stage(STAGE_INITIALIZED);
     this._mode = options.mode || MODE_STANDARD;
@@ -274,6 +370,39 @@ export class StateMachine {
     this._approvedPlanPath = options.approvedPlanPath || null;
     this._triagePayload = options.triagePayload || null;
     this._triageDisposition = options.triageDisposition || null;
+    this._triageEvidence = [];
+    for (const item of options.triageEvidence ?? []) {
+      const parsed = item instanceof TriageEvidence ? item : TriageEvidence.fromJSON(item);
+      if (parsed) {
+        this._triageEvidence.push(parsed);
+      }
+    }
+    const hydratedProposal = options.triageProposal
+      ? (options.triageProposal instanceof TriageProposal
+          ? options.triageProposal
+          : TriageProposal.fromJSON(options.triageProposal))
+      : null;
+    this._triageProposal =
+      hydratedProposal && hydratedProposal.approvedBy === null ? hydratedProposal : null;
+    const hydratedApproval = options.lastTriageApproval
+      ? (options.lastTriageApproval instanceof TriageProposal
+          ? options.lastTriageApproval
+          : TriageProposal.fromJSON(options.lastTriageApproval))
+      : null;
+    this._lastTriageApproval =
+      hydratedApproval && hydratedApproval.approvedBy !== null ? hydratedApproval : null;
+    const hydratedCiWatch = options.ciWatch
+      ? options.ciWatch instanceof CiWatch
+        ? options.ciWatch
+        : CiWatch.fromJSON(options.ciWatch)
+      : null;
+    this._ciWatch = hydratedCiWatch;
+    const hydratedEntry = options.triageEntry
+      ? options.triageEntry instanceof TriageEntry
+        ? options.triageEntry
+        : TriageEntry.fromJSON(options.triageEntry)
+      : null;
+    this._triageEntry = hydratedEntry;
     const now = new Date().toISOString();
     this._createdAt = options.createdAt || now;
     this._updatedAt = options.updatedAt || now;
@@ -307,6 +436,26 @@ export class StateMachine {
       options.approvedPlanSnapshot && isApprovedPlanSnapshot(options.approvedPlanSnapshot)
         ? options.approvedPlanSnapshot
         : null;
+    this._tokenLedger =
+      options.tokenLedger instanceof TaskTokenLedger
+        ? new TaskTokenLedger(options.tokenLedger.entries)
+        : new TaskTokenLedger(options.tokenLedger ?? null);
+    this._ingestSources = hydrateIngestSourceRecords(options.ingestSources);
+    this._specPath = options.specPath && options.specPath.trim() ? options.specPath.trim() : null;
+    this._specHash = options.specHash && options.specHash.trim() ? options.specHash.trim() : null;
+    this._specAssumptions = options.specAssumptions === true;
+    // Malformed persisted leases hydrate as null (fail-safe legacy behaviour).
+    this._activeLease = StageLease.fromJSON(options.activeLease ?? null);
+    this._leaseAbandonCount =
+      typeof options.leaseAbandonCount === 'number' &&
+      Number.isFinite(options.leaseAbandonCount) &&
+      options.leaseAbandonCount >= 0
+        ? Math.floor(options.leaseAbandonCount)
+        : 0;
+    this._cleanRoom =
+      options.cleanRoom instanceof CleanRoomPolicy
+        ? options.cleanRoom
+        : CleanRoomPolicy.fromJSON(options.cleanRoom ?? null);
 
     if (options.history && options.history.length > 0) {
       this._history = [...options.history];
@@ -415,6 +564,144 @@ export class StateMachine {
     return this._approvedPlanSnapshot;
   }
 
+  /** The currently active stage lease, or null when none is held (issue #606). */
+  public get activeLease(): StageLease | null {
+    return this._activeLease;
+  }
+
+  /** The per-task clean-room input restriction policy, or null when absent (issue #614). */
+  public get cleanRoom(): CleanRoomPolicy | null {
+    return this._cleanRoom;
+  }
+
+  /**
+   * Sets or clears the clean-room policy (issue #614). Returns `false` without
+   * bumping `updatedAt` when the policy is already equal; otherwise stores the
+   * policy, bumps `updatedAt`, and returns `true`.
+   */
+  public setCleanRoomPolicy(policy: CleanRoomPolicy | null): boolean {
+    const next = policy ?? null;
+    const unchanged =
+      next === null ? this._cleanRoom === null : next.equals(this._cleanRoom);
+    if (unchanged) {
+      return false;
+    }
+    this._cleanRoom = next;
+    this._updatedAt = new Date().toISOString();
+    return true;
+  }
+
+  /** How many leases the current stage round has abandoned (issue #606). */
+  public get leaseAbandonCount(): number {
+    return this._leaseAbandonCount;
+  }
+
+  public setActiveLease(lease: StageLease | StageLeaseSerialized | null | undefined): void {
+    this._activeLease = lease ? StageLease.fromJSON(lease) : null;
+    this._updatedAt = new Date().toISOString();
+  }
+
+  public clearActiveLease(): void {
+    this._activeLease = null;
+    this._updatedAt = new Date().toISOString();
+  }
+
+  public incrementLeaseAbandonCount(): void {
+    this._leaseAbandonCount += 1;
+    this._updatedAt = new Date().toISOString();
+  }
+
+  /** The recorded per-stage token usage entries (issue #604). */
+  public get tokenLedger(): readonly StageTokenUsage[] {
+    return this._tokenLedger.entries;
+  }
+
+  /** The per-source inbound ingest records (issue #609). */
+  public get ingestSources(): readonly IngestSourceRecord[] {
+    return Object.freeze([...this._ingestSources]);
+  }
+
+  /** Replaces the per-source ingest records, preserving configured order. */
+  public setIngestSources(records: readonly IngestSourceRecord[] | null | undefined): void {
+    this._ingestSources = hydrateIngestSourceRecords(records);
+    this._updatedAt = new Date().toISOString();
+  }
+
+  /** Records/replaces one source's ingest state by name (issue #609). */
+  public recordIngestSource(record: IngestSourceRecord): void {
+    if (!record || typeof record !== 'object') {
+      throw new ValidationError('ingestSource', record, 'Ingest source record must be an object.');
+    }
+    const normalized = hydrateIngestSourceRecords([{ ...record, updatedAt: record.updatedAt || new Date().toISOString() }]);
+    if (normalized.length === 0) {
+      throw new ValidationError('ingestSource', record, 'Ingest source record is malformed.');
+    }
+    const stored = normalized[0];
+    const index = this._ingestSources.findIndex((entry) => entry.name === stored.name);
+    if (index === -1) {
+      this._ingestSources = [...this._ingestSources, stored];
+    } else {
+      const next = [...this._ingestSources];
+      next[index] = stored;
+      this._ingestSources = next;
+    }
+    this._updatedAt = new Date().toISOString();
+  }
+
+  /** The three requested categories of the INTERVIEW spec reference (issue #610). */
+  public get specPath(): string | null {
+    return this._specPath;
+  }
+
+  public get specHash(): string | null {
+    return this._specHash;
+  }
+
+  public get specAssumptions(): boolean {
+    return this._specAssumptions;
+  }
+
+  /** Records the persisted spec.md reference (issue #610). */
+  public recordSpecReference(reference: {
+    readonly path: string | null | undefined;
+    readonly hash: string | null | undefined;
+    readonly assumptions?: boolean;
+  }): void {
+    this._specPath =
+      reference.path && reference.path.trim().length > 0 ? reference.path.trim() : null;
+    this._specHash =
+      reference.hash && reference.hash.trim().length > 0 ? reference.hash.trim() : null;
+    this._specAssumptions = reference.assumptions === true;
+    this._updatedAt = new Date().toISOString();
+  }
+
+  /** Cumulative measured tokens (`Σ inputTokens + outputTokens`). */
+  public get cumulativeTokens(): number {
+    return this._tokenLedger.cumulativeTokens;
+  }
+
+  /** Deterministic context-isolation savings summary for the current ledger. */
+  public get tokenSavings(): TokenSavingsSummary {
+    return this._tokenLedger.savings;
+  }
+
+  /**
+   * Records one measured stage token usage entry (issue #604).
+   *
+   * A context field, like the dispatch counters: it never changes
+   * `currentStage`. A genuinely invalid live input throws `ValidationError`.
+   */
+  public recordTokenUsage(usage: StageTokenUsage | StageTokenUsageSerialized): StageTokenUsage {
+    if (!usage || typeof usage !== 'object' || Array.isArray(usage)) {
+      throw new ValidationError('usage', usage, 'Token usage must be a usage record.');
+    }
+    const entry =
+      usage instanceof StageTokenUsage ? usage : new StageTokenUsage(usage as StageTokenUsageProps);
+    const stored = this._tokenLedger.add(entry);
+    this._updatedAt = new Date().toISOString();
+    return stored;
+  }
+
   /**
    * The pre-state baseline evidence recorded at approval, or `null` when none
    * was measured (issue #541).
@@ -461,6 +748,41 @@ export class StateMachine {
    */
   public get triageDisposition(): TriageDisposition | null {
     return this._triageDisposition;
+  }
+
+  /** The source-tagged TRIAGE evidence records (issue #573). */
+  public get triageEvidence(): readonly TriageEvidence[] {
+    return Object.freeze([...this._triageEvidence]);
+  }
+
+  /** The pending unapproved triage proposal, if any (issue #574). */
+  public get triageProposal(): TriageProposal | null {
+    return this._triageProposal;
+  }
+
+  /** The last applied approved proposal provenance, if any (issue #574). */
+  public get lastTriageApproval(): TriageProposal | null {
+    return this._lastTriageApproval;
+  }
+
+  /** The post-PR CI watch recorded by AWAIT_CI (issue #575). */
+  public get ciWatch(): CiWatch | null {
+    return this._ciWatch;
+  }
+
+  /** The recorded AWAIT_CI entry decision (issue #575). */
+  public get triageEntry(): TriageEntry | null {
+    return this._triageEntry;
+  }
+
+  public setCiWatch(watch: CiWatch | null | undefined): void {
+    this._ciWatch = watch instanceof CiWatch ? watch : null;
+    this._updatedAt = new Date().toISOString();
+  }
+
+  public setTriageEntry(entry: TriageEntry | null | undefined): void {
+    this._triageEntry = entry instanceof TriageEntry ? entry : null;
+    this._updatedAt = new Date().toISOString();
   }
 
   public get createdAt(): string {
@@ -571,6 +893,28 @@ export class StateMachine {
   public recordImplementationDispatch(): void {
     this._implementationDispatchCount++;
     this._updatedAt = new Date().toISOString();
+  }
+
+  /**
+   * Stamps the latest history entry for `stage` with additional metadata
+   * without appending an entry (issue #614). Used to keep the REVIEW entry's
+   * own metadata in sync with the verdict entry that follows it.
+   */
+  public stampStageMetadata(stage: StageName, metadata: Record<string, unknown>): void {
+    for (let index = this._history.length - 1; index >= 0; index -= 1) {
+      const entry = this._history[index];
+      if (entry.stage !== stage) continue;
+      const now = new Date().toISOString();
+      this._history[index] = Object.freeze({
+        ...entry,
+        metadata: Object.freeze({
+          ...(entry.metadata ?? {}),
+          ...metadata
+        })
+      });
+      this._updatedAt = now;
+      return;
+    }
   }
 
   /**
@@ -827,6 +1171,39 @@ export class StateMachine {
     this._updatedAt = new Date().toISOString();
   }
 
+  /**
+   * Replaces the recorded TRIAGE evidence (issue #573).
+   *
+   * Malformed serialized records are dropped, never thrown: the checkpoint
+   * field is tolerated the same way `fromSnapshot` tolerates it.
+   */
+  public setTriageEvidence(
+    evidence: readonly (TriageEvidence | TriageEvidenceSerialized)[] | null | undefined
+  ): void {
+    const normalized: TriageEvidence[] = [];
+    for (const item of evidence ?? []) {
+      const parsed = item instanceof TriageEvidence ? item : TriageEvidence.fromJSON(item);
+      if (parsed) {
+        normalized.push(parsed);
+      }
+    }
+    this._triageEvidence = normalized;
+    this._updatedAt = new Date().toISOString();
+  }
+
+  public setTriageProposal(proposal: TriageProposal | null): void {
+    const next = proposal && proposal.approvedBy === null ? proposal : null;
+    if (this._triageProposal !== next) {
+      this._triageProposal = next;
+      this._updatedAt = new Date().toISOString();
+    }
+  }
+
+  public setLastTriageApproval(proposal: TriageProposal | null): void {
+    this._lastTriageApproval = proposal && proposal.approvedBy !== null ? proposal : null;
+    this._updatedAt = new Date().toISOString();
+  }
+
   public setMode(mode: ExecutionMode): void {
     if (!Object.values(EXECUTION_MODES).includes(mode)) {
       throw new ValidationError('mode', mode, `Invalid execution mode: ${mode}`);
@@ -858,6 +1235,11 @@ export class StateMachine {
     }
 
     const previousStage = this._stage.value;
+    // A pending proposal never survives leaving TRIAGE (or entering TRIAGE
+    // from another stage). `propose` never calls transition, so it stays.
+    if (target.value !== STAGE_TRIAGE || previousStage !== STAGE_TRIAGE) {
+      this._triageProposal = null;
+    }
 
     // Issue #525 (#456): a revision is ANY entry into PLAN after the first one,
     // not only the APPROVAL -> PLAN edge. `IMPLEMENT -> PLAN` is the documented
@@ -872,6 +1254,9 @@ export class StateMachine {
     const now = new Date().toISOString();
     this._stage = target;
     this._updatedAt = now;
+    // A new stage round resets the stage lease and its abandonment record (#606).
+    this._activeLease = null;
+    this._leaseAbandonCount = 0;
     // #339 (item 11): `plan` mode describes the PLAN phase. The first
     // transition past APPROVAL is real implementation work, so the CHECKPOINT
     // FIELD itself must change — `status` prints the raw field, and the field
@@ -887,6 +1272,18 @@ export class StateMachine {
     // record of the previous round must not leak into it (issue #272).
     if (target.value === STAGE_REVIEW) {
       this._reviewDispatchCount = 0;
+    }
+    // Entering INGEST starts a fresh per-source round; leaving INGEST keeps
+    // the records so DISCOVERY/PLAN and `status` retain them (issue #609).
+    if (target.value === STAGE_INGEST) {
+      this._ingestSources = [];
+    }
+    // Entering INTERVIEW starts a fresh spec round; a prior spec reference must
+    // never satisfy a new interview (issue #610).
+    if (target.value === STAGE_INTERVIEW) {
+      this._specPath = null;
+      this._specHash = null;
+      this._specAssumptions = false;
     }
     // Same rule for the two early-stage dispatch records (issue #292): a
     // transition INTO the stage starts a fresh round.
@@ -971,6 +1368,11 @@ export class StateMachine {
     // A re-opened task starts with NO disposition: the tool must see the
     // pull request's feedback again, because the task is being REDONE.
     this._triageDisposition = null;
+    this._triageEvidence = [];
+    this._triageProposal = null;
+    this._lastTriageApproval = null;
+    this._ciWatch = null;
+    this._triageEntry = null;
     this._pausedAtGate = null;
     this._pausedAtTimestamp = null;
     this._totalHumanWaitMs = 0;
@@ -986,6 +1388,14 @@ export class StateMachine {
     this._planDeviations = [];
     this._planBaselineSnapshot = null;
     this._approvedPlanSnapshot = null;
+    this._tokenLedger = new TaskTokenLedger();
+    this._ingestSources = [];
+    this._specPath = null;
+    this._specHash = null;
+    this._specAssumptions = false;
+    this._activeLease = null;
+    this._leaseAbandonCount = 0;
+    this._cleanRoom = null;
     this._updatedAt = now;
     this._history = [
       {
@@ -1008,6 +1418,8 @@ export class StateMachine {
       planPath: this._planPath,
       triagePayload: this._triagePayload,
       triageDisposition: this._triageDisposition ? this._triageDisposition.toJSON() : null,
+      ciWatch: this._ciWatch ? this._ciWatch.toJSON() : null,
+      triageEntry: this._triageEntry ? this._triageEntry.toJSON() : null,
       stepCount: this._history.length,
       createdAt: this._createdAt,
       updatedAt: this._updatedAt,
@@ -1020,7 +1432,10 @@ export class StateMachine {
       discoveryDispatchCount: this._discoveryDispatchCount,
       planDispatchCount: this._planDispatchCount,
       implementationDispatchCount: this._implementationDispatchCount,
-      planEmptyParkCount: this._planEmptyParkCount
+      planEmptyParkCount: this._planEmptyParkCount,
+      tokenLedger: this._tokenLedger.toJSON(),
+      tokenSavings: this._tokenLedger.savings,
+      ingestSources: Object.freeze([...this._ingestSources])
     };
   }
 
@@ -1039,6 +1454,19 @@ export class StateMachine {
       approvedPlanPath: this._approvedPlanPath,
       triagePayload: this._triagePayload,
       triageDisposition: this._triageDisposition ? this._triageDisposition.toJSON() : null,
+      // Issue #573: written ONLY when non-empty, so legacy snapshots stay
+      // byte-identical.
+      ...(this._triageEvidence.length > 0
+        ? {
+            triageEvidence: Object.freeze(this._triageEvidence.map((e) => e.toJSON()))
+          }
+        : {}),
+      ...(this._triageProposal ? { triageProposal: this._triageProposal.toJSON() } : {}),
+      ...(this._lastTriageApproval
+        ? { lastTriageApproval: this._lastTriageApproval.toJSON() }
+        : {}),
+      ...(this._ciWatch ? { ciWatch: this._ciWatch.toJSON() } : {}),
+      ...(this._triageEntry ? { triageEntry: this._triageEntry.toJSON() } : {}),
       createdAt: this._createdAt,
       updatedAt: this._updatedAt,
       history: Object.freeze([...this._history]),
@@ -1064,7 +1492,29 @@ export class StateMachine {
       // keeps a run with no deviation byte-identical to the pre-#432 snapshot.
       ...(this._planDeviations.length > 0
         ? { planDeviations: Object.freeze([...this._planDeviations]) }
-        : {})
+        : {}),
+      // Issue #604: written ONLY when non-empty, so a run with no recorded
+      // token usage serializes byte-identically to the pre-#604 checkpoint.
+      ...(this._tokenLedger.size > 0
+        ? { tokenLedger: Object.freeze(this._tokenLedger.toJSON()) }
+        : {}),
+      // Issue #609: written ONLY when non-empty, so legacy checkpoints stay
+      // byte-identical.
+      ...(this._ingestSources.length > 0
+        ? { ingestSources: Object.freeze([...this._ingestSources]) }
+        : {}),
+      // Issue #610: written ONLY when recorded, so legacy checkpoints stay
+      // byte-identical.
+      ...(this._specPath ? { specPath: this._specPath } : {}),
+      ...(this._specHash ? { specHash: this._specHash } : {}),
+      ...(this._specAssumptions ? { specAssumptions: true } : {}),
+      // Issue #606: written ONLY when present/non-zero, so legacy checkpoints
+      // serialize byte-identically until a lease is actually acquired.
+      ...(this._activeLease ? { activeLease: this._activeLease.toJSON() } : {}),
+      ...(this._leaseAbandonCount > 0 ? { leaseAbandonCount: this._leaseAbandonCount } : {}),
+      // Issue #614: written ONLY when a clean-room policy is active, so legacy
+      // checkpoints serialize byte-identically.
+      ...(this._cleanRoom ? { cleanRoom: this._cleanRoom.toJSON() } : {})
     };
   }
 
@@ -1132,6 +1582,11 @@ export class StateMachine {
       approvedPlanPath,
       triagePayload,
       triageDisposition,
+      triageEvidence: hydrateTriageEvidence(snapshot.triageEvidence),
+      triageProposal: snapshot.triageProposal ?? null,
+      lastTriageApproval: snapshot.lastTriageApproval ?? null,
+      ciWatch: snapshot.ciWatch ?? null,
+      triageEntry: snapshot.triageEntry ?? null,
       createdAt: snapshot.createdAt,
       updatedAt: snapshot.updatedAt,
       history: snapshot.history || [],
@@ -1168,7 +1623,20 @@ export class StateMachine {
       approvedPlanSnapshot:
         snapshot.approvedPlanSnapshot && isApprovedPlanSnapshot(snapshot.approvedPlanSnapshot)
           ? snapshot.approvedPlanSnapshot
-          : null
+          : null,
+      // A legacy checkpoint has no `tokenLedger` key: it loads as an empty
+      // ledger; malformed entries are dropped by the ledger hydrator (#604).
+      tokenLedger: snapshot.tokenLedger ?? null,
+      ingestSources: snapshot.ingestSources ?? null,
+      specPath: snapshot.specPath ?? null,
+      specHash: snapshot.specHash ?? null,
+      specAssumptions: snapshot.specAssumptions === true,
+      // Legacy checkpoints load as no lease / zero abandonments (#606).
+      activeLease: snapshot.activeLease ?? null,
+      leaseAbandonCount:
+        typeof snapshot.leaseAbandonCount === 'number' ? snapshot.leaseAbandonCount : 0,
+      // Malformed/absent clean-room policy loads as null (issue #614).
+      cleanRoom: CleanRoomPolicy.fromJSON(snapshot.cleanRoom)
     });
   }
 

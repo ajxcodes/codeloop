@@ -17,6 +17,28 @@ export interface CliOptions {
   staged: boolean;
   worktree: boolean;
   noWorktree: boolean;
+  /** Explicit opt-out of configured inbound ingest (issue #609). */
+  noIngest: boolean;
+  /** Explicit opt-out of the INTERVIEW gate (issue #610). */
+  skipInterview: boolean;
+  /** `--answers-file <path|->` for `codeloop interview` (issue #610). */
+  answersFile: string | null;
+  /** True when `--answers-file` was PRESENT. */
+  answersFileRequested: boolean;
+  /** Read interview answers JSON from stdin (issue #610). */
+  answersStdin: boolean;
+  /** `--ingest-source <name>` (issue #609). */
+  ingestSource: string | null;
+  /** True when `--ingest-source` was PRESENT, whether or not it carried a value. */
+  ingestSourceRequested: boolean;
+  /** `--ingest-status <status>` (issue #609). */
+  ingestStatus: string | null;
+  /** True when `--ingest-status` was PRESENT, whether or not it carried a value. */
+  ingestStatusRequested: boolean;
+  /** `--digest-file <path|->` (issue #609). */
+  digestFile: string | null;
+  /** True when `--digest-file` was PRESENT, whether or not it carried a value. */
+  digestFileRequested: boolean;
   /**
    * Issue #514 AC3: skip the automatic collector sync before implementation.
    * `codeloop implement --no-sync` must not wait on a full merged-PR walk.
@@ -24,6 +46,8 @@ export interface CliOptions {
   noSync: boolean;
   keepWorktree: boolean;
   json: boolean;
+  /** Concise `status --simple` surface (issue #575). */
+  simple: boolean;
   baseBranch: string | null;
   phaseBranch: string | null;
   worktreeSubcommand: string | null;
@@ -38,7 +62,13 @@ export interface CliOptions {
   subagents: boolean;
   all: boolean;
   critiqueSubcommand: string | null;
+  /** `ether` subcommand (`status` default, or `install`/`update`; issue #608). */
+  etherSubcommand: string | null;
   opencodeSubcommand: string | null;
+  /** `lease` subcommand (`status` default, or `heartbeat`; issue #606). */
+  leaseSubcommand: string | null;
+  /** `await-ci` subcommand (`status` default, `tick`, or `poll`; issue #601). */
+  awaitCiSubcommand: string | null;
   model: string | null;
   force: boolean;
   triageAction: string | null;
@@ -189,6 +219,45 @@ export interface CliOptions {
    * milestone. `runCli` refuses every entry here before any command body runs.
    */
   migrationValuelessFlags: string[];
+  /** Operator free-text note for `triage --feedback` (issue #574). */
+  feedback: string | null;
+  /** True when `--feedback` was PRESENT, whether or not a value followed. */
+  feedbackRequested: boolean;
+  /** `--action <action>` value for `triage propose`. */
+  action: string | null;
+  /** True when `--action` was PRESENT, whether or not a value followed. */
+  actionRequested: boolean;
+  /** `--out <path>` explicit prompt output path (phase prompt only, issue #593). */
+  outPath: string | null;
+  /** True when `--out` was PRESENT, whether or not it carried a value. */
+  outPathRequested: boolean;
+  /**
+   * The path of a per-stage token-usage JSON payload for `codeloop usage`
+   * (issue #604), or the literal `-` for stdin.
+   */
+  usageFile: string | null;
+  /** True when `--usage-file` was PRESENT, whether or not it carried a value. */
+  usageFileRequested: boolean;
+  /** First-class phase orchestration subcommand and arguments (issue #593). */
+  phaseSubcommand: string | null;
+  phaseArgs: readonly string[];
+  /** Milestone argument for `codeloop swarm <milestone>` (issue #612). */
+  swarmMilestone: string | null;
+  /** `--mode <serial|swarm|hybrid>` (issue #612). */
+  mode: string | null;
+  /** True when `--mode` was PRESENT, whether or not it carried a value. */
+  modeRequested: boolean;
+  /** `--notes <text>` value for `triage propose`. */
+  notes: string | null;
+  /** True when `--notes` was PRESENT, whether or not a value followed. */
+  notesRequested: boolean;
+  /** Per-task clean-room input restriction policy (issue #614). */
+  cleanRoom: boolean;
+  cleanRoomAllowedInputs: string[];
+  cleanRoomForbiddenPaths: string[];
+  cleanRoomAllowRequested: boolean;
+  cleanRoomForbidRequested: boolean;
+  cleanRoomValuelessFlags: string[];
 }
 
 export interface ParsedCliArgs {

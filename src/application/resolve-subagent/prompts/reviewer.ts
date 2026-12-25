@@ -1,7 +1,7 @@
 import { ReviewerTaskPromptParams } from '../types';
 import { formatCritiqueTierOneCommand, normalizeUntrackedFiles, formatUntrackedContentCommand } from '../prompt-helpers';
 import { ManageCritiqueUseCase } from '../../manage-critique';
-import { DIFF_EXCLUDE_ARGS, formatToolProse, TOOL_CAPABILITY_READ, TOOL_CAPABILITY_SEARCH, TOOL_CAPABILITY_LIST, TOOL_CAPABILITY_SHELL, NOTE_CRITIQUE_TIER_ONE_UNRESOLVED, formatCritiqueEvidenceReturnNote, IssueNumber, DiffAnalyzer, MAX_INLINE_DIFF_LINES, PLAN_DEVIATION_MARKER, PLAN_DEVIATION_EXAMPLE, AC_EVIDENCE_MARKER, REVIEWER_AC_EVIDENCE_STATUS_CONTRACT, formatAcEvidenceExample, REVIEWER_AC_EVIDENCE_SENTENCE, NOTE_REVIEW_VERDICT_RETURN, ANTI_INCEPTION_GUARDRAIL } from '../../../domain';
+import { DIFF_EXCLUDE_ARGS, formatToolProse, TOOL_CAPABILITY_READ, TOOL_CAPABILITY_SEARCH, TOOL_CAPABILITY_LIST, TOOL_CAPABILITY_SHELL, NOTE_CRITIQUE_TIER_ONE_UNRESOLVED, formatCritiqueEvidenceReturnNote, IssueNumber, DiffAnalyzer, MAX_INLINE_DIFF_LINES, PLAN_DEVIATION_MARKER, PLAN_DEVIATION_EXAMPLE, AC_EVIDENCE_MARKER, REVIEWER_AC_EVIDENCE_STATUS_CONTRACT, formatAcEvidenceExample, REVIEWER_AC_EVIDENCE_SENTENCE, NOTE_REVIEW_VERDICT_RETURN, ANTI_INCEPTION_GUARDRAIL, formatCleanRoomPolicySection } from '../../../domain';
 import { formatIssueForPrompt } from '../../../ports';
 import type { PromptBuilderDeps } from '../deps';
 import { vocabularyFor } from '../deps';
@@ -192,6 +192,18 @@ export function buildReviewerTaskPrompt(deps: PromptBuilderDeps, params: Reviewe
     prompt += `\n`;
   }
 
+  const specCriteria = params.specCriteria ?? [];
+  if (specCriteria.length > 0) {
+    prompt += `### Spec Criteria (spec.md):\n`;
+    if (params.specPath) {
+      prompt += `Spec path: \`${params.specPath}\`${params.specHash ? ` (sha256 ${params.specHash})` : ''}\n\n`;
+    }
+    for (const criterion of specCriteria) {
+      prompt += `- ${criterion.label}: ${criterion.text}\n`;
+    }
+    prompt += `\nAny spec.md criterion not met MUST be named in \`UNFULFILLED_AC\` using its SC label; every SC label must appear in \`AC_EVIDENCE\`.\n\n`;
+  }
+
   prompt += `### Delivered Evidence Contract (${AC_EVIDENCE_MARKER}):\n`;
   prompt += `Evidence must be a path in the DELIVERED change set: a tracked/untracked file in this worktree that appears in \`git diff <base>\` or \`git ls-files --others --exclude-standard\`. An absolute path in the root workspace is NOT evidence, and neither is anything under a gitignored tree (\`artifacts/\`, \`.agyloop/\`).\n`;
   prompt += `${REVIEWER_AC_EVIDENCE_STATUS_CONTRACT}\n`;
@@ -217,6 +229,10 @@ export function buildReviewerTaskPrompt(deps: PromptBuilderDeps, params: Reviewe
   prompt += `${NOTE_REVIEW_VERDICT_RETURN}\n`;
   prompt += `Emit the block with your own values, in this exact shape, as the LAST thing in your response. Do not wrap the \`REVIEW_STATUS:\` line\n`;
   prompt += `in anything else.\n\n`;
+
+  if (params.cleanRoom) {
+    prompt += `${formatCleanRoomPolicySection(params.cleanRoom, { reviewer: true })}\n\n`;
+  }
 
   prompt += `${ANTI_INCEPTION_GUARDRAIL}\n`;
 

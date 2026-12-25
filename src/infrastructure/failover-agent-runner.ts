@@ -9,10 +9,17 @@
  * is inert and resolves immediately.
  */
 
-import { CB_ACTION_FAILOVER, QuotaExhaustedError } from '../domain';
-import { AgentRunnerPort, RunnerSubagentPayload } from '../ports';
+import {
+  CB_ACTION_FAILOVER,
+  CB_BREAKER_TOKEN_BUDGET,
+  FAILOVER_TRIGGER_QUOTA,
+  FAILOVER_TRIGGER_TOKEN_BUDGET,
+  QuotaExhaustedError,
+  isTokenBudgetExceeded
+} from '../domain';
+import { AgentRunUsageReport, AgentRunnerPort, RunnerSubagentPayload } from '../ports';
 
-/** Emitted once, immediately before the fallback invocation. */
+/** Emitted immediately before each fallback/handoff decision. */
 export interface FailoverEvent {
   /** Breaker that classified the failure. */
   readonly breaker: string;
@@ -24,6 +31,16 @@ export interface FailoverEvent {
   readonly provider: string | null;
   /** 1-based attempt that failed on the primary. */
   readonly attempt: number;
+  /** Multi-hop chains include the trigger; legacy single-fallback events omit it. */
+  readonly trigger?: typeof FAILOVER_TRIGGER_QUOTA | typeof FAILOVER_TRIGGER_TOKEN_BUDGET;
+  /** Model of the failing hop, when known (multi-hop events only). */
+  readonly model?: string | null;
+}
+
+export interface FailoverChainHop {
+  readonly name: string;
+  readonly runner: AgentRunnerPort;
+  readonly model?: string | null;
 }
 
 export interface FailoverAgentRunnerOptions {
@@ -31,41 +48,71 @@ export interface FailoverAgentRunnerOptions {
   readonly primary?: AgentRunnerPort;
   /** Fallback runner. Omitted ⇒ quota errors propagate unchanged. */
   readonly fallback?: AgentRunnerPort;
+  /** Ordered hops AFTER the primary; presence enables the multi-hop chain path. */
+  readonly fallbacks?: readonly FailoverChainHop[];
   readonly primaryName?: string;
   readonly fallbackName?: string;
+  readonly primaryModel?: string | null;
+  readonly budget?: {
+    readonly threshold: number;
+    readonly cumulativeTokens: () => number;
+  };
   readonly onFailover?: (event: FailoverEvent) => void;
 }
 
 export class FailoverAgentRunner implements AgentRunnerPort {
   private readonly primary?: AgentRunnerPort;
   private readonly fallback?: AgentRunnerPort;
+  private readonly fallbacks?: readonly FailoverChainHop[];
   private readonly primaryName: string;
   private readonly fallbackName: string;
+  private readonly primaryModel?: string | null;
+  private readonly budget?: {
+    readonly threshold: number;
+    readonly cumulativeTokens: () => number;
+  };
   private readonly onFailover?: (event: FailoverEvent) => void;
 
   constructor(options: FailoverAgentRunnerOptions = {}) {
     this.primary = options.primary;
     this.fallback = options.fallback;
+    this.fallbacks = options.fallbacks;
     this.primaryName = options.primaryName ?? 'primary';
     this.fallbackName = options.fallbackName ?? 'fallback';
+    this.primaryModel = options.primaryModel;
+    this.budget = options.budget;
     this.onFailover = options.onFailover;
   }
 
-  public async invokeSubagent(payload: RunnerSubagentPayload): Promise<void> {
+  public async invokeSubagent(
+    payload: RunnerSubagentPayload
+  ): Promise<AgentRunUsageReport | void | undefined> {
     // No-arg construction (architecture fitness test) yields an inert adapter.
     if (!this.primary) {
       return;
     }
 
+    if (this.fallbacks === undefined && this.fallback !== undefined) {
+      return this.invokeLegacy(payload);
+    }
+    return this.invokeChain(payload);
+  }
+
+  private async invokeLegacy(
+    payload: RunnerSubagentPayload
+  ): Promise<AgentRunUsageReport | void | undefined> {
+    const primary = this.primary;
+    const fallback = this.fallback;
+    if (!primary || !fallback) {
+      return;
+    }
+
     try {
-      await this.primary.invokeSubagent(payload);
+      const usage = await primary.invokeSubagent(payload);
+      return usage;
     } catch (err: unknown) {
       // Non-quota failures are genuine: fail fast, never mask them.
       if (!(err instanceof QuotaExhaustedError)) {
-        throw err;
-      }
-      // No fallback configured: the caller must still see the quota diagnostic.
-      if (!this.fallback) {
         throw err;
       }
 
@@ -82,7 +129,8 @@ export class FailoverAgentRunner implements AgentRunnerPort {
 
       try {
         // Exactly ONE failover attempt. Never recurse, never loop.
-        await this.fallback.invokeSubagent(payload);
+        const usage = await fallback.invokeSubagent(payload);
+        return usage;
       } catch (fallbackErr: unknown) {
         // The quota diagnostic must survive the failed failover: re-wrap using the
         // fallback's signal (newer provider/reset metadata) while annotating both
@@ -100,6 +148,102 @@ export class FailoverAgentRunner implements AgentRunnerPort {
           failoverAttempted: true,
           failoverError: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
           now: fallbackQuota ? fallbackQuota.detectedAt : err.detectedAt
+        });
+      }
+    }
+  }
+
+  private async invokeChain(
+    payload: RunnerSubagentPayload
+  ): Promise<AgentRunUsageReport | void | undefined> {
+    const primary = this.primary;
+    if (!primary) {
+      return;
+    }
+    const hops: readonly FailoverChainHop[] = [
+      { name: this.primaryName, runner: primary, model: this.primaryModel ?? null },
+      ...(this.fallbacks ?? [])
+    ];
+    let lastQuotaError: QuotaExhaustedError | null = null;
+    let budgetHandoffApplied = false;
+
+    for (let i = 0; i < hops.length; i += 1) {
+      const hop = hops[i];
+
+      if (
+        !budgetHandoffApplied &&
+        i < hops.length - 1 &&
+        this.budget &&
+        isTokenBudgetExceeded(this.budget.cumulativeTokens(), this.budget.threshold)
+      ) {
+        budgetHandoffApplied = true;
+        this.onFailover?.({
+          breaker: CB_BREAKER_TOKEN_BUDGET,
+          action: CB_ACTION_FAILOVER,
+          from: hop.name,
+          to: hops[i + 1].name,
+          retryAfterSeconds: null,
+          provider: null,
+          attempt: i + 1,
+          trigger: FAILOVER_TRIGGER_TOKEN_BUDGET,
+          model: null
+        });
+        continue;
+      }
+
+      try {
+        // Every hop receives the SAME payload reference (never clone or mutate).
+        return await hop.runner.invokeSubagent(payload);
+      } catch (err: unknown) {
+        if (!(err instanceof QuotaExhaustedError)) {
+          if (i > 0 && lastQuotaError !== null) {
+            const previousQuota = lastQuotaError;
+            throw new QuotaExhaustedError({
+              signal: previousQuota.signal,
+              subject: previousQuota.subject,
+              runner: previousQuota.runner,
+              model: previousQuota.model,
+              stage: previousQuota.stage,
+              attempt: i + 1,
+              fallbackRunner: hop.name,
+              failoverAttempted: true,
+              failoverError: err instanceof Error ? err.message : String(err),
+              now: previousQuota.detectedAt
+            });
+          }
+          throw err;
+        }
+
+        lastQuotaError = err;
+        if (i < hops.length - 1) {
+          this.onFailover?.({
+            breaker: err.breaker,
+            action: CB_ACTION_FAILOVER,
+            from: hop.name,
+            to: hops[i + 1].name,
+            retryAfterSeconds: err.retryAfterSeconds,
+            provider: err.provider,
+            attempt: i + 1,
+            trigger: FAILOVER_TRIGGER_QUOTA,
+            model: hop.model ?? err.model ?? null
+          });
+          continue;
+        }
+
+        if (hops.length === 1) {
+          throw err;
+        }
+        throw new QuotaExhaustedError({
+          signal: err.signal,
+          subject: err.subject,
+          runner: err.runner,
+          model: err.model,
+          stage: err.stage,
+          attempt: i + 1,
+          fallbackRunner: hop.name,
+          failoverAttempted: true,
+          failoverError: err.message,
+          now: err.detectedAt
         });
       }
     }

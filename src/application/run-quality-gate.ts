@@ -90,6 +90,16 @@ import {
   CMD_LABEL_PLAN_INTEGRITY,
   CMD_ID_GATE_TARGET_CONTRACT,
   CMD_LABEL_GATE_TARGET_CONTRACT,
+  CMD_ID_ETHER_SANDBOX,
+  CMD_LABEL_ETHER_SANDBOX,
+  formatEtherEvidenceSummary,
+  EtherSandboxEvidence,
+  CMD_ID_VISUAL_PARITY,
+  CMD_LABEL_VISUAL_PARITY,
+  LABEL_VISUAL_PARITY,
+  formatVisualParityFailure,
+  formatVisualParitySummary,
+  VisualParityEvidence,
   formatGateTargetContractViolations,
   isLintCommand,
   hasLintCommand,
@@ -135,6 +145,8 @@ import {
 import { ResolveSubagentUseCase } from './resolve-subagent';
 import { resolveGateVerification, GateVerification } from './resolve-gate-verification';
 import type { ImplementationDiff } from './detect-implementation-diff';
+import type { EtherSandboxService, EtherGateSandboxStartResult } from './ether-sandbox-service';
+import type { VisualParityService } from './visual-parity-service';
 
 export interface GateCommandReport {
   readonly id: string;
@@ -205,6 +217,10 @@ export interface QualityGateRunResult {
   /** `PASSED` | `FAILED` | `NOT DECLARED` | `TIMED_OUT` (issue #298). */
   readonly smokeStatus?: string;
   readonly smokeReport?: GateCommandReport;
+  /** Optional additive Ether sandbox evidence (issue #608). */
+  readonly sandboxEvidence?: EtherSandboxEvidence;
+  /** Optional additive visual-parity evidence (issue #613). */
+  readonly visualParityEvidence?: VisualParityEvidence;
 }
 
 export class RunQualityGateUseCase {
@@ -220,6 +236,10 @@ export class RunQualityGateUseCase {
    * writes the summary itself, it just files no evidence for the transition.
    */
   private readonly gateReportRepo?: GateReportRepositoryPort;
+  /** Thin Ether sandbox provider integration (issue #608). */
+  private readonly etherSandboxService?: EtherSandboxService;
+  /** Optional visual-parity check (issue #613). */
+  private readonly visualParityService?: VisualParityService;
 
   constructor(
     stateRepo: StateRepository,
@@ -228,7 +248,9 @@ export class RunQualityGateUseCase {
     commandExecutor: CommandExecutorPort,
     buildDetector?: BuildDetectorPort,
     resolveSubagentUseCase?: ResolveSubagentUseCase,
-    gateReportRepo?: GateReportRepositoryPort
+    gateReportRepo?: GateReportRepositoryPort,
+    etherSandboxService?: EtherSandboxService,
+    visualParityService?: VisualParityService
   ) {
     this.stateRepo = stateRepo;
     this.configRepo = configRepo;
@@ -238,6 +260,8 @@ export class RunQualityGateUseCase {
     this.resolveSubagentUseCase =
       resolveSubagentUseCase ?? new ResolveSubagentUseCase(configRepo);
     this.gateReportRepo = gateReportRepo;
+    this.etherSandboxService = etherSandboxService;
+    this.visualParityService = visualParityService;
   }
 
   public async execute(params: QualityGateRunParams = {}): Promise<QualityGateRunResult> {
@@ -281,6 +305,9 @@ export class RunQualityGateUseCase {
       injectedDiff && injectedDiff.probeError === null && (injectedDiff.measurementError ?? null) === null
         ? injectedDiff
         : null;
+    const changedFiles = measuredDiff
+      ? [...measuredDiff.trackedChangedFiles, ...measuredDiff.untrackedFiles]
+      : [];
     if (measuredDiff && !measuredDiff.hasChanges) {
       return this.buildVacuousResult(sm, measuredDiff);
     }
@@ -378,6 +405,8 @@ export class RunQualityGateUseCase {
     let buildStatus: string = STATUS_PASSED;
     let testsStatus: string = STATUS_PASSED;
     let testsMetricSummary = '';
+    let sandboxEvidence: EtherSandboxEvidence | undefined;
+    let visualParityEvidence: VisualParityEvidence | undefined;
 
     const preflightFailure = this.buildPreflightFailure(verification);
     if (preflightFailure) {
@@ -391,10 +420,45 @@ export class RunQualityGateUseCase {
         smokeReport = preflightFailure.report;
       }
     } else {
+      let sandboxEnv: Record<string, string> | undefined;
+      let sandboxHandle: Extract<EtherGateSandboxStartResult, { status: 'started' }> | null = null;
+      let sandboxStartFailed = false;
+      if (this.etherSandboxService) {
+        const startResult = await this.etherSandboxService.startGateSandbox({
+          workspaceDir: executionCwd,
+          worktreeId: String(activeIssue ?? sm.worktree?.taskId ?? ''),
+          config
+        });
+        if (startResult.status === 'failed') {
+          allPassed = false;
+          buildStatus = STATUS_FAILED;
+          testsStatus = STATUS_SKIPPED;
+          sandboxStartFailed = true;
+          if (startResult.evidence) {
+            sandboxEvidence = startResult.evidence;
+          }
+          reports.push(
+            this.buildSyntheticReport(
+              CMD_ID_ETHER_SANDBOX,
+              CMD_LABEL_ETHER_SANDBOX,
+              'ether up',
+              `Ether sandbox start failed (${startResult.error.code}): ${startResult.error.message}`
+            )
+          );
+        } else if (startResult.status === 'started') {
+          sandboxHandle = startResult;
+          sandboxEnv = startResult.env;
+          sandboxEvidence = startResult.evidence;
+        }
+      }
+
+      if (!sandboxStartFailed) {
+        try {
       for (const cmdDef of commandDefinitions) {
         const execResult = await this.commandExecutor.execute(cmdDef.command, {
           cwd: executionCwd,
-          timeoutMs
+          timeoutMs,
+          ...(sandboxEnv !== undefined ? { env: sandboxEnv } : {})
         });
 
         totalDurationMs += execResult.durationMs;
@@ -508,7 +572,12 @@ export class RunQualityGateUseCase {
       // command passed; a non-zero exit, a timeout, a printed FAIL line or a
       // missing check marker is a gate failure naming check + plan line.
       if (allPassed) {
-        const smokeOutcome = await this.runSmokeProtocol(verification, executionCwd, timeoutMs);
+        const smokeOutcome = await this.runSmokeProtocol(
+          verification,
+          executionCwd,
+          timeoutMs,
+          sandboxEnv
+        );
         if (smokeOutcome) {
           totalDurationMs += smokeOutcome.report.durationMs;
           reports.push(smokeOutcome.report);
@@ -516,6 +585,63 @@ export class RunQualityGateUseCase {
           smokeStatus = smokeOutcome.status;
           if (!smokeOutcome.report.passed) {
             allPassed = false;
+          }
+        }
+      }
+
+      // 5b-2. Optional visual-parity check (issue #613). Runs after commands
+      // and the smoke protocol pass, still inside the sandbox try/finally so
+      // captures inherit the worktree cwd and Ether env bindings.
+      if (allPassed && verification.visualParity !== null && this.visualParityService) {
+        const evaluation = await this.visualParityService.evaluate({
+          spec: verification.visualParity,
+          config,
+          changedFiles,
+          cwd: executionCwd,
+          timeoutMs,
+          ...(sandboxEnv !== undefined ? { env: sandboxEnv } : {})
+        });
+        if (evaluation.status === 'evaluated') {
+          visualParityEvidence = evaluation.evidence;
+          totalDurationMs += evaluation.durationMs;
+          const visualPassed = evaluation.passed;
+          if (!visualPassed) {
+            allPassed = false;
+          }
+          const widthList = evaluation.evidence.widths.join(', ');
+          reports.push({
+            id: CMD_ID_VISUAL_PARITY,
+            label: CMD_LABEL_VISUAL_PARITY,
+            command: `${CMD_LABEL_VISUAL_PARITY} (widths ${widthList})`,
+            exitCode: visualPassed ? 0 : 1,
+            durationMs: evaluation.durationMs,
+            passed: visualPassed,
+            timedOut: false,
+            ...(visualPassed
+              ? {}
+              : {
+                  failureSnippet: formatVisualParityFailure(
+                    evaluation.evidence,
+                    evaluation.threshold
+                  )
+                }),
+            diagnosticSnippet: null,
+            cwd: executionCwd
+          });
+        }
+      }
+        } finally {
+          if (sandboxHandle) {
+            try {
+              const updated = await sandboxHandle.teardown();
+              const wrapped = updated as EtherSandboxEvidence & {
+                readonly evidence?: EtherSandboxEvidence;
+              };
+              sandboxEvidence = wrapped.evidence ?? wrapped;
+            } catch {
+              // Teardown is guaranteed to be attempted; the service records its
+              // own sanitized failures inside the evidence.
+            }
           }
         }
       }
@@ -652,7 +778,9 @@ export class RunQualityGateUseCase {
             // A timed-out smoke protocol is a failure, never "not declared".
             : 'FAILED',
       notRun: [],
-      gateRound
+      gateRound,
+      sandbox: sandboxEvidence ?? null,
+      visualParity: visualParityEvidence ?? null
     });
 
     if (!params.dryRun) {
@@ -664,6 +792,22 @@ export class RunQualityGateUseCase {
         } catch {
           // Filing is best effort here: the summary write below still records
           // the same values for this run.
+        }
+      }
+
+      // Issue #595: append the audit-only GATE_REPORT event (best-effort — it
+      // must never mask a successful gate run or a refusal).
+      if (this.stateRepo.appendEvent) {
+        try {
+          const evidenceRecord = evidence.toJSON() as unknown as Record<string, unknown>;
+          this.stateRepo.appendEvent({
+            type: 'GATE_REPORT',
+            actor: 'cli:gate-report',
+            stage: sm.currentStage,
+            payload: { ...evidenceRecord, issue: activeIssue }
+          });
+        } catch {
+          // Audit logging is best effort.
         }
       }
 
@@ -690,7 +834,8 @@ export class RunQualityGateUseCase {
           executedCommands: reports.map((r) => r.command),
           smokeChecks,
           smokeProtocol: evidence.smokeProtocol ?? SMOKE_PROTOCOL_NOT_REPORTED,
-          notRun: []
+          notRun: [],
+          ...(sandboxEvidence ? { sandboxEvidence } : {})
         });
       }
     }
@@ -717,9 +862,15 @@ export class RunQualityGateUseCase {
     // adds the base-freshness advisory and the unmeasurable-branch warning to
     // the same block. The block is purely additive: when there is nothing to
     // add, the report is byte-identical to what it always was.
-    const summaryReport = injectedDiff
-      ? this.withImplementationEvidence(contractReport, injectedDiff)
-      : contractReport;
+    const summaryReport = this.withVisualParityEvidence(
+      this.withSandboxEvidence(
+        injectedDiff
+          ? this.withImplementationEvidence(contractReport, injectedDiff)
+          : contractReport,
+        sandboxEvidence
+      ),
+      visualParityEvidence
+    );
 
     return {
       passed: allPassed,
@@ -741,7 +892,9 @@ export class RunQualityGateUseCase {
       commandSourceDetail,
       planIntegrityStatus,
       smokeStatus,
-      smokeReport
+      smokeReport,
+      ...(sandboxEvidence ? { sandboxEvidence } : {}),
+      ...(visualParityEvidence ? { visualParityEvidence } : {})
     };
   }
 
@@ -831,6 +984,55 @@ export class RunQualityGateUseCase {
 
     reportLines.splice(verdictIndex + 1, 0, ...lines);
     return reportLines.join('\n');
+  }
+
+  /**
+   * Inserts the additive Ether sandbox evidence block (issue #608). Returns
+   * the report unchanged when no sandbox evidence exists.
+   */
+  private withSandboxEvidence(
+    summaryReport: string,
+    evidence: EtherSandboxEvidence | undefined
+  ): string {
+    if (!evidence) return summaryReport;
+    const addedLines = [
+      `Ether Sandbox   : ${formatEtherEvidenceSummary(evidence)}`
+    ];
+    if (evidence.warnings.length > 0) {
+      addedLines.push(`  Ether warnings  : ${evidence.warnings.join('; ')}`);
+    }
+    const lines = summaryReport.split('\n');
+    const verdictIndex = lines.findIndex((line) => line.startsWith(LABEL_OVERALL_VERDICT));
+    if (verdictIndex === -1) {
+      return `${summaryReport}\n${addedLines.join('\n')}`;
+    }
+    lines.splice(verdictIndex + 1, 0, ...addedLines);
+    return lines.join('\n');
+  }
+
+  /**
+   * Inserts the additive visual-parity block (issue #613). Returns the report
+   * unchanged when no visual-parity evidence exists, keeping legacy summaries
+   * byte-identical.
+   */
+  private withVisualParityEvidence(
+    summaryReport: string,
+    evidence: VisualParityEvidence | undefined
+  ): string {
+    if (!evidence) return summaryReport;
+    const addedLines = [`${LABEL_VISUAL_PARITY.padEnd(16)}: ${formatVisualParitySummary(evidence).replace(/^Visual Parity:\s*/, '')}`];
+    for (const mismatch of evidence.mismatches) {
+      addedLines.push(
+        `  mismatch        : width=${mismatch.width} x=${mismatch.x} y=${mismatch.y} regionWidth=${mismatch.regionWidth} regionHeight=${mismatch.regionHeight} difference=${mismatch.difference} kind=${mismatch.kind}`
+      );
+    }
+    const lines = summaryReport.split('\n');
+    const verdictIndex = lines.findIndex((line) => line.startsWith(LABEL_OVERALL_VERDICT));
+    if (verdictIndex === -1) {
+      return `${summaryReport}\n${addedLines.join('\n')}`;
+    }
+    lines.splice(verdictIndex + 1, 0, ...addedLines);
+    return lines.join('\n');
   }
 
   /**
@@ -1030,7 +1232,8 @@ export class RunQualityGateUseCase {
   private async runSmokeProtocol(
     verification: GateVerification,
     executionCwd: string,
-    timeoutMs: number
+    timeoutMs: number,
+    sandboxEnv?: Record<string, string>
   ): Promise<{ status: string; report: GateCommandReport } | null> {
     const smoke = verification.smoke;
     const script = smoke.toScript();
@@ -1041,7 +1244,10 @@ export class RunQualityGateUseCase {
     const execResult = await this.commandExecutor.execute(script, {
       cwd: executionCwd,
       timeoutMs,
-      env: { [ENV_AGYLOOP_SMOKE]: ENV_FLAG_ENABLED }
+      env: {
+        ...(sandboxEnv ?? {}),
+        [ENV_AGYLOOP_SMOKE]: ENV_FLAG_ENABLED
+      }
     });
     const output = execResult.combinedOutput ?? '';
     const failure = smoke.attributeFailure(output);

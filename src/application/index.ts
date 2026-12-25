@@ -26,11 +26,15 @@ export * from './halt-pipeline';
 export * from './list-models';
 export * from './start-implementation';
 export * from './run-quality-gate';
+export * from './visual-parity-service';
 export * from './run-review';
 export * from './manage-critique';
+export * from './ether-sandbox-service';
 export * from './draft-commit';
 export * from './detect-implementation-diff';
 export * from './execute-commit';
+export * from './await-ci';
+export * from './ci-poller';
 export * from './run-lifecycle';
 export * from './manage-worktree';
 export * from './run-preflight-check';
@@ -39,8 +43,12 @@ export * from './milestone-release';
 export * from './manage-issue-migration';
 export * from './migrate-issue';
 export * from './get-next-action';
+export * from './lease-service';
 export * from './lifecycle-reentry-policy';
 export * from './triage-pr-comments';
+export * from './ci-evidence';
+export * from './triage-policy';
+export * from './manage-triage';
 export * from './critique-report-path';
 // The feedback classifier (issue #269). EXPLICIT named exports — never
 // `export *` — because the three helpers that moved out of
@@ -49,15 +57,34 @@ export * from './critique-report-path';
 export {
   actionableReviewFeedback,
   classifyPrFeedback,
+  ciCheckEvidenceKey,
+  critiqueSeverityOfComment,
   feedbackKeyOf,
   feedbackKeysOf,
   isAutomatedSummaryPost,
-  isToolOwnedPrReply
+  isCritiqueReviewComment,
+  isToolOwnedPrReply,
+  normaliseOperatorNoteText,
+  operatorNoteEvidenceKey,
+  partitionCritiqueEvidence
 } from './triage-feedback';
-export type { PrFeedbackClassification, PrFeedbackLike } from './triage-feedback';
+export type {
+  CritiqueEvidencePartition,
+  CritiqueFeedbackLike,
+  PrFeedbackClassification,
+  PrFeedbackLike
+} from './triage-feedback';
 export * from './sync';
+export * from './token-budget-breaker';
+export * from './record-token-usage';
+export * from './manage-ingest';
+export * from './interview-contract';
+export * from './manage-interview';
+export * from './summary-token-fields';
 export * from './abort-pipeline';
 export * from './signal-policy';
 export * from './init-project';
+export * from './phase';
+export * from './swarm';
 
 

@@ -457,7 +457,7 @@ index 1111111..2222222 100644
       assert.ok(triagePrompt.includes(ANTI_INCEPTION_GUARDRAIL));
 
       assert.ok(
-        triagePrompt.includes('codeloop triage <action> --issue 203'),
+        triagePrompt.includes('codeloop triage propose --action <action> --issue 203'),
         `the triage directive must name the exact routing command, got:\n${triagePrompt}`
       );
       for (const action of TRIAGE_DISPOSITION_ACTIONS) {

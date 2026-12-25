@@ -3,6 +3,7 @@ import { StateMachine, VERDICT_CHANGES_REQUESTED, STAGE_IMPLEMENT, STATUS_FAILED
 import { GateVerification } from '../resolve-gate-verification';
 import type { GetNextActionRunner } from './types';
 import { lastReviewMetadata } from './review-context';
+import { routePayloadFields } from './invocation-route';
 
 /**
  * Builds the review-remediation section for a re-dispatched IMPLEMENT
@@ -192,7 +193,8 @@ export function buildBlankPlanPlannerDirective(runner: GetNextActionRunner,
     workspaceDir: cwd,
     config,
     planDir: sm.planDir,
-    planPath: planPath || undefined
+    planPath: planPath || undefined,
+    cleanRoom: sm.cleanRoom
   });
 
   const invocationPayload: SubagentInvocationPayload = {
@@ -202,7 +204,8 @@ export function buildBlankPlanPlannerDirective(runner: GetNextActionRunner,
         Role: ROLE_TITLE_PLANNER,
         Model: subagent.model,
         Workspace: 'inherit',
-        Prompt: prompt
+        Prompt: prompt,
+        ...routePayloadFields(subagent)
       }
     ]
   };

@@ -112,7 +112,7 @@ describe('Triage routing command contract (issue #241)', () => {
       'the dispatched prompt must not require an invisible marker'
     );
 
-    const match = prompt.match(/codeloop triage <action> --issue 241/);
+    const match = prompt.match(/codeloop triage propose --action <action> --issue 241/);
     assert.ok(match, `the prompt must name the exact command, got:\n${prompt}`);
 
     const { dir, stateFile } = seedSandbox('TRIAGE');
@@ -125,6 +125,12 @@ describe('Triage routing command contract (issue #241)', () => {
     const run = await runInLocal(dir, args, { binDir });
 
     assert.strictEqual(run.code, 0, `the named command must succeed as written:\n${run.stdout}\n${run.stderr}`);
+    const proposed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    assert.strictEqual(proposed.currentStage, 'TRIAGE');
+    assert.strictEqual(proposed.triageProposal.action, 'completed');
+
+    const approved = await runInLocal(dir, ['triage', 'approve', '--issue', String(ISSUE)], { binDir });
+    assert.strictEqual(approved.code, 0, `approve must succeed:\n${approved.stdout}\n${approved.stderr}`);
     assert.strictEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')).currentStage, 'COMPLETED');
   });
 
@@ -178,6 +184,12 @@ describe('Triage routing command contract (issue #241)', () => {
     for (const marker of [undefined, '1']) {
       const triage = seedSandbox('TRIAGE');
       sandboxes.push(triage.dir);
+      fs.mkdirSync(path.join(triage.dir, '.codeloop'), { recursive: true });
+      fs.writeFileSync(
+        path.join(triage.dir, '.codeloop', 'config.json'),
+        JSON.stringify({ triage: { requireApproval: 'never' } }),
+        'utf8'
+      );
       const triageRun = await runInLocal(
         triage.dir,
         ['triage', 'completed', '--issue', String(ISSUE)],
@@ -189,6 +201,30 @@ describe('Triage routing command contract (issue #241)', () => {
         `triage must not depend on a marker (AGY_SUBAGENT=${marker}):\n${triageRun.stderr}`
       );
     }
+
+    const gated = seedSandbox('TRIAGE');
+    sandboxes.push(gated.dir);
+    const subPropose = await runInLocal(
+      gated.dir,
+      ['triage', 'propose', '--action', 'completed', '--issue', String(ISSUE)],
+      { env: { AGY_SUBAGENT: '1' } }
+    );
+    assert.strictEqual(subPropose.code, 0, subPropose.stderr);
+    assert.strictEqual(
+      JSON.parse(fs.readFileSync(gated.stateFile, 'utf8')).currentStage,
+      'TRIAGE'
+    );
+    const subApprove = await runInLocal(
+      gated.dir,
+      ['triage', 'approve', '--issue', String(ISSUE)],
+      { env: { AGY_SUBAGENT: '1' } }
+    );
+    assert.strictEqual(subApprove.code, 1);
+    assert.ok(subApprove.stderr.includes('Subagents are not permitted'));
+    assert.strictEqual(
+      JSON.parse(fs.readFileSync(gated.stateFile, 'utf8')).currentStage,
+      'TRIAGE'
+    );
 
     // A subagent-marked `review` is refused by the root-mutation guard.
     const marked = seedSandbox('REVIEW');

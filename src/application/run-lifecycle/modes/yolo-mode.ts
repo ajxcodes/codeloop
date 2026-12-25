@@ -1,12 +1,13 @@
 import { RunLifecycleParams, RunLifecycleResult } from '../types';
 import type { PreFlightCheckResult } from '../../../domain';
-import { StateMachine, MODE_YOLO, STAGE_INITIALIZED, STAGE_DISCOVERY, STAGE_COMPLETED, STAGE_COMMIT, GATE_COMMIT, withRecordedPauseHint, NOTE_YOLO_PARKED_AT_DISCOVERY, STAGE_PLAN, STAGE_APPROVAL, isPlanContentSubstantive, STAGE_IMPLEMENT, NOTE_YOLO_NO_IMPLEMENTATION_UNMEASURABLE, PLAN_EMPTY_PARK_REPEAT_THRESHOLD, NOTE_YOLO_NO_IMPLEMENTATION_EMPTY_PLAN_REPEAT, NOTE_YOLO_NO_IMPLEMENTATION_EMPTY_PLAN, NOTE_YOLO_NO_IMPLEMENTATION, STAGE_QUALITY_GATE, NOTE_GATES_VACUOUS_YOLO, STAGE_REVIEW, StageName, VERDICT_SKIPPED } from '../../../domain';
+import { StateMachine, MODE_YOLO, STAGE_INITIALIZED, STAGE_INGEST, STAGE_DISCOVERY, STAGE_INTERVIEW, STAGE_COMPLETED, STAGE_COMMIT, GATE_COMMIT, withRecordedPauseHint, NOTE_YOLO_PARKED_AT_DISCOVERY, STAGE_PLAN, STAGE_APPROVAL, isPlanContentSubstantive, STAGE_IMPLEMENT, NOTE_YOLO_NO_IMPLEMENTATION_UNMEASURABLE, PLAN_EMPTY_PARK_REPEAT_THRESHOLD, NOTE_YOLO_NO_IMPLEMENTATION_EMPTY_PLAN_REPEAT, NOTE_YOLO_NO_IMPLEMENTATION_EMPTY_PLAN, NOTE_YOLO_NO_IMPLEMENTATION, STAGE_QUALITY_GATE, NOTE_GATES_VACUOUS_YOLO, STAGE_REVIEW, StageName, VERDICT_SKIPPED, STAGE_AWAIT_CI, NOTE_PR_CREATED_WAITING_FOR_CI, NOTE_PR_EXISTS_WAITING_FOR_CI, NOTE_INGEST_PENDING } from '../../../domain';
 import { StartPlanningResult } from '../../start-planning';
 import { StartImplementationResult } from '../../start-implementation';
 import type { LifecycleModeRunner } from '../types';
 import { formatDiscoveryParkMessage } from '../park-advisory';
 import { teardownWorktree } from '../worktree-policy';
 import { persistCheckpoint } from '../checkpoint-writes';
+import { ManageInterviewUseCase } from '../../manage-interview';
 
 /**
  * YOLO mode: unattended fast-path.
@@ -28,9 +29,24 @@ export async function runYoloMode(runner: LifecycleModeRunner,
   let planResult: StartPlanningResult | undefined;
   let implResult: StartImplementationResult | undefined;
 
+  const ingestPark = (): RunLifecycleResult => ({
+    success: true,
+    mode: MODE_YOLO,
+    currentStage: STAGE_INGEST,
+    stateMachine: sm,
+    planResult,
+    message: NOTE_INGEST_PENDING
+  });
+
+  // A re-entry at INGEST parks immediately: it must never call StartPlanning
+  // again and must not provision a worktree before ingest completes (#609).
+  if (sm.currentStage === STAGE_INGEST) {
+    return ingestPark();
+  }
+
   // In dry-run mode, simulate planning and pipeline progression without modifying disk
   if (params.dryRun) {
-    if (sm.currentStage === STAGE_INITIALIZED || sm.currentStage === STAGE_DISCOVERY) {
+    if (sm.currentStage === STAGE_INITIALIZED || sm.currentStage === STAGE_DISCOVERY || sm.currentStage === STAGE_INTERVIEW) {
       planResult = await runner.startPlanningUseCase.execute({
         mode: sm.mode,
         issue: sm.issue,
@@ -39,12 +55,18 @@ export async function runYoloMode(runner: LifecycleModeRunner,
         dryRun: true,
         configPath: params.configPath,
         skipDiscovery: params.skipDiscovery,
+        skipInterview: params.skipInterview,
         planPath: params.planPath,
         planDir: params.planDir,
         noSync: params.noSync,
+        noIngest: params.noIngest,
         onProgress: params.onProgress,
         workspaceDir: workspace
       });
+      if (planResult.stateMachine.currentStage === STAGE_INGEST) {
+        sm = planResult.stateMachine;
+        return ingestPark();
+      }
     }
     return {
       success: true,
@@ -58,7 +80,7 @@ export async function runYoloMode(runner: LifecycleModeRunner,
   }
 
   // A. Planning & Auto-Approval
-  if (sm.currentStage === STAGE_INITIALIZED || sm.currentStage === STAGE_DISCOVERY) {
+  if (sm.currentStage === STAGE_INITIALIZED || sm.currentStage === STAGE_DISCOVERY || sm.currentStage === STAGE_INTERVIEW) {
     planResult = await runner.startPlanningUseCase.execute({
       mode: sm.mode,
       issue: sm.issue,
@@ -67,9 +89,11 @@ export async function runYoloMode(runner: LifecycleModeRunner,
       dryRun: params.dryRun,
       configPath: params.configPath,
       skipDiscovery: params.skipDiscovery,
+      skipInterview: params.skipInterview,
       planPath: params.planPath,
       planDir: params.planDir,
       noSync: params.noSync,
+      noIngest: params.noIngest,
       onProgress: params.onProgress,
       workspaceDir: workspace
     });
@@ -79,6 +103,42 @@ export async function runYoloMode(runner: LifecycleModeRunner,
     if (!params.dryRun) {
       await runner.stateRepo.save(sm.toSnapshot());
     }
+  }
+
+  // Issue #610: yolo must never block at INTERVIEW or provision a worktree
+  // before the ASSUMPTIONS spec advances to PLAN. StartPlanning handles both
+  // fresh and re-entry INTERVIEW; this guard is the fail-safe.
+  if (sm.currentStage === STAGE_INTERVIEW && !params.dryRun) {
+    const supportsSpec =
+      typeof runner.planGenerator.resolveSpecPath === 'function' &&
+      typeof runner.planGenerator.writeSpecDocument === 'function';
+    if (supportsSpec) {
+      const interview = new ManageInterviewUseCase(runner.stateRepo, runner.planGenerator);
+      const recorded = await interview.recordAssumptions({
+        issue: sm.issue,
+        workspaceDir: workspace,
+        title: params.title
+      });
+      if (recorded.success) {
+        const reloaded = await runner.stateRepo.load();
+        if (reloaded) {
+          sm = StateMachine.fromSnapshot(reloaded);
+          sm.setMode(MODE_YOLO);
+        }
+      } else {
+        sm.transition(STAGE_PLAN, { interview: 'assumptions-fallback' });
+        await runner.stateRepo.save(sm.toSnapshot());
+      }
+    } else {
+      sm.transition(STAGE_PLAN, { interview: 'assumptions' });
+      await runner.stateRepo.save(sm.toSnapshot());
+    }
+  }
+
+  // Ingest pending: park before worktree provisioning; `codeloop next`
+  // dispatches per-source ingest operators (#609).
+  if (sm.currentStage === STAGE_INGEST) {
+    return ingestPark();
   }
 
   // #234: bug issues are intentionally parked at DISCOVERY for RCA, and YOLO never
@@ -385,7 +445,13 @@ export async function runYoloMode(runner: LifecycleModeRunner,
       draftCommitResult: draftResult,
       executeCommitResult: execResult,
       worktree: execResult.success ? null : worktree,
-      message: 'YOLO pipeline completed 100% end-to-end with automated commit.'
+      message: execResult.success
+        ? execResult.currentStage === STAGE_AWAIT_CI
+          ? execResult.prCreated
+            ? NOTE_PR_CREATED_WAITING_FOR_CI
+            : NOTE_PR_EXISTS_WAITING_FOR_CI
+          : 'YOLO pipeline completed 100% end-to-end with automated commit.'
+        : 'YOLO commit was not executed.'
     };
   }
 

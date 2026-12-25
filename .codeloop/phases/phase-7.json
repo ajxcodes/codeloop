@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "id": "phase-7",
+  "title": "Phase 7: Sovereign Swarm",
+  "collectorBranch": "phase/7",
+  "baseBranch": "main",
+  "milestone": { "title": "Phase 7: Sovereign Swarm" },
+  "label": "phase:7",
+  "umbrellaIssue": 617,
+  "excludedIssues": [618],
+  "issues": [
+    {
+      "number": 609,
+      "rationale": "Add the optional config-driven per-source INGEST stage (MCP and read-only CLI fan-out into distilled digest artifacts) before DISCOVERY/PLAN.",
+      "mode": "enhancement",
+      "risks": [
+        "Each ingest operator must stay context-isolated, read-only and fault-isolated; digests must never leak secrets or raw tool schemas into later stage contexts."
+      ]
+    },
+    {
+      "number": 610,
+      "rationale": "Add the INTERVIEW stage between DISCOVERY and PLAN with persisted spec questions, reviewer-checked spec.md, and yolo ASSUMPTIONS mode.",
+      "mode": "enhancement",
+      "risks": [
+        "Stage ordering and existing state-machine/stage-map contracts must remain green; ordering after #609 is required."
+      ]
+    },
+    {
+      "number": 576,
+      "rationale": "Map every internal stage, including the new INGEST and INTERVIEW stages, to the four plain-language CodeDeck Simple steps and flag human gates.",
+      "mode": "plan",
+      "risks": [
+        "The stage-to-step mapping must be exhaustive and every human gate must report the waiting-on-you flag."
+      ]
+    },
+    {
+      "number": 611,
+      "rationale": "Add workspace-scoped monorepo orchestration for multi-package repositories (portfolio, carpark-monorepo) after the context/interview stages.",
+      "mode": "enhancement",
+      "risks": [
+        "Workspace scoping touches checkpoint storage, plan directories, worktree keys, verification commands and collector/base branch inference across the engine."
+      ]
+    },
+    {
+      "number": 612,
+      "rationale": "Add the multi-issue swarm coordinator and fleet token budget governor on top of leases, the shared event envelope, and workspace-scoped isolation.",
+      "mode": "enhancement",
+      "risks": [
+        "Concurrent issue dispatch must not collide on worktrees, checkpoints, leases or shared fleet budgets; merge/checks stay serialized."
+      ]
+    },
+    {
+      "number": 613,
+      "rationale": "Add the optional visual-parity quality gate (screenshots at three widths vs baseline) with backward-compatible GATE_REPORT_JSON evidence.",
+      "mode": "enhancement",
+      "risks": [
+        "Must be opt-in, skip non-UI changes, keep older gate reports readable, and use the Ether sandbox where available."
+      ]
+    },
+    {
+      "number": 614,
+      "rationale": "Add the --clean-room input restriction mode with allowed/forbidden inputs in all role payloads and reviewer-enforced violations.",
+      "mode": "plan",
+      "risks": [
+        "Document honestly as an agent-policy guard rather than an OS sandbox; enforce a CLEAN_ROOM_VIOLATION forces CHANGES_REQUESTED."
+      ]
+    },
+    {
+      "number": 601,
+      "rationale": "Update AWAIT_CI with a proper background polling job for CI completion and actionable Critique warnings, respecting human TRIAGE routing.",
+      "mode": "enhancement",
+      "risks": [
+        "Background polling must be durable and bounded, ignore skipped checks, avoid duplicate notifications, and surface warning-or-higher critique findings without blocking on info/suggestion noise."
+      ]
+    },
+    {
+      "number": 619,
+      "rationale": "Fix migrate-issue ENOBUFS on large destination repositories by avoiding full-history buffering for the body-marker lookup.",
+      "mode": "plan",
+      "risks": [
+        "The marker lookup must preserve idempotent migration behavior and pagination while removing the full issue-body download/buffer."
+      ]
+    },
+    {
+      "number": 616,
+      "rationale": "Close Phase 7 with full regression verification (including swarm and MCP/status-simple contracts), documentation sync, and the automated SemVer milestone release.",
+      "mode": "plan",
+      "risks": [
+        "Requires every earlier phase issue closed; release label must match SemVer inference and the v0.8.0 tag/release must be verified after merge."
+      ]
+    }
+  ],
+  "mergePolicy": { "method": "merge", "allowNoChecks": false },
+  "waitPolicy": {
+    "checkTimeoutSeconds": 900,
+    "checkIntervalSeconds": 30,
+    "noChecksGraceSeconds": 30,
+    "commentGraceSeconds": 30,
+    "maxTriageRounds": 3,
+    "maxReviewRounds": 3
+  },
+  "release": {
+    "targetVersion": "0.8.0",
+    "baseBranch": "main",
+    "expectedSemVerLabel": "release:minor",
+    "tagPolicy": "required",
+    "tagPrefix": "v",
+    "tagWaitTimeoutSeconds": 900,
+    "versionSource": { "kind": "json", "file": "package.json", "field": "version" }
+  },
+  "postRelease": {
+    "checks": [
+      {
+        "id": "release-tag-verification",
+        "title": "Verify v0.8.0 release tag and release workflow result",
+        "type": "checklist",
+        "items": [
+          "Confirm the v0.8.0 tag exists on main and points at the release merge commit",
+          "Confirm the auto-tag workflow published the GitHub Release for v0.8.0"
+        ],
+        "readOnly": true
+      }
+    ]
+  },
+  "standingRules": [
+    "Keep the working tree clean between issues.",
+    "Stay within the ordered issue list; do not start a later issue before the previous one is closed.",
+    "Validate feature/bug branch inference with codeloop branch-info --issue <n>; the expected collector base is phase/7.",
+    "Before phase release, ensure every ordered milestone issue is merged and closed; only the umbrella (#617) and explicitly excluded epic (#618) may remain open."
+  ],
+  "stopConditions": [
+    "Stop on ambiguous GitHub or git state.",
+    "Stop if a required CI check is missing or failing and cannot be resolved through triage.",
+    "Stop if a plan deviation remains unacknowledged or a quality gate fails without a clear remediation path.",
+    "Stop if release label or target version evidence mismatches v0.8.0 / release:minor."
+  ],
+  "reporting": { "updateUmbrella": true, "redactPatterns": [] }
+}

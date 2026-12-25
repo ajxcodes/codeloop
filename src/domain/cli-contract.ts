@@ -96,6 +96,9 @@ export const CMD_ID_ACT = 'act' as const;
 
 export const CMD_ID_E2E = 'e2e' as const;
 
+/** Optional visual-parity synthetic gate command id (issue #613). */
+export const CMD_ID_VISUAL_PARITY = 'visual-parity' as const;
+
 
 // Command Labels
 export const CMD_LABEL_TYPECHECK = 'TypeScript Compilation & Typecheck' as const;
@@ -129,6 +132,9 @@ export const CMD_LABEL_MAVEN_TEST = 'Maven Test Suite' as const;
 export const CMD_LABEL_DOTNET_TEST = '.NET Automated Test Suite' as const;
 
 export const CMD_LABEL_ACT = 'Act Container Workflow Verification' as const;
+
+/** Optional visual-parity gate label (issue #613). */
+export const CMD_LABEL_VISUAL_PARITY = 'Visual Parity' as const;
 
 
 // Command Prefixes
@@ -231,6 +237,63 @@ export const COMMAND_BRANCH_INFO = 'branch-info' as const;
 export const COMMAND_TRIAGE = 'triage' as const;
 
 export const COMMAND_SYNC = 'sync' as const;
+
+/** Durable AWAIT_CI CI/Critique background poller and inspection surface (issue #601). */
+export const COMMAND_AWAIT_CI = 'await-ci' as const;
+
+/** First-class phase orchestration (issue #593). */
+export const COMMAND_PHASE = 'phase' as const;
+
+/** Event ledger integrity + cache rebuild commands (issue #595). */
+export const COMMAND_VERIFY = 'verify' as const;
+
+/** Multi-issue concurrent swarm orchestration (issue #612). */
+export const COMMAND_SWARM = 'swarm' as const;
+
+/** Phase execution mode override (issue #612). */
+export const FLAG_MODE = '--mode' as const;
+
+export const COMMAND_REBUILD_STATE = 'rebuild-state' as const;
+
+/** Per-stage token usage ingestion for task checkpoints (issue #604). */
+export const COMMAND_USAGE = 'usage' as const;
+
+/** Per-source inbound context ingest filing (issue #609). */
+export const COMMAND_INGEST = 'ingest' as const;
+
+/** Spec-question interview stage (issue #610). */
+export const COMMAND_INTERVIEW = 'interview' as const;
+
+export const FLAG_NO_INGEST = '--no-ingest' as const;
+
+export const FLAG_INGEST_SOURCE = '--ingest-source' as const;
+
+export const FLAG_INGEST_STATUS = '--ingest-status' as const;
+
+export const FLAG_DIGEST_FILE = '--digest-file' as const;
+
+/** Per-task clean-room input restriction flags (issue #614). */
+export const FLAG_CLEAN_ROOM = '--clean-room' as const;
+
+export const FLAG_CLEAN_ROOM_ALLOW = '--clean-room-allow' as const;
+
+export const FLAG_CLEAN_ROOM_FORBID = '--clean-room-forbid' as const;
+
+/** INTERVIEW stage flags (issue #610). */
+export const FLAG_SKIP_INTERVIEW = '--skip-interview' as const;
+
+export const FLAG_ANSWERS_FILE = '--answers-file' as const;
+
+export const FLAG_ANSWERS_STDIN = '--answers-stdin' as const;
+
+/** Stage lease inspection and heartbeat renewal (issue #606). */
+export const COMMAND_LEASE = 'lease' as const;
+
+/** The file/stdin payload flag for `codeloop usage` (issue #604). */
+export const FLAG_USAGE_FILE = '--usage-file' as const;
+
+/** Managed Ether sandbox provider surface (issue #608). */
+export const COMMAND_ETHER = 'ether' as const;
 
 
 /**
@@ -357,6 +420,18 @@ export const FLAG_ACK = '--ack' as const;
 export const FLAG_REASON = '--reason' as const;
 
 
+/**
+ * The stdio Model Context Protocol server (issue #607).
+ *
+ * `codeloop mcp` serves the control surface as seven tools that spawn the
+ * worktree's own CLI with inherited environment. The server itself never
+ * mutates state, so it is deliberately absent from `STATE_MUTATING_COMMANDS`;
+ * each child command keeps its own `AGY_SUBAGENT=1` guard (`gate-report`,
+ * `review` and `deviation` all refuse in a dispatched subagent session).
+ */
+export const COMMAND_MCP = 'mcp' as const;
+
+
 export const CLI_COMMANDS = Object.freeze({
   INIT: COMMAND_INIT,
   PLAN: COMMAND_PLAN,
@@ -378,12 +453,25 @@ export const CLI_COMMANDS = Object.freeze({
   OPENCODE: COMMAND_OPENCODE,
   TRIAGE: COMMAND_TRIAGE,
   SYNC: COMMAND_SYNC,
+  PHASE: COMMAND_PHASE,
+  VERIFY: COMMAND_VERIFY,
+  SWARM: COMMAND_SWARM,
+  REBUILD_STATE: COMMAND_REBUILD_STATE,
+  USAGE: COMMAND_USAGE,
+  INGEST: COMMAND_INGEST,
+  INTERVIEW: COMMAND_INTERVIEW,
+  LEASE: COMMAND_LEASE,
+  ETHER: COMMAND_ETHER,
+  AWAIT_CI: COMMAND_AWAIT_CI,
   MIGRATE_ISSUE: COMMAND_MIGRATE_ISSUE,
   ABORT: COMMAND_ABORT,
   HALT: COMMAND_HALT,
   REVIEW: COMMAND_REVIEW,
   GATE_REPORT: COMMAND_GATE_REPORT,
-  DEVIATION: COMMAND_DEVIATION
+  DEVIATION: COMMAND_DEVIATION,
+  // Issue #607: a protocol server whose child CLI invokes enforce the
+  // per-command guard; the server itself does not mutate state.
+  MCP: COMMAND_MCP
 });
 
 
@@ -456,6 +544,9 @@ export const FLAG_KEEP_WORKTREE = '--keep-worktree' as const;
 
 export const FLAG_JSON = '--json' as const;
 
+/** The plain-language 4-step `--simple` view shared by `status` and `next` (issues #575, #576). */
+export const FLAG_SIMPLE = '--simple' as const;
+
 export const FLAG_FORCE = '--force' as const;
 
 export const FLAG_FORCE_SHORT = '-f' as const;
@@ -493,6 +584,7 @@ export const CLI_FLAGS = Object.freeze({
   NO_WORKTREE: FLAG_NO_WORKTREE,
   KEEP_WORKTREE: FLAG_KEEP_WORKTREE,
   JSON: FLAG_JSON,
+  SIMPLE: FLAG_SIMPLE,
   FORCE: FLAG_FORCE,
   FORCE_SHORT: FLAG_FORCE_SHORT,
   QUARANTINE: FLAG_QUARANTINE,

@@ -7,7 +7,7 @@ import { FileGateReportRepository } from '../../../infrastructure';
 import type { CliCommandContext } from '../context';
 
 export async function runGateReportCommand(cliContext: CliCommandContext): Promise<number> {
-  const { options, stateRepo, issueValue, planGenerator } = cliContext;
+  const { options, stateRepo, issueValue, planGenerator, stateRoot, lifecycleWorkspaceDir } = cliContext;
 
   // The INBOUND CHANNEL for a dispatched GATE subagent's evidence
   // (issue #284). The gate emits a `GATE_REPORT_JSON:` block; until this
@@ -111,7 +111,7 @@ export async function runGateReportCommand(cliContext: CliCommandContext): Promi
     // filing would raise — and writes nothing in either case.
     const coverage = assessGateEvidenceCoverage({
       planGenerator,
-      workspaceDir: options.workspaceDir || process.cwd(),
+      workspaceDir: lifecycleWorkspaceDir,
       issue: ctx.issue ?? issueValue ?? null,
       planPath:
         ctx.snapshot?.planPath ??
@@ -212,10 +212,57 @@ export async function runGateReportCommand(cliContext: CliCommandContext): Promi
 
     const issueForEvidence = ctx.issue ?? issueValue ?? null;
     const gateReportRepo = new FileGateReportRepository({
-      workspaceDir: options.workspaceDir || process.cwd(),
+      workspaceDir: stateRoot,
       issue: issueForEvidence
     });
+    // Issue #606: a repeated filing for the SAME gate round is idempotent —
+    // leave the evidence file and ledger untouched and report a deduplicated
+    // success. A different round keeps the existing overwrite behaviour.
+    const existingReport = gateReportRepo.load(issueForEvidence);
+    if (existingReport && existingReport.gateRound === report.gateRound) {
+      const existingPath = gateReportRepo.getEvidencePath(issueForEvidence);
+      if (options.json) {
+        console.log(
+          JSON.stringify(
+            {
+              dryRun: false,
+              recorded: false,
+              alreadyRecorded: true,
+              deduped: true,
+              verdict: existingReport.verdict,
+              testsStatus: existingReport.testsStatus,
+              durationMs: existingReport.durationMs,
+              evidencePath: existingPath
+            },
+            null,
+            2
+          )
+        );
+        return EXIT_CODE_SUCCESS;
+      }
+      console.log(
+        `✓ Gate evidence already recorded for round ${report.gateRound} (deduplicated): ${existingReport.formatConfirmation()}`
+      );
+      console.log(`  Evidence: ${existingPath}`);
+      return EXIT_CODE_SUCCESS;
+    }
     const evidencePath = gateReportRepo.save(issueForEvidence, report);
+
+    // Issue #595: append the audit-only GATE_REPORT event (best-effort; never
+    // masks a successful filing or a refusal).
+    if (stateRepo.appendEvent) {
+      try {
+        const reportRecord = report.toJSON() as unknown as Record<string, unknown>;
+        stateRepo.appendEvent({
+          type: 'GATE_REPORT',
+          actor: 'cli:gate-report',
+          stage: ctx.snapshot?.currentStage ?? stage ?? 'UNKNOWN',
+          payload: { ...reportRecord, issue: issueForEvidence, evidencePath }
+        });
+      } catch {
+        // Audit logging is best effort.
+      }
+    }
 
     if (options.json) {
       console.log(

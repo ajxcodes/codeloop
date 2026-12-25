@@ -1,9 +1,10 @@
 import { CliOptions } from './types';
 import { computePromptsAllowed } from './runtime-guards';
-import { FindingRefutation, resolveHostToolVocabulary } from '../../domain';
-import { FileStateRepository, CliGitHubGateway, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace } from '../../infrastructure';
-import type { StateRepository } from '../../ports';
-import { RunLifecycleUseCase, InferBaseBranchUseCase, ManageCritiqueUseCase, ManageIssueMigrationUseCase } from '../../application';
+import { FindingRefutation, TaskTokenLedger, resolveHostToolVocabulary, CleanRoomPolicy } from '../../domain';
+import { FileStateRepository, FileConfigRepository, GeminiModelCatalog, FilePlanGenerator, FilePromptRepository, ProcessCommandExecutor, FileBuildDetector, FileStandardsRepository, CliCritiqueGateway, GithubCritiqueInstallerGateway, CliEtherSandboxGateway, GithubEtherInstallerGateway, ReadlineConfirmationPrompt, GitWorktreeManager, RunnerFactory, FileGateReportRepository, FileSourceReader, FileIssueMigrationWorkspace, VcsGatewayFactory, WorkspaceScopedConfigRepository, resolveWorkspaceScope, FileVisualParityAdapter, FileCiPoller } from '../../infrastructure';
+import type { ResolvedWorkspaceScope } from '../../infrastructure';
+import type { StateRepository, VcsPlatformGateway, ConfigRepository, WorkspacePackageConfig } from '../../ports';
+import { RunLifecycleUseCase, InferBaseBranchUseCase, ManageCritiqueUseCase, ManageIssueMigrationUseCase, EtherSandboxService, VisualParityService } from '../../application';
 import type { AgentRunnerPort, CodeLoopConfig } from '../../ports';
 import type { HostToolVocabulary } from '../../domain';
 
@@ -21,10 +22,15 @@ export interface CliCommandContext {
   readonly effectiveCommand: string | null;
   readonly refutations: readonly FindingRefutation[];
   readonly lifecycleWorkspaceDir: string;
+  readonly stateRoot: string;
+  readonly workspacePackage: WorkspacePackageConfig | null;
+  readonly workspaceScope: ResolvedWorkspaceScope;
+  /** Resolved clean-room policy for this invocation, or null when disabled (issue #614). */
+  readonly cleanRoomPolicy: CleanRoomPolicy | null;
   readonly promptsAllowed: boolean;
   readonly stateRepo: FileStateRepository;
-  readonly githubGateway: CliGitHubGateway;
-  readonly configRepo: FileConfigRepository;
+  readonly githubGateway: VcsPlatformGateway;
+  readonly configRepo: ConfigRepository;
   readonly modelCatalog: GeminiModelCatalog;
   readonly planGenerator: FilePlanGenerator;
   readonly promptRepo: FilePromptRepository;
@@ -33,6 +39,7 @@ export interface CliCommandContext {
   readonly standardsRepo: FileStandardsRepository;
   readonly critique: CliCritiqueGateway;
   readonly critiqueInstaller: GithubCritiqueInstallerGateway;
+  readonly etherSandboxService: EtherSandboxService;
   readonly confirmationPrompt: ReadlineConfirmationPrompt;
   readonly worktreeManager: GitWorktreeManager;
   readonly config: CodeLoopConfig;
@@ -45,6 +52,8 @@ export interface CliCommandContext {
   readonly migrationWorkspace: FileIssueMigrationWorkspace;
   /** The shared tracker bookkeeper `migrate-issue` reuses to close sources. */
   readonly manageIssueMigrationUseCase: ManageIssueMigrationUseCase;
+  /** Durable AWAIT_CI background poller lock/launcher (issue #601). */
+  readonly ciPoller: FileCiPoller;
 }
 
 /** The invocation facts `runCli` resolves before any adapter is constructed. */
@@ -65,17 +74,41 @@ export interface CliCommandContextParams {
  */
 export function createCommandContext(params: CliCommandContextParams): CliCommandContext {
   const { command, options, issueValue, effectiveCommand, refutations, lifecycleWorkspaceDir } = params;
-  const stateRepo = new FileStateRepository({ workspaceDir: options.workspaceDir, issue: issueValue });
-  const githubGateway = new CliGitHubGateway();
-  const configRepo = new FileConfigRepository();
+  const rawConfigRepo = new FileConfigRepository();
+  const rawConfig = rawConfigRepo.loadConfig({
+    customPath: options.configPath,
+    model: options.model || undefined,
+    cwd: lifecycleWorkspaceDir
+  });
+  const workspaceScope = resolveWorkspaceScope({
+    cwd: process.cwd(),
+    workspaceDir: options.workspaceDir,
+    config: rawConfig
+  });
+  const scopedLifecycleWorkspaceDir = workspaceScope.workspaceDir;
+  const configRepo = new WorkspaceScopedConfigRepository({
+    inner: rawConfigRepo,
+    workspacePackage: workspaceScope.package
+  });
+  const stateRepo = new FileStateRepository({
+    workspaceDir: workspaceScope.stateRoot,
+    issue: issueValue
+  });
   const modelCatalog = new GeminiModelCatalog({ configRepo });
-  const planGenerator = new FilePlanGenerator();
+  const planGenerator = new FilePlanGenerator({ packageName: workspaceScope.plansPackage });
   const promptRepo = new FilePromptRepository();
   const commandExecutor = new ProcessCommandExecutor();
-  const buildDetector = new FileBuildDetector();
+  const visualParityService = new VisualParityService(
+    new FileVisualParityAdapter(commandExecutor)
+  );
+  const buildDetector = new FileBuildDetector({ packagePath: workspaceScope.packagePath });
   const standardsRepo = new FileStandardsRepository();
   const critique = new CliCritiqueGateway();
   const critiqueInstaller = new GithubCritiqueInstallerGateway();
+  const etherSandboxService = new EtherSandboxService(
+    new CliEtherSandboxGateway({ commandExecutor }),
+    new GithubEtherInstallerGateway({ commandExecutor })
+  );
   // Single source of truth for prompt permission (issue #218 AC6). Computed once and
   // reused by every prompt-issuing call site; also handed to the readline adapter so
   // a non-interactive session cannot block even if a caller forgets to gate.
@@ -85,12 +118,21 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
     Boolean(process.stdout.isTTY)
   );
   const confirmationPrompt = new ReadlineConfirmationPrompt({ interactive: promptsAllowed });
-  const worktreeManager = new GitWorktreeManager(commandExecutor);
+  const worktreeManager = new GitWorktreeManager(commandExecutor, {
+    packageName: workspaceScope.packageName,
+    packagePath: workspaceScope.packagePath,
+    worktreesDir: workspaceScope.worktreesDir
+  });
 
   const config = configRepo.loadConfig({
     customPath: options.configPath,
     model: options.model || undefined,
     cwd: lifecycleWorkspaceDir
+  });
+  const githubGateway = VcsGatewayFactory.create({
+    config,
+    env: process.env,
+    cwd: scopedLifecycleWorkspaceDir
   });
 
   // Issue #290: the host the role prompts describe. Resolved ONCE here, beside
@@ -98,9 +140,23 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
   // (`config.runner` already carries the CODELOOP_RUNNER override).
   const hostVocabulary = resolveHostToolVocabulary(config.runner);
 
+  const cumulativeTokens = (): number => {
+    try {
+      const snapshot = stateRepo.load();
+      if (!snapshot || !Array.isArray(snapshot.tokenLedger)) {
+        return 0;
+      }
+      return new TaskTokenLedger(snapshot.tokenLedger).cumulativeTokens;
+    } catch {
+      return 0;
+    }
+  };
+
   const runner = RunnerFactory.createRunner({
     config,
-    commandExecutor
+    commandExecutor,
+    eventSink: stateRepo,
+    cumulativeTokens
   });
 
   // Factories (issue #250): the lifecycle and the branch inference must be built
@@ -122,10 +178,12 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
       confirmationPrompt,
       worktreeManager,
       gateReportRepo: new FileGateReportRepository({
-        workspaceDir: lifecycleWorkspaceDir,
+        workspaceDir: workspaceScope.stateRoot,
         issue: issueValue ?? null
       }),
-      sourceFileReader: new FileSourceReader()
+      sourceFileReader: new FileSourceReader(),
+      etherSandboxService,
+      visualParityService
     });
 
   const makeInferBaseBranchUseCase = (repo: StateRepository): InferBaseBranchUseCase =>
@@ -134,6 +192,13 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
   const manageCritiqueUseCase = new ManageCritiqueUseCase(critique, critiqueInstaller);
   const migrationWorkspace = new FileIssueMigrationWorkspace();
   const manageIssueMigrationUseCase = new ManageIssueMigrationUseCase(githubGateway);
+  const cleanRoomPolicy = options.cleanRoom
+    ? CleanRoomPolicy.fromLists({
+        allowedInputs: options.cleanRoomAllowedInputs,
+        forbiddenPaths: options.cleanRoomForbiddenPaths
+      })
+    : null;
+  const ciPoller = new FileCiPoller();
 
   return {
     command,
@@ -141,7 +206,11 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
     issueValue,
     effectiveCommand,
     refutations,
-    lifecycleWorkspaceDir,
+    lifecycleWorkspaceDir: scopedLifecycleWorkspaceDir,
+    stateRoot: workspaceScope.stateRoot,
+    workspacePackage: workspaceScope.package,
+    workspaceScope,
+    cleanRoomPolicy,
     promptsAllowed,
     stateRepo,
     githubGateway,
@@ -154,6 +223,7 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
     standardsRepo,
     critique,
     critiqueInstaller,
+    etherSandboxService,
     confirmationPrompt,
     worktreeManager,
     config,
@@ -163,6 +233,7 @@ export function createCommandContext(params: CliCommandContextParams): CliComman
     makeInferBaseBranchUseCase,
     manageCritiqueUseCase,
     migrationWorkspace,
-    manageIssueMigrationUseCase
+    manageIssueMigrationUseCase,
+    ciPoller
   };
 }

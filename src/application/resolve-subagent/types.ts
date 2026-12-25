@@ -1,5 +1,5 @@
 import { CodeLoopConfig, GitHubIssueData, BuildDetectorPort } from '../../ports';
-import type { HostToolVocabulary, RecordedPlanDeviation } from '../../domain';
+import type { HostToolVocabulary, RecordedPlanDeviation, ResolvedRunnerRoute, CleanRoomPolicy } from '../../domain';
 import { SmokeProtocol, DiagnosticSnippet, GateCommandSource, GateCommandComposition } from '../../domain';
 import type { PlanIntegrityVerdict } from '../resolve-gate-verification';
 
@@ -25,6 +25,8 @@ export interface SubagentDescriptor {
   readonly writeCapabilitySummary: string;
   readonly capabilities: SubagentCapabilities;
   readonly system_prompt: string;
+  /** Resolved config-driven runner chain, present only when routing is configured. */
+  readonly runnerRoute?: ResolvedRunnerRoute;
 }
 
 export interface ResolveSubagentOptions {
@@ -60,6 +62,33 @@ export interface PlanningTaskPromptParams {
   readonly planPath?: string | null;
   readonly containerRuntime?: 'podman' | 'docker' | null;
   readonly buildDetector?: BuildDetectorPort;
+  /** Completed per-source ingest digests (issue #609); absent renders nothing. */
+  readonly ingestDigests?: readonly {
+    readonly source: string;
+    readonly type: string;
+    readonly path: string;
+    readonly content: string;
+  }[] | null;
+  /** Persisted INTERVIEW spec reference (issue #610). */
+  readonly specPath?: string | null;
+  readonly specHash?: string | null;
+  readonly specCriteria?: readonly string[] | null;
+  /** Per-task clean-room input restriction policy (issue #614). */
+  readonly cleanRoom?: CleanRoomPolicy | null;
+}
+
+/** Parameters for an isolated per-source ingest operator (issue #609). */
+export interface IngestTaskPromptParams {
+  readonly sourceName: string;
+  readonly sourceType: 'mcp' | 'cli';
+  readonly instruction: string;
+  readonly server?: string;
+  readonly resources?: readonly string[];
+  readonly output?: string;
+  readonly issueNumber?: number | string | null;
+  readonly repo?: string | null;
+  readonly title?: string | null;
+  readonly digestPathPreview?: string;
 }
 
 export interface ImplementationTaskPromptParams {
@@ -84,6 +113,8 @@ export interface ImplementationTaskPromptParams {
   readonly selfCorrectionPayload?: string | null;
   readonly critiqueFailureSnippet?: string | null;
   readonly prReviewComments?: readonly string[] | string | null;
+  /** Per-task clean-room input restriction policy (issue #614). */
+  readonly cleanRoom?: CleanRoomPolicy | null;
 }
 
 export interface GateTaskPromptParams {
@@ -106,6 +137,10 @@ export interface GateTaskPromptParams {
   /** The smoke checks FROZEN at dispatch (issue #298). */
   readonly smokeProtocol?: SmokeProtocol;
   readonly planIntegrity?: PlanIntegrityVerdict;
+  /** Optional additive Ether sandbox hook guidance (issue #608). */
+  readonly sandboxHookGuidance?: string | null;
+  /** Per-task clean-room input restriction policy (issue #614). */
+  readonly cleanRoom?: CleanRoomPolicy | null;
 }
 
 export interface ReviewerTaskPromptParams {
@@ -154,6 +189,14 @@ export interface ReviewerTaskPromptParams {
   readonly planDeviations?: readonly RecordedPlanDeviation[] | null;
   /** The plan's `- **Out of Scope:**` declarations (issue #432, AC6). */
   readonly outOfScope?: readonly string[] | null;
+  /** Spec criteria projected from spec.md (issue #610). */
+  readonly specCriteria?: readonly { readonly label: string; readonly text: string }[] | null;
+  /** Resolved spec.md path (issue #610). */
+  readonly specPath?: string | null;
+  /** Recorded spec.md sha256 (issue #610). */
+  readonly specHash?: string | null;
+  /** Per-task clean-room input restriction policy (issue #614). */
+  readonly cleanRoom?: CleanRoomPolicy | null;
 }
 
 export interface TriageTaskPromptParams {
@@ -161,4 +204,7 @@ export interface TriageTaskPromptParams {
   readonly workspaceDir?: string;
   readonly config?: CodeLoopConfig;
   readonly triagePayload?: string | null;
+  readonly mode?: string;
+  readonly requireApproval?: string;
+  readonly hasOperatorNoteEvidence?: boolean;
 }

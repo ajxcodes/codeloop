@@ -9,7 +9,7 @@ import * as path from 'path';
 import type { CliCommandContext } from '../context';
 
 export async function runReviewCommand(cliContext: CliCommandContext): Promise<number> {
-  const { options, stateRepo, issueValue, configRepo, githubGateway, promptRepo, planGenerator, standardsRepo, critique, commandExecutor, critiqueInstaller, confirmationPrompt, refutations, promptsAllowed } = cliContext;
+  const { options, stateRepo, issueValue, configRepo, githubGateway, promptRepo, planGenerator, standardsRepo, critique, commandExecutor, critiqueInstaller, confirmationPrompt, refutations, promptsAllowed, stateRoot, lifecycleWorkspaceDir } = cliContext;
 
   // The INBOUND CHANNEL for a dispatched Reviewer subagent's verdict
   // (issue #269). The reviewer produces a `REVIEW_STATUS: APPROVED |
@@ -65,7 +65,7 @@ export async function runReviewCommand(cliContext: CliCommandContext): Promise<n
       // hop internally; it must certify through the same gate evidence
       // channel the `gate-report` command writes to.
       new FileGateReportRepository({
-        workspaceDir: options.workspaceDir || process.cwd(),
+        workspaceDir: stateRoot,
         issue: ctx.issue ?? issueValue ?? null
       })
     );
@@ -180,7 +180,7 @@ export async function runReviewCommand(cliContext: CliCommandContext): Promise<n
       configPath: options.configPath,
       dryRun: options.dryRun,
       interactive: promptsAllowed,
-      workspaceDir: options.workspaceDir || process.cwd()
+      workspaceDir: lifecycleWorkspaceDir
     });
 
     // Issue #349: BOTH exemptions are never silent, and both notes go to
@@ -223,7 +223,9 @@ export async function runReviewCommand(cliContext: CliCommandContext): Promise<n
         nonActionableFindings: result.nonActionableFindings,
         refutations: result.refutations,
         // Issue #432: the current run's AC evidence (always present).
-        acEvidence: result.acEvidence
+        acEvidence: result.acEvidence,
+        // Issue #614: reviewer-reported clean-room violations (always present).
+        cleanRoomViolations: result.cleanRoomViolations
       };
       if (dryRun) {
         payload.previousStage = result.previousStage ?? result.currentStage;
@@ -268,6 +270,9 @@ export async function runReviewCommand(cliContext: CliCommandContext): Promise<n
     }
     console.log(`Verdict Source : ${result.reviewSource ?? 'unknown'}`);
     console.log(`Critique Verified : ${result.critiqueVerified}`);
+    if (result.cleanRoomViolations.length > 0) {
+      console.log(`Clean Room Violations : ${result.cleanRoomViolations.length}`);
+    }
     if (reviewOutputSource) {
       console.log(`Verdict Input  : ${reviewOutputSource}`);
     }

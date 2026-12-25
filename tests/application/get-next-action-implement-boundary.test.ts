@@ -310,7 +310,12 @@ describe('IMPLEMENT directive names the completing command and the condition (#3
     assert.ok(!text.includes(NOTE_IMPLEMENT_ABSENT), text);
     assert.ok(text.includes(ADVANCE), text);
     assert.strictEqual(result.implementationDispatchCount, 0);
-    assert.strictEqual(stateRepo.saveCallCount, 0, 'a diagnostic is not a dispatch');
+    assert.strictEqual(
+      stateRepo.savedSnapshot!.implementationDispatchCount,
+      0,
+      'a diagnostic is not a dispatch'
+    );
+    assert.strictEqual(stateRepo.saveCallCount, 1, 'only the stage lease is persisted');
     assert.strictEqual(stateRepo.savedSnapshot!.currentStage, STAGE_IMPLEMENT);
   });
 
@@ -319,13 +324,13 @@ describe('IMPLEMENT directive names the completing command and the condition (#3
     const absent = await readNext(sm.toSnapshot(), undefined);
     assert.strictEqual(absent.result.implementationPresent, null);
     assert.ok(absent.result.description.includes(NOTE_IMPLEMENT_UNVERIFIED));
-    assert.strictEqual(absent.stateRepo.saveCallCount, 0);
+    assert.strictEqual(absent.stateRepo.savedSnapshot!.implementationDispatchCount, 0);
 
     const throwing = new DetectImplementationDiffDouble(CLEAN_DIFF);
     throwing.throwOnExecute = true;
     const threw = await readNext(sm.toSnapshot(), throwing);
     assert.strictEqual(threw.result.implementationPresent, null);
-    assert.strictEqual(threw.stateRepo.saveCallCount, 0);
+    assert.strictEqual(threw.stateRepo.savedSnapshot!.implementationDispatchCount, 0);
   });
 
   test('IB3c: a readable but UNMEASURABLE clean tree makes no claim either', async () => {
@@ -396,7 +401,8 @@ describe('IMPLEMENT re-dispatch record (#327 AC-10/AC-13)', () => {
     const { result, stateRepo } = await readNext(sm.toSnapshot(), probe);
 
     assert.strictEqual(result.implementationDispatchCount, 0);
-    assert.strictEqual(stateRepo.saveCallCount, 0, 'a paused read is not a dispatch');
+    assert.strictEqual(stateRepo.savedSnapshot!.implementationDispatchCount, 0, 'a paused read is not a dispatch');
+    assert.strictEqual(stateRepo.saveCallCount, 1, 'only the stage lease is persisted');
   });
 
   test('IB6: --dry-run declares the counter write and persists nothing', async () => {
@@ -407,7 +413,10 @@ describe('IMPLEMENT re-dispatch record (#327 AC-10/AC-13)', () => {
     const { result, stateRepo } = await readNext(sm.toSnapshot(), probe, { dryRun: true });
 
     assert.strictEqual(stateRepo.saveCallCount, 0);
-    assert.deepStrictEqual(result.wouldWrite, ['checkpoint: implementationDispatchCount + updatedAt']);
+    assert.deepStrictEqual(result.wouldWrite, [
+      'checkpoint: implementationDispatchCount + updatedAt',
+      'checkpoint: stage lease'
+    ]);
     assert.strictEqual(JSON.stringify(stateRepo.savedSnapshot), before);
   });
 
@@ -439,7 +448,7 @@ describe('IMPLEMENT re-dispatch record (#327 AC-10/AC-13)', () => {
     assert.strictEqual('implementationPresent' in result, false);
     assert.strictEqual('implementationDispatchCount' in result, false);
     assert.strictEqual(probe.calls.length, 0, 'the YOLO directive does not probe');
-    assert.strictEqual(stateRepo.saveCallCount, 0);
+    assert.strictEqual(stateRepo.saveCallCount, 1, 'only the stage lease is persisted');
   });
 
   test('IB8: the probe receives the task worktree and the descriptor base branch', async () => {

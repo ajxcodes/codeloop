@@ -198,4 +198,199 @@ describe('FailoverAgentRunner', () => {
     assert.strictEqual(typeof runner.invokeSubagent, 'function');
     await runner.invokeSubagent(PAYLOAD);
   });
+
+  test('multi-hop chain invokes each hop in order with the same payload reference on 429', async () => {
+    const payload = { subagentName: 'planner', prompt: 'same-task-context' };
+    const received: unknown[] = [];
+    const calls: string[] = [];
+    const events: any[] = [];
+
+    const hop = (name: string, throwsQuota: boolean) =>
+      makeRunner(async (arg: unknown) => {
+        calls.push(name);
+        received.push(arg);
+        if (throwsQuota) {
+          throw quotaError();
+        }
+      });
+
+    const runner = new FailoverAgentRunner({
+      primary: hop('A', true),
+      primaryName: 'A',
+      fallbacks: [
+        { name: 'B', runner: hop('B', true) },
+        { name: 'C', runner: hop('C', false) }
+      ],
+      onFailover: (event: any) => events.push(event)
+    });
+
+    await runner.invokeSubagent(payload);
+
+    assert.deepStrictEqual(calls, ['A', 'B', 'C']);
+    assert.strictEqual(received.length, 3);
+    for (const arg of received) {
+      assert.strictEqual(arg, payload);
+    }
+    assert.strictEqual(events.length, 2);
+    assert.strictEqual(events[0].trigger, 'quota');
+    assert.strictEqual(events[0].from, 'A');
+    assert.strictEqual(events[0].to, 'B');
+    assert.strictEqual(events[1].trigger, 'quota');
+    assert.strictEqual(events[1].from, 'B');
+    assert.strictEqual(events[1].to, 'C');
+  });
+
+  test('exhausted multi-hop chain throws QuotaExhaustedError with attempt equal to hops attempted', async () => {
+    const hopsSeen: string[] = [];
+    const hop = (name: string, raw: string) =>
+      makeRunner(async () => {
+        hopsSeen.push(name);
+        throw quotaError(raw);
+      });
+
+    const runner = new FailoverAgentRunner({
+      primary: hop('A', 'RESOURCE_EXHAUSTED retry-after: 120'),
+      primaryName: 'A',
+      fallbacks: [
+        { name: 'B', runner: hop('B', 'RESOURCE_EXHAUSTED retry-after: 60') },
+        { name: 'C', runner: hop('C', 'RESOURCE_EXHAUSTED retry-after: 30') }
+      ]
+    });
+
+    await assert.rejects(
+      async () => runner.invokeSubagent(PAYLOAD),
+      (err: any) => {
+        assert.ok(err instanceof QuotaExhaustedError);
+        assert.strictEqual(err.attempt, 3);
+        assert.strictEqual(err.failoverAttempted, true);
+        assert.strictEqual(err.fallbackRunner, 'C');
+        assert.strictEqual(err.action, CB_ACTION_FAILOVER);
+        assert.strictEqual(err.breaker, CB_FAILOVER_BREAKER_NAME);
+        assert.strictEqual(err.retryAfterSeconds, 30);
+        return true;
+      }
+    );
+    assert.deepStrictEqual(hopsSeen, ['A', 'B', 'C']);
+
+    let cCalls = 0;
+    const nonQuota = new FailoverAgentRunner({
+      primary: makeRunner(async () => {
+        throw quotaError();
+      }),
+      primaryName: 'A',
+      fallbacks: [
+        {
+          name: 'B',
+          runner: makeRunner(async () => {
+            throw new Error('hop B failed');
+          })
+        },
+        {
+          name: 'C',
+          runner: makeRunner(async () => {
+            cCalls += 1;
+          })
+        }
+      ]
+    });
+
+    await assert.rejects(
+      async () => nonQuota.invokeSubagent(PAYLOAD),
+      (err: any) => {
+        assert.ok(String(err.message).includes('hop B failed'));
+        return true;
+      }
+    );
+    assert.strictEqual(cCalls, 0);
+  });
+
+  test('budget-exceeded primary advances to the next hop with a token-budget trigger event', async () => {
+    const calls: string[] = [];
+    const events: any[] = [];
+    const payload = { subagentName: 'planner', prompt: 'same-task-context' };
+    const runner = new FailoverAgentRunner({
+      primary: makeRunner(async (arg: unknown) => {
+        assert.strictEqual(arg, payload);
+        calls.push('primary');
+      }),
+      fallbacks: [
+        {
+          name: 'backup',
+          runner: makeRunner(async (arg: unknown) => {
+            assert.strictEqual(arg, payload);
+            calls.push('backup');
+          })
+        }
+      ],
+      primaryName: 'primary',
+      budget: { threshold: 100, cumulativeTokens: () => 200 },
+      onFailover: (event: any) => events.push(event)
+    });
+
+    await runner.invokeSubagent(payload);
+
+    assert.deepStrictEqual(calls, ['backup']);
+    assert.strictEqual(events.length, 1);
+    assert.strictEqual(events[0].breaker, 'tokenBudgetThreshold');
+    assert.strictEqual(events[0].action, CB_ACTION_FAILOVER);
+    assert.strictEqual(events[0].trigger, 'token-budget');
+    assert.strictEqual(events[0].from, 'primary');
+    assert.strictEqual(events[0].to, 'backup');
+
+    const singleCalls: string[] = [];
+    const singleEvents: any[] = [];
+    const single = new FailoverAgentRunner({
+      primary: makeRunner(async () => {
+        singleCalls.push('only');
+      }),
+      primaryName: 'only',
+      budget: { threshold: 100, cumulativeTokens: () => 200 },
+      onFailover: (event: any) => singleEvents.push(event)
+    });
+    await single.invokeSubagent(payload);
+    assert.deepStrictEqual(singleCalls, ['only']);
+    assert.strictEqual(singleEvents.length, 0);
+  });
+
+  test('budget-exceeded multi-hop chain advances only one hop and invokes fallbacks in order', async () => {
+    const calls: string[] = [];
+    const events: any[] = [];
+    const payload = { subagentName: 'planner', prompt: 'same-task-context' };
+    const runner = new FailoverAgentRunner({
+      primary: makeRunner(async () => {
+        calls.push('A');
+      }),
+      primaryName: 'A',
+      fallbacks: [
+        {
+          name: 'B',
+          runner: makeRunner(async (arg: unknown) => {
+            assert.strictEqual(arg, payload);
+            calls.push('B');
+            throw quotaError();
+          })
+        },
+        {
+          name: 'C',
+          runner: makeRunner(async (arg: unknown) => {
+            assert.strictEqual(arg, payload);
+            calls.push('C');
+          })
+        }
+      ],
+      budget: { threshold: 100, cumulativeTokens: () => 200 },
+      onFailover: (event: any) => events.push(event)
+    });
+
+    await runner.invokeSubagent(payload);
+
+    assert.deepStrictEqual(calls, ['B', 'C']);
+    assert.strictEqual(events.length, 2);
+    assert.strictEqual(events[0].trigger, 'token-budget');
+    assert.strictEqual(events[0].from, 'A');
+    assert.strictEqual(events[0].to, 'B');
+    assert.strictEqual(events[1].trigger, 'quota');
+    assert.strictEqual(events[1].from, 'B');
+    assert.strictEqual(events[1].to, 'C');
+  });
 });

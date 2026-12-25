@@ -31,7 +31,9 @@ import {
   ROLE_REVIEWER,
   SUMMARY_STAGE_AI_REVIEW,
   SUMMARY_STAGE_QUALITY_GATES,
+  VERDICT_APPROVED,
   VERDICT_CHANGES_REQUESTED,
+  VERDICT_SKIPPED,
   NOTE_EXECUTING_REVIEW,
   NOTE_REVIEW_APPROVED,
   NOTE_REVIEW_CHANGES_REQUESTED,
@@ -46,6 +48,9 @@ import {
   REVIEW_SOURCE_SKIPPED,
   REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED,
   REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_UNVERIFIABLE,
+  REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_CLEAN_ROOM,
+  parseCleanRoomViolations,
+  type CleanRoomViolation,
   InvalidTransitionError,
   ReviewerSubagentError,
   RefutationRefusedError,
@@ -121,6 +126,11 @@ import {
 import { ResolveSubagentUseCase, SubagentDescriptor } from './resolve-subagent';
 import { computeChangeSetDigest, resolveDeliveredChangeSet } from './delivered-change-set';
 import { certifyReviewExit, type CertifiedGateEvidence } from './certify-review-exit';
+import {
+  hashSpecContent,
+  specCriteriaForReview,
+  verifyPlanSpecHash
+} from './interview-contract';
 
 export interface RunReviewParams {
   readonly issue?: number | string | null;
@@ -258,6 +268,17 @@ export interface RunReviewResult {
    * reviewer reported the block AND something failed verification — AC7).
    */
   readonly acEvidence: RunReviewAcEvidence;
+  /**
+   * Reviewer-reported clean-room violations for THIS round (issue #614).
+   * Always present: `[]` when the task has no clean-room policy, when no
+   * marker was reported, or on the idempotent return.
+   */
+  readonly cleanRoomViolations: readonly CleanRoomViolation[];
+  /**
+   * True when this call matched a verdict already recorded for the same HEAD
+   * at COMMIT and therefore made no mutation (issue #606).
+   */
+  readonly idempotent?: boolean;
 }
 
 /** The review's per-AC evidence resolution against the delivered change set. */
@@ -485,6 +506,103 @@ export function applyTwoTierInvariant(
   return { escalatedBy: null, verdict };
 }
 
+/**
+ * Issue #610: deterministic spec-criteria gate. Any SC label not marked `met`
+ * in the reviewer's `AC_EVIDENCE` block (or named as unfulfilled), plus any
+ * recorded spec-hash mismatch, is appended to `UNFULFILLED_AC` so the existing
+ * two-tier invariant escalates an APPROVED verdict to CHANGES_REQUESTED.
+ */
+export function applySpecCriteriaGate(
+  verdict: ReviewVerdict,
+  acReport: AcEvidenceReport,
+  specCriteria: readonly { readonly label: string; readonly text: string }[],
+  hashMismatch: string | null
+): ReviewVerdict {
+  const criteria = [...verdict.unfulfilledCriteria];
+  const remediation = [...verdict.remediationGuidance];
+  const has = (criterion: string): boolean => criteria.some((item) => item.includes(criterion));
+
+  if (hashMismatch) {
+    if (!has(hashMismatch)) {
+      criteria.push(hashMismatch);
+      remediation.push(
+        `Restore spec.md or the plan's recorded - **Spec Hash:** line so the recorded spec hash matches spec.md: ${hashMismatch}`
+      );
+    }
+  }
+
+  const metLabels = new Set(
+    acReport.entries
+      .filter((entry) => entry.status === AC_EVIDENCE_STATUS_MET)
+      .map((entry) => entry.ac)
+  );
+  for (const criterion of specCriteria) {
+    const listed = verdict.unfulfilledCriteria.some(
+      (item) => item.startsWith(criterion.label) || item.includes(`[spec.md] ${criterion.label}:`)
+    );
+    if (metLabels.has(criterion.label) && !listed) continue;
+    const text = `[spec.md] ${criterion.label}: ${criterion.text}`;
+    if (!has(text)) {
+      criteria.push(text);
+      remediation.push(
+        `Meet spec.md criterion ${criterion.label} and cite delivered evidence for ${criterion.label} in AC_EVIDENCE.`
+      );
+    }
+  }
+
+  if (criteria.length === verdict.unfulfilledCriteria.length && remediation.length === verdict.remediationGuidance.length) {
+    return verdict;
+  }
+  const summary = hashMismatch ? `${verdict.summary} ${hashMismatch}` : verdict.summary;
+  return new ReviewVerdict({
+    status: verdict.status,
+    summary,
+    unfulfilledCriteria: criteria,
+    remediationGuidance: remediation,
+    confidenceLevel: verdict.confidenceLevel,
+    findings: verdict.findings
+  });
+}
+
+export interface CleanRoomViolationGateOutcome {
+  readonly verdict: ReviewVerdict;
+  /** True when the input verdict was not already CHANGES_REQUESTED. */
+  readonly escalated: boolean;
+}
+
+/**
+ * Issue #614: any reviewer-reported clean-room violation forces
+ * CHANGES_REQUESTED. Pure so the verdict and the recorded source can never
+ * drift apart; preserves the reviewer's confidence and findings.
+ */
+export function applyCleanRoomViolationGate(
+  verdict: ReviewVerdict,
+  violations: readonly CleanRoomViolation[]
+): CleanRoomViolationGateOutcome {
+  if (!violations || violations.length === 0) {
+    return { verdict, escalated: false };
+  }
+  const criteria = violations.map(
+    (violation) =>
+      `[CLEAN_ROOM_VIOLATION] Forbidden path accessed: ${violation.path} — ${violation.evidence}`
+  );
+  const remediation = violations.map(
+    (violation) =>
+      `Resolve CLEAN_ROOM_VIOLATION for forbidden path "${violation.path}": remove any dependency on it and reimplement from the allowed inputs only.`
+  );
+  return {
+    escalated: !verdict.isChangesRequested(),
+    verdict: new ReviewVerdict({
+      status: VERDICT_CHANGES_REQUESTED,
+      summary: `Review failed: ${violations.length} clean-room violation(s) recorded. ${verdict.summary}`,
+      unfulfilledCriteria: [...verdict.unfulfilledCriteria, ...criteria],
+      remediationGuidance: [...verdict.remediationGuidance, ...remediation],
+      confidenceLevel: verdict.confidenceLevel,
+      findings: verdict.findings
+    })
+  };
+}
+
 export function extractAcceptanceCriteria(planContent: string | null | undefined): readonly string[] {
   if (!planContent || typeof planContent !== 'string') {
     return Object.freeze([]);
@@ -677,6 +795,114 @@ export class RunReviewUseCase {
     }
 
     const sm = StateMachine.fromSnapshot(snapshot);
+
+    // Issue #606: a verdict already recorded for this exact HEAD at COMMIT is
+    // idempotent — return the recorded outcome without a second verdict,
+    // transition, summary write or ledger event.
+    if (sm.currentStage === STAGE_COMMIT && params.dryRun !== true) {
+      let recordedMetadata: Record<string, unknown> | null = null;
+      for (let index = sm.history.length - 1; index >= 0; index -= 1) {
+        const metadata = sm.history[index].metadata;
+        if (typeof metadata?.reviewVerdict === 'string' && metadata.reviewVerdict.length > 0) {
+          recordedMetadata = metadata;
+          break;
+        }
+      }
+      const recordedStatus = recordedMetadata?.reviewVerdict;
+      if (
+        recordedMetadata &&
+        (recordedStatus === VERDICT_APPROVED ||
+          recordedStatus === VERDICT_CHANGES_REQUESTED ||
+          recordedStatus === VERDICT_SKIPPED)
+      ) {
+        const recordedBaseCommit =
+          typeof recordedMetadata.reviewedBaseCommit === 'string'
+            ? recordedMetadata.reviewedBaseCommit
+            : null;
+        const currentHead = await this.readReviewedBaseCommit(sm.worktree?.worktreePath || workspace);
+        if (recordedBaseCommit !== null && currentHead !== null && recordedBaseCommit === currentHead) {
+          let recordedVerdict: ReviewVerdict;
+          if (recordedStatus === VERDICT_SKIPPED) {
+            recordedVerdict = ReviewVerdict.skipped();
+          } else {
+            const tokens =
+              typeof recordedMetadata.reviewTokens === 'string'
+                ? recordedMetadata.reviewTokens
+                : '';
+            try {
+              recordedVerdict = tokens.trim().length > 0
+                ? ReviewVerdict.parse(tokens)
+                : new ReviewVerdict({
+                    status: recordedStatus,
+                    summary: `Recorded review verdict: ${recordedStatus}`
+                  });
+            } catch {
+              recordedVerdict = new ReviewVerdict({
+                status: recordedStatus,
+                summary: `Recorded review verdict: ${recordedStatus}`
+              });
+            }
+          }
+          const idempotentConfig = this.configRepo.loadConfig({
+            customPath: params.configPath,
+            cwd: workspace
+          });
+          const idempotentReviewerDef = this.resolveSubagentUseCase.execute({
+            role: ROLE_REVIEWER,
+            customConfig: idempotentConfig,
+            workspaceDir: workspace
+          });
+          return {
+            passed: recordedVerdict.isApproved() || recordedVerdict.isSkipped(),
+            verdict: recordedVerdict,
+            reviewSource:
+              typeof recordedMetadata.reviewSource === 'string'
+                ? (recordedMetadata.reviewSource as ReviewSource)
+                : undefined,
+            critiqueVerified: recordedMetadata.critiqueVerified === true,
+            critiqueError:
+              typeof recordedMetadata.critiqueError === 'string'
+                ? recordedMetadata.critiqueError
+                : null,
+            currentStage: sm.currentStage,
+            previousStage: sm.currentStage,
+            dryRun: false,
+            stateMachine: sm,
+            reviewerDef: idempotentReviewerDef,
+            taskPrompt: '',
+            standardsContent: null,
+            acceptanceCriteria: Object.freeze([]),
+            durationMs: 0,
+            reviewerVerdict:
+              typeof recordedMetadata.reviewerVerdict === 'string'
+                ? recordedMetadata.reviewerVerdict
+                : null,
+            reviewedBaseCommit: recordedBaseCommit,
+            reviewRound:
+              typeof recordedMetadata.reviewRound === 'number'
+                ? recordedMetadata.reviewRound
+                : Math.max(1, sm.history.filter((entry) => entry.stage === STAGE_REVIEW).length),
+            critiqueReport: null,
+            updateNotification: null,
+            autoInstalled: false,
+            refutations: Object.freeze([]),
+            nonActionableFindings: Object.freeze([]),
+            cleanRoomViolations: Object.freeze([]),
+            acEvidence: {
+              reported: false,
+              measured: false,
+              baseRef: sm.baseBranch ?? null,
+              verified: Object.freeze([]),
+              unverifiable: Object.freeze([]),
+              outOfScope: Object.freeze([]),
+              issues: Object.freeze([])
+            },
+            idempotent: true
+          };
+        }
+      }
+    }
+
     // Captured BEFORE any transition below: on a dry run this is the stage that
     // stays on disk, so the report must never present the unwritten next stage
     // as the current one (#248 AC-248.7).
@@ -810,6 +1036,10 @@ export class RunReviewUseCase {
     let planContent = '';
     let acceptanceCriteria: readonly string[] = Object.freeze([]);
     let outOfScopeDeclarations: readonly string[] = Object.freeze([]);
+    let specPathResolved: string | null = null;
+    let specHash: string | null = null;
+    let specHashMismatch: string | null = null;
+    let specCriteria: readonly { readonly label: string; readonly text: string }[] = Object.freeze([]);
 
     if (resolvedPlan && resolvedPlan.planPath) {
       try {
@@ -818,6 +1048,30 @@ export class RunReviewUseCase {
         outOfScopeDeclarations = extractOutOfScopeDeclarations(planContent);
       } catch {
         // Plan read failure non-fatal, proceed with empty criteria
+      }
+    }
+
+    // Issue #610: resolve spec.md beside the plan and verify the recorded hash.
+    if (typeof this.planGenerator.resolveSpecPath === 'function') {
+      try {
+        const resolvedSpec = this.planGenerator.resolveSpecPath({
+          projectRoot: workspace,
+          issue: activeIssue,
+          planPath: resolvedPlan?.planPath ?? params.planPath,
+          planDir: params.planDir || sm.planDir
+        });
+        if (resolvedSpec) {
+          specPathResolved = resolvedSpec.path;
+          const specContent = this.planGenerator.readPlanDocument(resolvedSpec.path);
+          specHash = hashSpecContent(specContent);
+          const verification = verifyPlanSpecHash(planContent, specContent);
+          if (!verification.ok) {
+            specHashMismatch = `[spec.md] hash mismatch — ${verification.reason}`;
+          }
+          specCriteria = specCriteriaForReview(specContent);
+        }
+      } catch {
+        // Absent/unreadable spec.md leaves the plan-only path unchanged.
       }
     }
 
@@ -972,7 +1226,11 @@ export class RunReviewUseCase {
       userInstructions: params.userInstructions,
       workspaceDir: workspace,
       outOfScope: outOfScopeDeclarations,
-      config
+      specCriteria,
+      specPath: specPathResolved,
+      specHash,
+      config,
+      cleanRoom: sm.cleanRoom
     });
 
     // Evaluate ReviewVerdict
@@ -1005,6 +1263,24 @@ export class RunReviewUseCase {
         ]
       );
       reviewSource = REVIEW_SOURCE_SKIPPED;
+    }
+
+    // Issue #614: a clean-room violation reported by the reviewer forces
+    // CHANGES_REQUESTED BEFORE the filed-evidence refusal, so an APPROVED
+    // verdict carrying a violation is recorded and escalated rather than
+    // refused for missing AC evidence. Markers are honored only when the
+    // checkpoint carries an active clean-room policy.
+    const reviewerVerdictBeforeCleanRoom = filingPath ? verdict.status : null;
+    const cleanRoomViolations = sm.cleanRoom
+      ? parseCleanRoomViolations(params.reviewOutput)
+      : [];
+    const cleanRoomOutcome = applyCleanRoomViolationGate(verdict, cleanRoomViolations);
+    verdict = cleanRoomOutcome.verdict;
+    if (
+      cleanRoomOutcome.escalated &&
+      reviewSource === REVIEW_SOURCE_REVIEWER_OUTPUT
+    ) {
+      reviewSource = REVIEW_SOURCE_REVIEWER_OUTPUT_ESCALATED_CLEAN_ROOM;
     }
 
     // Two-Tier Invariant Enforcement:
@@ -1056,7 +1332,7 @@ export class RunReviewUseCase {
       console.warn(`[codeloop] Note: ${acEvidence.note}`);
     }
 
-    const reviewerVerdict = filingPath ? verdict.status : null;
+    const reviewerVerdict = reviewerVerdictBeforeCleanRoom;
     // Issue #445 (AC2): a supplied report is evidence only when the provenance
     // sidecar the Tier 1 command published names THIS review's base and HEAD.
     // A report produced by this run is bound by construction (it ran in
@@ -1111,6 +1387,10 @@ export class RunReviewUseCase {
     if (refutationResolution.refusals.length > 0) {
       throw new RefutationRefusedError('review', refutationResolution.refusals);
     }
+
+    // Issue #610: enforce spec.md criteria and the recorded spec hash against
+    // the reviewer's verdict before the two-tier invariant runs.
+    verdict = applySpecCriteriaGate(verdict, acReport, specCriteria, specHashMismatch);
 
     // Issue #349: the exemptions are never silent — the CLI prints this list on
     // stderr (both output modes) and `--json` carries it verbatim.
@@ -1168,6 +1448,7 @@ export class RunReviewUseCase {
       ...(refutationResolution.applied.length > 0
         ? { reviewRefutations: refutationResolution.applied }
         : {}),
+      ...(cleanRoomViolations.length > 0 ? { cleanRoomViolations } : {}),
       // Issue #432 (Invariant D-3): written ONLY when the reviewer reported the
       // block AND a path failed verification. Nothing else changes shape.
       ...(acEvidence.reported && acEvidence.unverifiable.length > 0
@@ -1200,6 +1481,10 @@ export class RunReviewUseCase {
     };
 
     const durationMs = Date.now() - startTime;
+
+    // Issue #614: keep the REVIEW history entry itself in step with the
+    // recorded verdict metadata (the transition entry below also carries it).
+    sm.stampStageMetadata(STAGE_REVIEW, provenance);
 
     // Enforce State Transitions based on ReviewVerdict
     if (verdict.isApproved()) {
@@ -1249,6 +1534,28 @@ export class RunReviewUseCase {
 
     // 9. Update CodeLoop Summary.md & State Checkpoint
     if (!params.dryRun) {
+      if (this.stateRepo.appendEvent) {
+        for (const applied of refutationResolution.applied) {
+          this.stateRepo.appendEvent({
+            type: 'REFUTATION',
+            actor: 'cli:review',
+            stage: sm.currentStage,
+            payload: { ...applied }
+          });
+        }
+        for (const violation of cleanRoomViolations) {
+          this.stateRepo.appendEvent({
+            type: 'CLEAN_ROOM_VIOLATION',
+            actor: 'cli:review',
+            stage: sm.currentStage,
+            payload: {
+              path: violation.path,
+              evidence: violation.evidence,
+              issue: activeIssue
+            }
+          });
+        }
+      }
       await this.stateRepo.save(sm.toSnapshot());
 
       // Issue #455 (invariant 3): the certification CONSUMES the round's report
@@ -1341,7 +1648,8 @@ export class RunReviewUseCase {
       autoInstalled,
       refutations: refutationResolution.applied,
       nonActionableFindings,
-      acEvidence
+      acEvidence,
+      cleanRoomViolations
     };
   }
 

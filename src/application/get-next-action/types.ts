@@ -1,8 +1,15 @@
-import { StageFinding, StateMachine } from '../../domain';
-import { BuildDetectorPort, GateReportRepositoryPort, GitHubGateway, PlanGeneratorPort, StateRepository, WorkspaceMutationProbePort } from '../../ports';
+import {
+  StageFinding,
+  StateMachine,
+  TriageEvidence,
+  TriageEvidenceSerialized,
+  TriageProposalSerialized
+} from '../../domain';
+import { BuildDetectorPort, CiPollerPort, CommandExecutorPort, GateReportRepositoryPort, GitHubGateway, PlanGeneratorPort, StateRepository, WorkspaceMutationProbePort } from '../../ports';
 import type { ImplementationProbe } from '../detect-implementation-diff';
 import { ResolveSubagentUseCase } from '../resolve-subagent';
 import type { CodeLoopConfig } from '../../ports';
+import type { EtherSandboxService } from '../ether-sandbox-service';
 
 export interface GetNextActionParams {
   readonly workspaceDir?: string;
@@ -21,21 +28,55 @@ export interface GetNextActionParams {
    * checkpoint is never touched.
    */
   readonly dryRun?: boolean;
+  /** Deterministic clock override for lease acquisition/expiry (issue #606). */
+  readonly now?: string;
+}
+
+/** Additive lease metadata projected on `next --json` (issue #606). */
+export interface StageLeaseView {
+  readonly leaseId: string;
+  readonly stage: string;
+  readonly role: string;
+  readonly attempt: number;
+  readonly acquiredAt: string;
+  readonly expiresAt: string;
+  readonly ttlSeconds: number;
+  readonly expiresInSeconds: number;
+}
+
+/** Additive machine-readable AWAIT_CI poll/Critique outcome (issue #601). */
+export interface CiOutcomeView {
+  readonly status: string;
+  readonly outcome: string | null;
+  readonly pollJobId: string | null;
+  readonly pollStatus: string | null;
+  readonly critiqueStatus: string | null;
+  readonly critiqueOutcome: string | null;
+  readonly failedChecks: readonly string[];
+  readonly actionableCritiqueCount: number;
+  readonly skippedCritiqueCount: number;
 }
 
 /**
- * Result of probing an open PR for unaddressed review feedback.
+ * Result of probing the task for unaddressed TRIAGE evidence (issue #573).
  *
  * Fields are `readonly` and the shape is internal to this use case: it carries
- * only what the TRIAGE route needs, and it exists so `detectOpenReviewFeedback`
- * can fail closed (return `null`) without a sentinel "no feedback" object that
- * a caller could mistake for feedback.
+ * only what the TRIAGE route needs, and it exists so `detectTriageEvidence`
+ * can fail closed (return `null`) without a sentinel "no evidence" object that
+ * a caller could mistake for evidence.
  */
-export interface OpenReviewFeedback {
+export interface TriageEvidenceDetection {
   readonly prNumber: number | null;
+  /** The actionable, unseen evidence that routes the pipeline to TRIAGE. */
+  readonly evidence: readonly TriageEvidence[];
+  /** Every current (non-stale) evidence record, covered keys included. */
+  readonly detected: readonly TriageEvidence[];
+  /** The actionable unseen PR-comment count (the legacy `commentsCount`). */
   readonly commentCount: number;
-  /** `- [author]: body` lines, same format as run-lifecycle.ts's TRIAGE route. */
+  /** One summary line per actionable evidence item. */
   readonly payload: string;
+  /** The OPEN PR head SHA the detection was measured against (issue #578). */
+  readonly headSha?: string | null;
 }
 
 /**
@@ -59,6 +100,8 @@ export interface SubagentInvocationItem {
   readonly Model: string;
   readonly Workspace: string;
   readonly Prompt: string;
+  /** Resolved runner hops, present only when routing is configured (additive). */
+  readonly Route?: readonly { readonly Runner: string; readonly Model: string }[];
 }
 
 export interface SubagentInvocationPayload {
@@ -77,7 +120,11 @@ export interface NextActionResult {
    *   command yourself (no payload, no dispatch);
    * - `completed` / `preflight`: idle and pre-flight reports, nothing to run.
    */
-  readonly actionType: 'subagent' | 'human_gate' | 'completed' | 'preflight' | 'advance';
+  readonly actionType: 'subagent' | 'human_gate' | 'completed' | 'preflight' | 'advance' | 'wait';
+  /** Seconds until the next CI check poll (issue #575, `actionType: 'wait'`). */
+  readonly retryAfterSeconds?: number;
+  /** A visible warning (e.g. CI watch timeout, issue #575). */
+  readonly warning?: string;
   readonly role?: string;
   readonly title: string;
   readonly description: string;
@@ -173,6 +220,24 @@ export interface NextActionResult {
    * `implementationPresent` / `discoveryReportPopulated`.
    */
   readonly stageFindings?: readonly StageFinding[];
+  /**
+   * The checkpoint's source-tagged TRIAGE evidence records (issue #573).
+   * Additive: carried on every directive as serialized records so `next --json`
+   * exposes source/key/summary without changing existing fields.
+   */
+  readonly triageEvidence?: readonly TriageEvidenceSerialized[];
+  /** Pending unapproved triage proposal, when one awaits human approval (#574). */
+  readonly pendingProposal?: TriageProposalSerialized | null;
+  /** The currently held stage lease for this directive (issue #606). */
+  readonly lease?: StageLeaseView | null;
+  /** True when an expired lease was reclaimed during this read (issue #606). */
+  readonly leaseReclaimed?: boolean;
+  /** Recovery diagnostics carried on lease reclaim (issue #606). */
+  readonly selfCorrectionPayload?: string | null;
+  /** Abandonment count for the current stage round (issue #606). */
+  readonly leaseAbandonCount?: number;
+  /** Additive CI/Critique outcome on AWAIT_CI directives (issue #601). */
+  readonly ciOutcome?: CiOutcomeView;
 }
 
 /**
@@ -198,6 +263,10 @@ export interface StageDirectiveContext {
   readonly worktreePath: string | null;
   readonly writesEnabled: boolean;
   readonly wouldWrite: string[];
+  /** Lease-recovery diagnostics appended when a lease is reclaimed (#606). */
+  readonly leaseRecoveryPayload?: string | null;
+  /** Optional Ether sandbox service for dispatched gate guidance (#608). */
+  readonly etherSandboxService?: EtherSandboxService;
 }
 
 /**
@@ -207,6 +276,7 @@ export interface StageDirectiveContext {
  */
 export interface GetNextActionRunner {
   readonly buildDetector?: BuildDetectorPort;
+  readonly commandExecutor?: CommandExecutorPort;
   readonly gateReportRepo?: GateReportRepositoryPort;
   readonly githubGateway?: GitHubGateway;
   readonly implementationProbe?: ImplementationProbe;
@@ -214,4 +284,6 @@ export interface GetNextActionRunner {
   readonly resolveSubagentUseCase: ResolveSubagentUseCase;
   readonly stateRepo: StateRepository;
   readonly workspaceMutationProbe?: WorkspaceMutationProbePort;
+  readonly etherSandboxService?: EtherSandboxService;
+  readonly ciPoller?: CiPollerPort;
 }

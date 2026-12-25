@@ -11,6 +11,7 @@
 
 import { PREFLIGHT_ACTION_PROCEED, PREFLIGHT_ACTION_RESUME, // eslint-disable-next-line @typescript-eslint/no-unused-vars
   PREFLIGHT_ACTION_HALT, PREFLIGHT_ACTION_HALT_CLOSED, PREFLIGHT_ACTION_HALT_PR_MERGED, PreFlightActionType } from '../vocabulary';
+import type { EtherPreflightSummary } from './ether-sandbox';
 
 export interface PreFlightPrSummary {
   readonly number?: number | null;
@@ -76,6 +77,8 @@ export interface PreFlightCheckResult {
     readonly severity?: string;
   }[];
   readonly prHasChangesRequested?: boolean;
+  /** Non-fatal Ether pre-flight diagnostics (issue #608). */
+  readonly sandbox?: EtherPreflightSummary;
 }
 
 export class PreFlightCheckEngine {

@@ -4,7 +4,8 @@ import { readPersistedGatePause } from '../gate-pause';
 import { formatStageBadge } from '../formatting';
 import { RESUME_COMMAND } from '../parsing';
 import type { RecordedPullRequest } from '../../../domain';
-import { StateMachine, IssueNumber, EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TriageDisposition, STAGE_COMPLETED, formatTriageDispositionLine, GATE_CIRCUIT_BREAKER, LABEL_REVIEW_DISPATCHES, LABEL_DISCOVERY_DISPATCHES, LABEL_PLAN_DISPATCHES, LABEL_IMPLEMENT_DISPATCHES, LABEL_PLAN_EMPTY_PARKS } from '../../../domain';
+import { StateMachine, IssueNumber, EXIT_CODE_SUCCESS, EXIT_CODE_FAILURE, TriageDisposition, TriageProposal, TriageEntry, CiWatch, hydrateTriageEvidence, buildSimpleView, isInterviewSpecAnswered, STAGE_COMPLETED, STAGE_INTERVIEW, formatTriageDispositionLine, formatCiTimeoutWarning, formatCiPollStatusLine, formatCiCritiqueStateLine, GATE_CIRCUIT_BREAKER, LABEL_REVIEW_DISPATCHES, LABEL_DISCOVERY_DISPATCHES, LABEL_PLAN_DISPATCHES, LABEL_IMPLEMENT_DISPATCHES, LABEL_PLAN_EMPTY_PARKS, LABEL_TRIAGE_EVIDENCE, ROUTABLE_ROLES } from '../../../domain';
+import { renderSimpleViewLines, simpleViewJson } from '../simple-view';
 import { GetPipelineStatusUseCase, assessApprovedPlanIntegrity, ListModelsUseCase } from '../../../application';
 import * as fs from 'fs';
 import type { CliCommandContext } from '../context';
@@ -112,7 +113,7 @@ export async function runBranchInfoCommand(cliContext: CliCommandContext): Promi
 }
 
 export async function runStatusCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, planGenerator, githubGateway, lifecycleWorkspaceDir, options, worktreeManager } = cliContext;
+  const { stateRepo, issueValue, planGenerator, githubGateway, lifecycleWorkspaceDir, options, worktreeManager, workspacePackage } = cliContext;
 
   // UNCHANGED except for the parsed issue: `status` resolves internally and
   // MUST keep the SAME repository the CLI constructed — re-resolving an
@@ -132,6 +133,14 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
     const triageDisposition = TriageDisposition.fromJSON(
       result.resolvedSnapshot?.triageDisposition
     );
+    // Issue #573: source-tagged TRIAGE evidence, read through the domain
+    // hydrator so malformed records are dropped and a legacy checkpoint
+    // reports an empty list.
+    const triageEvidence = hydrateTriageEvidence(
+      result.resolvedSnapshot?.triageEvidence
+    );
+    const ciWatch = CiWatch.fromJSON(result.resolvedSnapshot?.ciWatch);
+    const triageEntry = TriageEntry.fromJSON(result.resolvedSnapshot?.triageEntry);
     // Issue #315 (AC-9 / G7): `stateFilePath` is the RESOLUTION TARGET, which
     // may not exist yet on a fresh install. Printing it as `Checkpoint :` was
     // a report naming a file that did not exist, so the text path says so and
@@ -184,6 +193,51 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
       );
     }
 
+    const pendingProposalVo = TriageProposal.fromJSON(result.resolvedSnapshot?.triageProposal);
+    const pendingProposal =
+      pendingProposalVo && pendingProposalVo.approvedBy === null
+        ? pendingProposalVo.toJSON()
+        : null;
+    const lastApprovalVo = TriageProposal.fromJSON(result.resolvedSnapshot?.lastTriageApproval);
+    const lastTriageApproval =
+      lastApprovalVo && lastApprovalVo.approvedBy !== null
+        ? lastApprovalVo.toJSON()
+        : null;
+
+    // Issue #576: the plain-language four-step view. INTERVIEW spec state is
+    // measured through the same predicate the directive uses.
+    let interviewAnswered: boolean | null = null;
+    if (result.status.currentStage === STAGE_INTERVIEW) {
+      const resolvedSpec =
+        planGenerator && typeof planGenerator.resolveSpecPath === 'function'
+          ? planGenerator.resolveSpecPath({
+              projectRoot: lifecycleWorkspaceDir,
+              issue: result.status.issue,
+              planPath: result.resolvedSnapshot?.planPath ?? null,
+              planDir: result.resolvedSnapshot?.planDir ?? null
+            })
+          : null;
+      let specContent: string | null = null;
+      if (resolvedSpec && planGenerator) {
+        try {
+          specContent = planGenerator.readPlanDocument(resolvedSpec.path);
+        } catch {
+          specContent = null;
+        }
+      }
+      interviewAnswered = specContent !== null && isInterviewSpecAnswered(specContent);
+    }
+    const simpleView = options.simple
+      ? buildSimpleView({
+          stage: result.status.currentStage,
+          mode: result.status.mode,
+          pausedAtGate: statusPause?.gate ?? result.resolvedSnapshot?.pausedAtGate ?? null,
+          ciWatchStatus: ciWatch?.status ?? null,
+          hasPendingTriageProposal: pendingProposal !== null,
+          interviewAnswered
+        })
+      : null;
+
     if (options.json) {
       // RAW stage/mode strings — never `formatStageBadge`, which emits ANSI
       // and would corrupt a machine-readable document (#275, R10).
@@ -197,6 +251,12 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
             updatedAt: result.status.updatedAt,
             stateFilePath: result.stateFilePath,
             stateFileExists: checkpointExists,
+            ...(workspacePackage
+              ? {
+                  workspacePackage: workspacePackage.name,
+                  workspacePackagePath: workspacePackage.path
+                }
+              : {}),
             resolvedIssue: result.resolvedIssue,
             pausedAtGate: statusPause?.gate ?? null,
             pause: statusPause,
@@ -210,6 +270,20 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
             // field; `status` dropping it is how the two surfaces
             // disagreed about the same PR.
             triageDisposition: triageDisposition ? triageDisposition.toJSON() : null,
+            // Issue #573: the source-tagged evidence records (always an array;
+            // legacy checkpoints report []).
+            triageEvidence: triageEvidence.map((evidence) => evidence.toJSON()),
+            ciWatch: ciWatch ? ciWatch.toJSON() : null,
+            triageEntry: triageEntry ? triageEntry.toJSON() : null,
+            // Issue #604: additive token ledger and context-isolation savings
+            // for CodeDeck; always present (legacy checkpoints report []/zeros).
+            tokenLedger: result.status.tokenLedger,
+            tokenSavings: result.status.tokenSavings,
+            // Issue #609: per-source ingest status always present (legacy []).
+            ingestSources: result.status.ingestSources,
+            ...(simpleView ? { simple: simpleViewJson(simpleView) } : {}),
+            pendingProposal,
+            lastTriageApproval,
             reviewDispatchCount: result.status.reviewDispatchCount,
             discoveryDispatchCount: result.status.discoveryDispatchCount,
             planDispatchCount: result.status.planDispatchCount,
@@ -232,7 +306,10 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
               currentStage: task.status.currentStage,
               mode: task.status.mode,
               updatedAt: task.status.updatedAt,
-              stateFilePath: task.stateFilePath ?? null
+              stateFilePath: task.stateFilePath ?? null,
+              tokenLedger: task.status.tokenLedger,
+              tokenSavings: task.status.tokenSavings,
+              ingestSources: task.status.ingestSources
             })),
             skippedCorrupt: result.skippedCorrupt.map((skipped) => ({
               issue: skipped.issue,
@@ -251,10 +328,22 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
       return EXIT_CODE_SUCCESS;
     }
 
+    if (simpleView) {
+      console.log('\n=== CodeLoop: Status ===');
+      for (const line of renderSimpleViewLines(simpleView)) {
+        console.log(line);
+      }
+      console.log('');
+      return EXIT_CODE_SUCCESS;
+    }
+
     console.log('\n=== CodeLoop: Pipeline Status ===');
     console.log(`Current Stage : ${formatStageBadge(result.status.currentStage)}`);
     console.log(`Execution Mode: ${result.status.mode}`);
     console.log(`Active Issue  : ${result.status.issue ? '#' + result.status.issue : 'None'}`);
+    if (workspacePackage) {
+      console.log(`Workspace Package: ${workspacePackage.name} (${workspacePackage.path})`);
+    }
     console.log(`Updated At    : ${result.status.updatedAt}`);
     console.log(`Checkpoint    : ${checkpointExists ? result.stateFilePath : '(not created yet)'}`);
     if (result.resolvedIssue !== null) {
@@ -277,6 +366,50 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
     // two facts in the order the operator cares about them.
     if (triageDisposition) {
       console.log(formatTriageDispositionLine(triageDisposition, 'status-report'));
+    }
+
+    // Issue #573: source, source-qualified key and a one-line summary of each
+    // recorded evidence item.
+    for (const evidence of triageEvidence) {
+      const summary = evidence.summary.replace(/\s+/g, ' ').trim();
+      console.log(
+        `${LABEL_TRIAGE_EVIDENCE} : ${evidence.source} ${evidence.key} — ${summary}`
+      );
+    }
+
+    if (ciWatch) {
+      console.log(
+        `CI Watch      : status=${ciWatch.status}, headSha=${ciWatch.headSha ?? 'none'}, checks=${ciWatch.checks.length}, timedOut=${ciWatch.timedOut}`
+      );
+      if (ciWatch.timedOut || ciWatch.lastError) {
+        console.log(
+          `CI Warning    : ${
+            ciWatch.timedOut
+              ? formatCiTimeoutWarning(ciWatch.status, ciWatch.lastError)
+              : ciWatch.lastError
+          }`
+        );
+      }
+      // Issue #601: additive poll/Critique lines render only when recorded,
+      // so legacy ciWatch text output stays byte-identical.
+      if (ciWatch.poll) {
+        console.log(formatCiPollStatusLine(ciWatch.poll));
+      }
+      if (ciWatch.critique) {
+        console.log(formatCiCritiqueStateLine(ciWatch.critique));
+      }
+    }
+
+    if (triageEntry) {
+      console.log(
+        `Triage Entry  : ${triageEntry.decision} (keys: ${triageEntry.evidenceKeys.length}, recordedAt: ${triageEntry.recordedAt})`
+      );
+    }
+
+    if (pendingProposal) {
+      console.log(
+        `Pending Proposal: ${pendingProposal.action} (evidence keys: ${pendingProposal.evidenceKeys.length || 0} — review and approve with codeloop triage approve)`
+      );
     }
 
     if (statusPause) {
@@ -316,6 +449,33 @@ export async function runStatusCommand(cliContext: CliCommandContext): Promise<n
       console.log(
         `Plan Record   : ${planIntegrity.status.toUpperCase()}${planIntegrity.reason ? ` — ${planIntegrity.reason}` : ''}`
       );
+    }
+
+    // Issue #604: token usage and context-isolation savings. Legacy/empty
+    // ledgers print nothing new, preserving existing text output byte-for-byte.
+    if (result.status.tokenLedger.length > 0) {
+      console.log(
+        `Token Usage   : ${result.status.tokenSavings.observedTokens} tokens (estimated cost: $${result.status.tokenSavings.estimatedCostUsd.toFixed(6)})`
+      );
+      for (const entry of result.status.tokenLedger) {
+        console.log(
+          `  - ${entry.stage} | ${entry.tier} | ${entry.model} | ${entry.provider} | in=${entry.inputTokens} out=${entry.outputTokens} cached=${entry.cachedTokens} | est=$${entry.estimatedCostUsd.toFixed(6)}`
+        );
+      }
+      console.log(
+        `Context-Isolation Savings: ${result.status.tokenSavings.contextIsolationSavedTokens} tokens (estimated saved: $${result.status.tokenSavings.estimatedSavedUsd.toFixed(6)})`
+      );
+    }
+
+    if (result.status.ingestSources.length > 0) {
+      console.log('Ingest Sources:');
+      for (const source of result.status.ingestSources) {
+        const target =
+          source.status === 'COMPLETED'
+            ? (source.digestPath ?? '-')
+            : (source.error ?? '-');
+        console.log(`  - ${source.name} (${source.type}) ${source.status} — ${target}`);
+      }
     }
 
     if (result.activeTasks && result.activeTasks.length > 0) {
@@ -380,6 +540,30 @@ export async function runConfigCommand(cliContext: CliCommandContext): Promise<n
   console.log(`  Commit After Passes   : ${config.options.commitAfter}`);
   console.log(`  Gate Timeout (seconds): ${config.options.gateTimeoutSeconds}`);
   console.log(`  Auto-Approve In YOLO  : ${config.options.autoApproveInYolo}`);
+
+  const configuredRoles = Object.keys(config.routing?.roles ?? {});
+  const routingConfigured = Boolean(
+    config.routing && (config.routing.localFirst === true || configuredRoles.length > 0)
+  );
+  if (routingConfigured && typeof configRepo.resolveRunnerRoute === 'function') {
+    const routeLines: string[] = [];
+    for (const role of ROUTABLE_ROLES) {
+      const route = configRepo.resolveRunnerRoute(role, config);
+      if (!route || route.hops.length === 0) {
+        continue;
+      }
+      const chain = route.hops.map((hop) => `${hop.runner}:${hop.model}`).join(' -> ');
+      routeLines.push(`  ${role.padEnd(12)} : ${chain} (${route.source})`);
+    }
+    if (routeLines.length > 0) {
+      console.log('\nResolved Runner Routing:');
+      console.log(`  localFirst   : ${config.routing?.localFirst === true}`);
+      for (const line of routeLines) {
+        console.log(line);
+      }
+    }
+  }
+
   console.log('');
   return EXIT_CODE_SUCCESS;
 }

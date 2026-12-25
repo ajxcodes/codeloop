@@ -18,12 +18,14 @@ import {
 import {
   FORGE_GITHUB,
   FORGE_GITLAB,
+  FORGE_GITEA,
   FORGE_GENERIC,
   INIT_GITIGNORE_RULES,
   ROLE_PLANNER,
   ROLE_IMPLEMENTER,
   ROLE_GATE,
   ROLE_REVIEWER,
+  ROLE_INGESTER,
   TIER_PRO,
   TIER_INHERIT,
   TIER_FLASH_LITE,
@@ -34,6 +36,8 @@ import {
   DEFAULT_CB_MAX_CONCURRENT_SUBAGENTS,
   DEFAULT_CB_MAX_WALL_CLOCK_DURATION_SECONDS,
   DEFAULT_CB_TOKEN_BUDGET_THRESHOLD,
+  DEFAULT_CB_LEASE_TTL_SECONDS,
+  DEFAULT_CB_MAX_LEASE_ABANDONS,
   CB_ACTION_PAUSE_FOR_HUMAN,
   DEFAULT_OPENCODE_MODEL,
   DEFAULT_BASE_BRANCH,
@@ -156,7 +160,8 @@ export class InitProjectUseCase {
         [ROLE_PLANNER]: TIER_PRO,
         [ROLE_IMPLEMENTER]: TIER_INHERIT,
         [ROLE_GATE]: TIER_FLASH_LITE,
-        [ROLE_REVIEWER]: TIER_FLASH
+        [ROLE_REVIEWER]: TIER_FLASH,
+        [ROLE_INGESTER]: TIER_FLASH
       },
       options: {
         commitAfter: false,
@@ -170,11 +175,19 @@ export class InitProjectUseCase {
         maxConcurrentSubagents: DEFAULT_CB_MAX_CONCURRENT_SUBAGENTS,
         maxWallClockDurationSeconds: DEFAULT_CB_MAX_WALL_CLOCK_DURATION_SECONDS,
         tokenBudgetThreshold: DEFAULT_CB_TOKEN_BUDGET_THRESHOLD,
+        leaseTtlSeconds: DEFAULT_CB_LEASE_TTL_SECONDS,
+        maxLeaseAbandons: DEFAULT_CB_MAX_LEASE_ABANDONS,
         actionOnTrip: CB_ACTION_PAUSE_FOR_HUMAN
       },
+      triage: { requireApproval: 'always' },
       git,
       verification
     };
+
+    const workspaceConfig = scaffolder.buildWorkspaceConfig?.(markers, detected.commands);
+    if (workspaceConfig && workspaceConfig.packages.length > 0) {
+      generated.workspace = workspaceConfig;
+    }
 
     let migratedFrom: string | null = null;
     const legacy = scaffolder.detectLegacyLayout(workspaceDir);
@@ -270,6 +283,7 @@ export class InitProjectUseCase {
       const url = await run(`git remote get-url ${remote}`);
       if (url.includes('github.com')) forge = FORGE_GITHUB;
       else if (url.includes('gitlab')) forge = FORGE_GITLAB;
+      else if (url.includes('gitea')) forge = FORGE_GITEA;
     }
 
     return { remote, baseBranch, forge };

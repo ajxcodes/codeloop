@@ -130,6 +130,8 @@ export const GATE_COMMIT = 'COMMIT' as const;
 
 export const GATE_TRIAGE = 'TRIAGE' as const;
 
+export const GATE_AWAIT_CI = 'AWAIT_CI' as const;
+
 export const GATE_CIRCUIT_BREAKER = 'CIRCUIT_BREAKER' as const;
 
 

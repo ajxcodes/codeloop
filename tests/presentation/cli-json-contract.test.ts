@@ -35,6 +35,14 @@ const { COMMAND_CAPABILITIES } = require('../../dist/presentation/cli-flags');
 const { stripAnsi } = require('../helpers/cli-harness.ts');
 const { seedTask: seedTaskCanonical } = require('../helpers/state-seed.ts');
 const { runCliInSandbox: runCliInSandboxCanonical } = require('../helpers/cli-harness.ts');
+const { makePhaseDefinition, seedPhaseDefinition, seedPhaseCheckpoint } = require('../helpers/phase-fixtures.ts');
+const { StageLease } = require('../../dist/domain');
+
+function seedPhaseJsonContract(dir: string, overrides: Record<string, unknown> = {}): void {
+  const definition = makePhaseDefinition();
+  seedPhaseDefinition(dir, definition);
+  seedPhaseCheckpoint(dir, definition, overrides);
+}
 
 const ANSI_ESCAPE = /\x1b\[[0-9;]*m/g;
 const SEEDED_AT = '2026-10-01T00:00:00.000Z';
@@ -135,6 +143,9 @@ const CASES: Record<string, { args: string[]; seed?: (dir: string) => void }> = 
   'critique:status': { args: ['critique', 'status', '--json'] },
   'critique:install': { args: ['critique', 'install', '--json'] },
   'critique:update': { args: ['critique', 'update', '--json'] },
+  'ether:status': { args: ['ether', 'status', '--json'] },
+  'ether:install': { args: ['ether', 'install', '--json'] },
+  'ether:update': { args: ['ether', 'update', '--json'] },
   'opencode:install': { args: ['opencode', 'install', '--json'] },
   triage: {
     args: ['triage', '--issue', '901', '--json'],
@@ -184,15 +195,267 @@ const CASES: Record<string, { args: string[]; seed?: (dir: string) => void }> = 
   },
   // Issue #432: the deviation channel's read-only listing surface.
   deviation: { args: ['deviation', '--json'], seed: (dir) => seedRoot(dir) },
+  // Issue #607: the stdio MCP server refuses --json on its own command (its
+  // stdout carries JSON-RPC frames, not a single command document).
+  mcp: { args: ['mcp', '--json'] },
+  // Issue #606: lease inspection and heartbeat renewal surfaces.
+  'lease:status': {
+    args: ['lease', 'status', '--issue', '908', '--json'],
+    seed: (dir) => {
+      const now = new Date().toISOString();
+      seedTaskAt(dir, 908, {
+        currentStage: 'IMPLEMENT',
+        activeLease: StageLease.acquire({
+          issue: 908,
+          stage: 'IMPLEMENT',
+          role: 'implementer',
+          attempt: 1,
+          now,
+          ttlSeconds: 120
+        }).toJSON()
+      });
+    }
+  },
+  'lease:heartbeat': {
+    args: ['lease', 'heartbeat', '--issue', '908', '--json'],
+    seed: (dir) => {
+      const now = new Date().toISOString();
+      seedTaskAt(dir, 908, {
+        currentStage: 'IMPLEMENT',
+        activeLease: StageLease.acquire({
+          issue: 908,
+          stage: 'IMPLEMENT',
+          role: 'implementer',
+          attempt: 1,
+          now,
+          ttlSeconds: 120
+        }).toJSON()
+      });
+    }
+  },
+  // Issue #601: await-ci status/tick are JSON surfaces; poll refuses --json.
+  'await-ci:status': {
+    args: ['await-ci', 'status', '--issue', '911', '--json'],
+    seed: (dir) => {
+      seedTaskAt(dir, 911, {
+        currentStage: 'AWAIT_CI',
+        ciWatch: {
+          headSha: 'sha-1',
+          status: 'passed',
+          checks: [],
+          startedAt: SEEDED_AT,
+          completedAt: SEEDED_AT,
+          timedOut: false,
+          poll: {
+            jobId: 'ci-poll:911:sha-1',
+            status: 'completed',
+            outcome: 'passed',
+            startedAt: SEEDED_AT,
+            heartbeatAt: SEEDED_AT,
+            leaseExpiresAt: SEEDED_AT,
+            lastPollAt: SEEDED_AT,
+            finishedAt: SEEDED_AT,
+            stopReason: 'checks_passed',
+            attempts: 1,
+            detail: null,
+            failedChecks: []
+          }
+        }
+      });
+    }
+  },
+  'await-ci:tick': {
+    args: ['await-ci', 'tick', '--issue', '911', '--json'],
+    seed: (dir) => {
+      seedTaskAt(dir, 911, {
+        currentStage: 'AWAIT_CI',
+        ciWatch: {
+          headSha: 'sha-1',
+          status: 'passed',
+          checks: [],
+          startedAt: SEEDED_AT,
+          completedAt: SEEDED_AT,
+          timedOut: false,
+          poll: {
+            jobId: 'ci-poll:911:sha-1',
+            status: 'completed',
+            outcome: 'passed',
+            startedAt: SEEDED_AT,
+            heartbeatAt: SEEDED_AT,
+            leaseExpiresAt: SEEDED_AT,
+            lastPollAt: SEEDED_AT,
+            finishedAt: SEEDED_AT,
+            stopReason: 'checks_passed',
+            attempts: 1,
+            detail: null,
+            failedChecks: []
+          }
+        }
+      });
+    }
+  },
+  'await-ci:poll': { args: ['await-ci', 'poll', '--json'] },
+  // Issue #604: token usage ingestion surface (valid small payload, no trip).
+  usage: {
+    args: ['usage', '--issue', '907', '--usage-file', 'usage.json', '--json'],
+    seed: (dir) => {
+      seedTaskAt(dir, 907, { currentStage: 'DISCOVERY' });
+      fs.writeFileSync(
+        path.join(dir, 'usage.json'),
+        JSON.stringify({
+          stage: 'DISCOVERY',
+          provider: 'opencode',
+          model: 'gemini-2.5-pro',
+          tier: 'pro',
+          inputTokens: 100,
+          outputTokens: 50,
+          cachedTokens: 0,
+          estimatedCostUsd: 0.001
+        })
+      );
+    }
+  },
+  // Issue #609: ingest is a real JSON surface; list mode is read-only.
+  ingest: {
+    args: ['ingest', '--issue', '609', '--json'],
+    seed: (dir) => {
+      seedTaskAt(dir, 609, { currentStage: 'INGEST' });
+      fs.mkdirSync(path.join(dir, '.codeloop'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, '.codeloop', 'config.json'),
+        JSON.stringify({
+          ingest: {
+            enabled: true,
+            sources: [
+              {
+                name: 'slack',
+                type: 'mcp',
+                server: 'slack',
+                prompt: 'Find threads for {{issue}}'
+              }
+            ]
+          }
+        })
+      );
+    }
+  },
+  // Issue #610: interview is a real JSON surface; skip-interview is a clean fixture.
+  interview: {
+    args: ['interview', '--issue', '910', '--json', '--skip-interview'],
+    seed: (dir) => seedTaskAt(dir, 910, { currentStage: 'INTERVIEW' })
+  },
   // Issue #557: the migration command has no JSON surface.
   'migrate-issue': { args: ['migrate-issue', '--json'] },
+  // Issue #595: neither ledger command has a JSON surface.
+  verify: { args: ['verify', '--json'] },
+  'rebuild-state': { args: ['rebuild-state', '--json'] },
   plan: { args: ['plan', '--json'] },
   implement: { args: ['implement', '--json'] },
   commit: { args: ['commit', '--json'] },
   release: { args: ['release', '--json'] },
   yolo: { args: ['yolo', '--json'] },
-  sync: { args: ['sync', '--json'] }
+  sync: { args: ['sync', '--json'] },
+  'phase:init': { args: ['phase', 'init', 'x.json', '--json'] },
+  'phase:status': {
+    args: ['phase', 'status', 'phase-593', '--json'],
+    seed: (dir: string) => seedPhaseJsonContract(dir)
+  },
+  'phase:next': {
+    args: ['phase', 'next', 'phase-593', '--json'],
+    seed: (dir: string) => seedPhaseJsonContract(dir, { currentStep: 'COMPLETE', currentIssueIndex: 1 })
+  },
+  'phase:prompt': { args: ['phase', 'prompt', 'x', '--json'] },
+  'phase:reset': { args: ['phase', 'reset', 'phase-593', '--json'] },
+  'phase:resume': { args: ['phase', 'resume', 'phase-593', '--json'] },
+  'phase:sync': { args: ['phase', 'sync', 'phase-593', '--json'] },
+  'phase:merge': { args: ['phase', 'merge', 'phase-593', '--json'] },
+  'phase:release': { args: ['phase', 'release', 'phase-593', '--json'] },
+  'phase:merge-release': { args: ['phase', 'merge-release', 'phase-593', '--json'] },
+  'phase:verify-release': { args: ['phase', 'verify-release', 'phase-593', '--json'] },
+  'phase:post-release': { args: ['phase', 'post-release', 'phase-593', '--json'] },
+  'phase:record-check': { args: ['phase', 'record-check', 'phase-593', 'c', 'passed', '--json'] },
+  // Issue #612: GitHub-backed swarm surfaces (T-J2 supplies their sandbox runner).
+  swarm: { args: ['swarm', 'Swarm Contract', '--json'] },
+  'phase:run': { args: ['phase', 'run', 'phase-612', '--json'] }
 };
+
+/**
+ * Issue #612: GitHub-backed JSON fixtures for `swarm` and `phase:run`.
+ * Creates/owns the sandbox, seeds a git repo + config + `.bin/gh` stub, and
+ * restores process.env.PATH in finally.
+ */
+async function runGithubBackedJsonContractFixture(
+  key: string,
+  args: readonly string[]
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  const safeKey = key.replace(/[^A-Za-z0-9_-]+/g, '_');
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), `codeloop-json-contract-${safeKey}-`));
+  const repo = path.join(sandbox, 'repo');
+  const stubBin = path.join(sandbox, '.bin');
+  const previousPath = process.env.PATH;
+  try {
+    fs.mkdirSync(path.join(repo, '.codeloop', 'phases'), { recursive: true });
+    fs.mkdirSync(stubBin, { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, '.codeloop', 'config.json'),
+      JSON.stringify({
+        git: { baseBranch: 'main', remote: 'origin' },
+        phase: {
+          execution: {
+            mode: 'swarm',
+            maxConcurrentIssues: 2,
+            maxConcurrentSubagents: 2,
+            tokenBudget: 100000,
+            eventsFile: '.codeloop/swarm.events.jsonl',
+            checkpointRoot: '.codeloop/swarm'
+          }
+        }
+      })
+    );
+    const definition = makePhaseDefinition({
+      id: 'phase-612',
+      title: 'Phase 612',
+      collectorBranch: 'phase/612-contract',
+      baseBranch: 'main',
+      milestone: { title: 'Swarm Contract' },
+      issues: [
+        { number: 612, rationale: 'a', mode: 'auto', risks: [] },
+        { number: 613, rationale: 'b', mode: 'auto', risks: [] }
+      ]
+    });
+    seedPhaseDefinition(repo, definition);
+    const ghStub = `#!/bin/sh
+case "$*" in
+  *"api repos/example/contract/milestones"*)
+    printf '%s\\n' '[{"number":12,"title":"Swarm Contract"}]'
+    ;;
+  *"issue list"*)
+    printf '%s\\n' '[{"number":612,"title":"Swarm issue A","body":"","state":"OPEN","labels":[],"milestone":{"title":"Swarm Contract"}},{"number":613,"title":"Swarm issue B","body":"","state":"OPEN","labels":[],"milestone":{"title":"Swarm Contract"}}]'
+    ;;
+  *"issue view"*)
+    printf '%s\\n' '{"number":612,"title":"Swarm issue A","body":"","state":"OPEN","labels":[],"milestone":{"title":"Swarm Contract"},"comments":[]}'
+    ;;
+  *) exit 1 ;;
+esac
+`;
+    fs.writeFileSync(path.join(stubBin, 'gh'), ghStub, { mode: 0o755 });
+    fs.writeFileSync(path.join(repo, 'README.md'), 'seed\n');
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
+    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/example/contract.git'], {
+      cwd: repo
+    });
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', 'chore: seed'], { cwd: repo });
+    process.env.PATH = `${stubBin}${path.delimiter}${previousPath ?? ''}`;
+    return await runCliInSandboxCanonical(args, { dir: repo, stripAnsi: true });
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+}
 
 describe('--json surface contract (#275)', () => {
   test('T-J1: the fixture map matches the capability table exactly', () => {
@@ -209,7 +472,10 @@ describe('--json surface contract (#275)', () => {
 
     for (const key of supported) {
       const fixture = CASES[key];
-      const result = await runCliInSandboxCanonical(fixture.args, { seed: fixture.seed, stripAnsi: true });
+      const result =
+        key === 'swarm' || key === 'phase:run'
+          ? await runGithubBackedJsonContractFixture(key, fixture.args)
+          : await runCliInSandboxCanonical(fixture.args, { seed: fixture.seed, stripAnsi: true });
       // `halt` predicts the real command's exit code (2) even in JSON mode.
       assert.ok(
         result.code === 0 || (key === 'halt' && result.code === 2),
@@ -311,7 +577,7 @@ describe('--json surface contract (#275)', () => {
   });
 
   test('T-J9: `triage --json --dry-run` reports a prediction, never a written disposition', async () => {
-    const result = await runCliInSandboxCanonical(['triage', 'implement', '--issue', '901', '--dry-run', '--json'], { seed: (dir: string) => seedTaskAt(dir, 901, { currentStage: 'TRIAGE' }), stripAnsi: true });
+    const result = await runCliInSandboxCanonical(['triage', 'implement', '--issue', '901', '--dry-run', '--json'], { seed: (dir: string) => seedTaskAt(dir, 901, { currentStage: 'TRIAGE', mode: 'yolo' }), stripAnsi: true });
     assert.strictEqual(result.code, 0, result.stderr);
     const payload = JSON.parse(result.stdout);
 

@@ -20,6 +20,8 @@ import { STATUS_PASSED, STATUS_FAILED, GATE_TEST_EVIDENCE_GAP_ZERO, GATE_TEST_EV
 import { SMOKE_PROTOCOL_VALUES, SMOKE_PROTOCOL_VOCABULARY, type SmokeProtocolWireValue } from './smoke-protocol';
 import { formatStageDuration } from './run-evidence';
 import { sliceBalancedObject } from './json-block';
+import type { EtherSandboxEvidence } from './ether-sandbox';
+import { parseVisualParityEvidence, type VisualParityEvidence } from './visual-parity';
 
 /**
  * The report's smoke-protocol verdict on the wire: `null` means "not reported",
@@ -130,6 +132,10 @@ export interface GateResultReportProps {
   readonly gateRound: number;
   /** ISO timestamp of the report. */
   readonly reportedAt: string;
+  /** Optional additive Ether sandbox evidence (issue #608). Omitted when null. */
+  readonly sandbox?: EtherSandboxEvidence | null;
+  /** Optional additive visual-parity evidence (issue #613). Omitted when null. */
+  readonly visualParity?: VisualParityEvidence | null;
 }
 
 export class GateResultReport {
@@ -268,6 +274,9 @@ export class GateResultReport {
       reportedAt = json.reportedAt;
     }
 
+    const sandbox = GateResultReport.readSandboxEvidence(json.sandbox);
+    const visualParity = parseVisualParityEvidence(json.visualParity);
+
     return new GateResultReport({
       verdict,
       buildSystem: buildSystem.trim(),
@@ -282,7 +291,9 @@ export class GateResultReport {
       smokeProtocol,
       notRun,
       gateRound: resolvedRound,
-      reportedAt
+      reportedAt,
+      ...(sandbox !== null ? { sandbox } : {}),
+      ...(visualParity !== null ? { visualParity } : {})
     });
   }
 
@@ -344,14 +355,31 @@ export class GateResultReport {
     return this.props.reportedAt;
   }
 
+  /** Optional additive Ether sandbox evidence (issue #608); null when absent. */
+  public get sandbox(): EtherSandboxEvidence | null {
+    return this.props.sandbox ?? null;
+  }
+
+  /** Optional additive visual-parity evidence (issue #613); null when absent. */
+  public get visualParity(): VisualParityEvidence | null {
+    return this.props.visualParity ?? null;
+  }
+
   public toJSON(): GateResultReportProps {
-    return {
+    const json: Record<string, unknown> = {
       ...this.props,
       executedCommands: [...this.props.executedCommands],
       commandResults: this.props.commandResults.map((entry) => ({ ...entry })),
       smokeChecks: this.props.smokeChecks.map((entry) => ({ ...entry })),
       notRun: this.props.notRun.map((entry) => ({ ...entry }))
     };
+    if (!this.props.sandbox) {
+      delete json.sandbox;
+    }
+    if (!this.props.visualParity) {
+      delete json.visualParity;
+    }
+    return json as unknown as GateResultReportProps;
   }
 
   /** Renders the one-line confirmation `gate-report` prints. */
@@ -477,6 +505,54 @@ export class GateResultReport {
         };
       })
     );
+  }
+
+  private static readSandboxEvidence(raw: unknown): EtherSandboxEvidence | null {
+    if (!isPlainObject(raw)) return null;
+    const provider = raw.provider;
+    if (typeof provider !== 'string' || provider.trim().length === 0) return null;
+    const stringOrNull = (key: string): string | null => {
+      const value = raw[key];
+      return typeof value === 'string' ? value : null;
+    };
+    const port = typeof raw.port === 'number' && Number.isFinite(raw.port) ? raw.port : null;
+    const warnings = Array.isArray(raw.warnings)
+      ? raw.warnings.filter((entry): entry is string => typeof entry === 'string')
+      : [];
+    const envBindingCount =
+      typeof raw.envBindingCount === 'number' && Number.isFinite(raw.envBindingCount)
+        ? raw.envBindingCount
+        : 0;
+    const teardown = isPlainObject(raw.teardown)
+      ? {
+          downOk: raw.teardown.downOk === true,
+          downStatus: typeof raw.teardown.downStatus === 'string' ? raw.teardown.downStatus : null,
+          pruneOk: raw.teardown.pruneOk === true,
+          removedSandboxes: Array.isArray(raw.teardown.removedSandboxes)
+            ? raw.teardown.removedSandboxes.filter((entry): entry is string => typeof entry === 'string')
+            : [],
+          removedNetworks: Array.isArray(raw.teardown.removedNetworks)
+            ? raw.teardown.removedNetworks.filter((entry): entry is string => typeof entry === 'string')
+            : [],
+          removedResourceCounts: isPlainObject(raw.teardown.removedResourceCounts)
+            ? (raw.teardown.removedResourceCounts as Record<string, number>)
+            : {},
+          errors: Array.isArray(raw.teardown.errors)
+            ? raw.teardown.errors.filter((entry): entry is string => typeof entry === 'string')
+            : []
+        }
+      : null;
+    return {
+      provider: provider.trim(),
+      runtime: stringOrNull('runtime'),
+      edition: stringOrNull('edition'),
+      sandboxId: stringOrNull('sandboxId'),
+      endpoint: stringOrNull('endpoint'),
+      port,
+      warnings,
+      envBindingCount,
+      ...(teardown !== null ? { teardown } : {})
+    };
   }
 
   private static readSmokeProtocol(raw: unknown): SmokeProtocolVerdict | null {

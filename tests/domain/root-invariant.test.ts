@@ -97,6 +97,14 @@ describe('Root-Invariant Value Object (#247)', () => {
     });
   });
 
+  describe('package-scoped worktree layout (RI-WS1)', () => {
+    test('RI-WS1 package-scoped worktree paths stay strict descendants while root and ancestors stay refused', () => {
+      assert.strictEqual(isPathInsideRoot('/repo/.worktrees/web/611', '/repo'), true);
+      assert.strictEqual(isRootWorkspace('/repo/.worktrees/web/611', '/repo'), false);
+      assert.strictEqual(isPathInsideRoot('/repo', '/repo/.worktrees/web/611'), false);
+    });
+  });
+
   describe('assertNotRootWorkspace', () => {
     test('throws carrying the Zero Direct Root Mutation message text', () => {
       assert.throws(

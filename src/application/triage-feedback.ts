@@ -36,6 +36,7 @@
  * command answers, so the two can never drift.
  */
 
+import { createHash } from 'node:crypto';
 import {
   DISMISS_CONVERSATION_REPLY_FOOTER,
   DISMISS_CONVERSATION_REPLY_REFERENCE_PREFIX,
@@ -43,7 +44,10 @@ import {
   DISMISS_INLINE_REPLY_SIGNATURE,
   PR_AUTOMATED_SUMMARY_MARKERS,
   REGEX_PR_FEEDBACK_FOOTER,
-  REGEX_PR_FEEDBACK_HEADER
+  REGEX_PR_FEEDBACK_HEADER,
+  isActionableCritiqueSeverity,
+  isIgnoredCritiqueSeverity,
+  type TriageEvidence
 } from '../domain';
 
 /**
@@ -168,6 +172,34 @@ export function feedbackKeyOf(comment: PrFeedbackLike): string {
 }
 
 /**
+ * Normalises an operator note's text for its content hash (issue #573):
+ * whitespace-collapsed, trimmed and lowercased, matching `prFeedbackKey`'s
+ * notion of the same text.
+ */
+export function normaliseOperatorNoteText(text: string): string {
+  return (text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * The source-qualified key of a failed CI check evidence item (issue #573):
+ * `ci:<check-run-id>:<head-sha>`.
+ */
+export function ciCheckEvidenceKey(checkRunId: number | string, headSha: string): string {
+  return `ci:${String(checkRunId)}:${String(headSha).trim()}`;
+}
+
+/**
+ * The source-qualified key of an operator-note evidence item (issue #573):
+ * `note:<sha256(normalized text)>`.
+ */
+export function operatorNoteEvidenceKey(text: string): string {
+  const hash = createHash('sha256')
+    .update(normaliseOperatorNoteText(text), 'utf8')
+    .digest('hex');
+  return `note:${hash}`;
+}
+
+/**
  * The keys of a list of feedback items, de-duplicated, in insertion order.
  */
 export function feedbackKeysOf(comments: readonly PrFeedbackLike[]): string[] {
@@ -234,4 +266,99 @@ export function classifyPrFeedback(
 export function actionableReviewFeedback<T extends PrFeedbackLike>(comments: readonly T[]): T[] {
   const selected = new Set<PrFeedbackLike>(classifyPrFeedback(comments).actionable);
   return comments.filter((comment) => selected.has(comment));
+}
+
+/** The minimal Critique comment shape the feedback filter inspects (issue #601). */
+export interface CritiqueFeedbackLike {
+  readonly author?: string;
+  readonly body?: string;
+  readonly severity?: string;
+  readonly category?: string;
+}
+
+/** Whether a PR comment is authored by / carries the Critique review marker. */
+export function isCritiqueReviewComment(comment: CritiqueFeedbackLike): boolean {
+  const author = typeof comment.author === 'string' ? comment.author.toLowerCase() : '';
+  if (author.includes('critique')) {
+    return true;
+  }
+  const body = typeof comment.body === 'string' ? comment.body.toLowerCase() : '';
+  return (
+    body.includes('critique ai') ||
+    body.includes('powered by critique') ||
+    body.includes('critique review')
+  );
+}
+
+/**
+ * The normalized severity of a Critique finding: explicit severity, then the
+ * legacy category mapping, then a leading markdown/bracket severity marker.
+ */
+export function critiqueSeverityOfComment(comment: CritiqueFeedbackLike): string | null {
+  if (typeof comment.severity === 'string' && comment.severity.trim().length > 0) {
+    return comment.severity.trim().toLowerCase();
+  }
+  const category =
+    typeof comment.category === 'string' ? comment.category.trim().toLowerCase() : '';
+  if (category === 'error') return 'error';
+  if (category === 'suggestion') return 'suggestion';
+  if (category === 'warning') return 'warning';
+  if (category === 'critical') return 'critical';
+  if (category === 'nit') return 'nit';
+  if (category === 'info' || category === 'question' || category === 'general') {
+    return 'info';
+  }
+  const body = typeof comment.body === 'string' ? comment.body.trim() : '';
+  if (!body) {
+    return null;
+  }
+  const marker = body
+    .replace(/^[^A-Za-z0-9]+/, '')
+    .match(/^(critical|error|warning|suggestion|info|nit|question)\b/i);
+  return marker ? marker[1].toLowerCase() : null;
+}
+
+export interface CritiqueEvidencePartition {
+  readonly actionable: readonly TriageEvidence[];
+  readonly skipped: readonly TriageEvidence[];
+}
+
+/**
+ * Partitions detected TRIAGE evidence for AWAIT_CI (issue #601): only
+ * Critique-sourced PR comments at warning or higher are actionable; Critique
+ * suggestion/info/nit/question/general findings are skipped. Non-Critique
+ * evidence (human comments, ci-check, operator-note) is always actionable.
+ */
+export function partitionCritiqueEvidence(
+  evidence: readonly TriageEvidence[]
+): CritiqueEvidencePartition {
+  const actionable: TriageEvidence[] = [];
+  const skipped: TriageEvidence[] = [];
+  for (const item of Array.isArray(evidence) ? evidence : []) {
+    if (!item || item.source !== 'pr-comment') {
+      actionable.push(item);
+      continue;
+    }
+    const meta = (item.meta ?? {}) as Record<string, unknown>;
+    if (meta.critiqueSource !== true) {
+      actionable.push(item);
+      continue;
+    }
+    const severity =
+      typeof meta.severity === 'string' && meta.severity.trim().length > 0
+        ? meta.severity.trim().toLowerCase()
+        : typeof meta.category === 'string' && meta.category.trim().length > 0
+          ? critiqueSeverityOfComment({ category: meta.category })
+          : null;
+    if (severity !== null && isIgnoredCritiqueSeverity(severity)) {
+      skipped.push(item);
+      continue;
+    }
+    if (severity === null || isActionableCritiqueSeverity(severity)) {
+      actionable.push(item);
+    } else {
+      skipped.push(item);
+    }
+  }
+  return { actionable, skipped };
 }

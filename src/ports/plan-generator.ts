@@ -5,6 +5,8 @@
  * and execution log maintenance.
  */
 
+import type { EtherSandboxEvidence, IngestSourceRecord, StageTokenUsageSerialized, TokenSavingsSummary } from '../domain';
+
 export interface ScaffoldParams {
   readonly projectRoot?: string;
   readonly issue?: number | string | null;
@@ -84,6 +86,22 @@ export interface SummaryPlanRevision {
   readonly note: string | null;
 }
 
+export interface AbortTeardownMetrics {
+  readonly processesTerminated?: number;
+  readonly terminatedProcessesCount?: number;
+  readonly indexLockRemoved?: boolean;
+  readonly containersTerminated?: number;
+  readonly worktreesQuarantined?: number;
+  readonly worktreesQuarantineFailed?: number;
+  readonly worktreesQuarantineSkipped?: number;
+  /** Ether cleanup counters (issue #608). */
+  readonly removedSandboxes?: number;
+  readonly removedNetworks?: number;
+  readonly removedResources?: Readonly<Record<string, number>>;
+  readonly etherCleanupStatus?: string;
+  readonly etherCleanupOk?: boolean;
+}
+
 export interface SummaryUpdateData {
   readonly stage?: string;
   readonly status?: string;
@@ -121,6 +139,8 @@ export interface SummaryUpdateData {
   };
   readonly buildStatus?: string;
   readonly testsStatus?: string;
+  /** The CI watch outcome (issue #575). Tri-state: undefined leaves untouched. */
+  readonly ciStatus?: string | null;
   readonly reviewNote?: string;
   /**
    * ONE review note PER ROUND (issue #284, AC6; re-scoped by issue #376, AC17).
@@ -204,9 +224,23 @@ export interface SummaryUpdateData {
     readonly stage: string;
     readonly subagent?: string;
     readonly filesTouched?: readonly string[];
-    readonly teardownMetrics?: Record<string, unknown> | string;
+    readonly teardownMetrics?: AbortTeardownMetrics | string;
     readonly reason?: string;
   };
+  /** Additive Ether sandbox evidence line (issue #608). */
+  readonly sandboxEvidence?: EtherSandboxEvidence | null;
+  /**
+   * Per-stage token usage (issue #604). Tri-state: `undefined` leaves the
+   * token sections untouched, `[]` (or `tokenSavings: null`) removes them, and
+   * a non-empty list replaces them.
+   */
+  readonly tokenLedger?: readonly StageTokenUsageSerialized[];
+  readonly tokenSavings?: TokenSavingsSummary | null;
+  /**
+   * Per-source ingest records (issue #609). Tri-state: `undefined` leaves
+   * `## Ingest Sources` untouched, `[]` removes it, non-empty replaces it.
+   */
+  readonly ingestSources?: readonly IngestSourceRecord[];
 }
 
 export interface GeneratePlanOptions {
@@ -316,6 +350,52 @@ export interface PlanGeneratorPort {
    * Resolves the target plan directory and plan specification file.
    */
   resolvePlanFile(options: ResolvePlanOptions): ResolvedPlanLocation | null;
+
+  /**
+   * Resolves the existing summary log path for a task's plan directory
+   * (issue #604). Optional so existing doubles stay source-compatible.
+   */
+  resolveSummaryPath?(options: ResolvePlanOptions): string | null;
+
+  /**
+   * Resolves the digest path for one ingest source inside the canonical plan
+   * directory (issue #609). Optional so existing test doubles remain
+   * source-compatible.
+   */
+  resolveIngestDigestPath?(
+    options: ResolvePlanOptions & { readonly sourceName: string; readonly title?: string | null }
+  ): { readonly planDir: string; readonly path: string; readonly title: string } | null;
+
+  /**
+   * Writes one ingest source's distilled markdown digest into the canonical
+   * plan directory (issue #609), overwriting on re-record.
+   */
+  writeIngestDigest?(
+    options: ResolvePlanOptions & {
+      readonly sourceName: string;
+      readonly title?: string | null;
+      readonly content: string;
+    }
+  ): { readonly planDir: string; readonly path: string; readonly created: boolean } | null;
+
+  /**
+   * Resolves the persisted INTERVIEW spec.md path inside the canonical plan
+   * directory (issue #610). Optional so existing test doubles stay compatible.
+   */
+  resolveSpecPath?(options: ResolvePlanOptions): { readonly planDir: string; readonly path: string } | null;
+
+  /**
+   * Writes the INTERVIEW spec.md into the canonical plan directory (issue #610).
+   */
+  writeSpecDocument?(
+    options: ResolvePlanOptions & { readonly content: string }
+  ): { readonly planDir: string; readonly path: string; readonly created: boolean } | null;
+
+  /**
+   * Replaces a plan document's content in place (issue #610). Optional so
+   * existing test doubles stay compatible.
+   */
+  writePlanDocument?(planPath: string, content: string): boolean;
 
   /**
    * Reads the plan document content from disk.

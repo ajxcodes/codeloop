@@ -1,22 +1,25 @@
 import { resolveCommandContext } from '../scope';
 import { readPersistedGatePause, synthesiseHumanGatePause, lastHistoryTimestamp } from '../gate-pause';
-import { describeWorktreeTruth, formatStaleWorktreeNote, redactStaleWorktreeArtifacts, buildResumeJsonPayload, renderAbortDryRun, renderAbortQuarantine, printSuppliedPlanSummary, printPlanScaffoldSummary } from '../renderers';
+import { describeWorktreeTruth, formatStaleWorktreeNote, redactStaleWorktreeArtifacts, buildResumeJsonPayload, renderAbortDryRun, renderAbortQuarantine, printSuppliedPlanSummary, printPlanScaffoldSummary, renderEtherPreflight } from '../renderers';
 import { RESUME_COMMAND } from '../parsing';
 import { formatStageBadge } from '../formatting';
 import { persistedHaltExitCode, lifecycleHaltExitCode } from '../runtime-guards';
-import { InitProjectUseCase, GetNextActionUseCase, DetectImplementationDiffUseCase, ResetPipelineUseCase, ResumePipelineUseCase, HaltPipelineUseCase, AbortPipelineUseCase, TransitionStageUseCase } from '../../../application';
-import { FileProjectScaffolder, FileGateReportRepository, FileWorkspaceMutationProbe, FileSourceReader } from '../../../infrastructure';
-import { EXIT_CODE_SUCCESS, GATE_CIRCUIT_BREAKER, EXIT_CODE_FAILURE, EXIT_CODE_QUOTA_EXHAUSTED, QUOTA_RESUME_COMMAND, STAGES, StageName, MODE_STANDARD, GATE_APPROVAL, STAGE_APPROVAL, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_GATES_VACUOUS_STANDARD, VERDICT_SKIPPED, GATE_COMMIT, STAGE_COMMIT, STAGE_COMPLETED, MilestoneSealedError } from '../../../domain';
+import { InitProjectUseCase, ResetPipelineUseCase, ResumePipelineUseCase, HaltPipelineUseCase, AbortPipelineUseCase, TransitionStageUseCase } from '../../../application';
+import { FileProjectScaffolder, FileGateReportRepository, FileSourceReader, FileBuildDetector } from '../../../infrastructure';
+import { buildGetNextActionUseCase } from '../next-action-factory';
+import { ensureCiPollerAfterCommand } from '../ci-poller-bootstrap';
+import { EXIT_CODE_SUCCESS, GATE_CIRCUIT_BREAKER, EXIT_CODE_FAILURE, EXIT_CODE_QUOTA_EXHAUSTED, QUOTA_RESUME_COMMAND, STAGES, STAGE_AWAIT_CI, StageName, MODE_STANDARD, GATE_APPROVAL, STAGE_APPROVAL, STAGE_INGEST, STAGE_INTERVIEW, withRecordedPauseHint, NOTE_DISCOVERY_PARK_AWAITING_RCA, NOTE_INGEST_PENDING, NOTE_INTERVIEW_PENDING, NOTE_GATES_VACUOUS_STANDARD, VERDICT_SKIPPED, GATE_COMMIT, STAGE_COMMIT, STAGE_COMPLETED, MilestoneSealedError, CiWatch, TriageProposal, buildSimpleView } from '../../../domain';
+import { renderSimpleViewLines, simpleViewJson } from '../simple-view';
 import { paint } from '../../color-policy';
 import type { CliCommandContext } from '../context';
 
 export async function runInitCommand(cliContext: CliCommandContext): Promise<number> {
-  const { options, commandExecutor, buildDetector, confirmationPrompt, configRepo, promptsAllowed } = cliContext;
+  const { options, commandExecutor, confirmationPrompt, configRepo, promptsAllowed } = cliContext;
 
   const workspaceDir = options.workspaceDir || process.cwd();
   const initUseCase = new InitProjectUseCase({
     commandExecutor,
-    buildDetector,
+    buildDetector: new FileBuildDetector(),
     scaffolder: new FileProjectScaffolder(),
     confirmationPrompt,
     configRepo
@@ -64,7 +67,7 @@ export async function runInitCommand(cliContext: CliCommandContext): Promise<num
 }
 
 export async function runNextCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, configRepo, planGenerator, githubGateway, worktreeManager, buildDetector, makeInferBaseBranchUseCase, critique, commandExecutor, options, lifecycleWorkspaceDir } = cliContext;
+  const { stateRepo, issueValue, options, lifecycleWorkspaceDir } = cliContext;
 
   // Issue #251 AC-251.4: a corrupt NAMED checkpoint is a rendered failure,
   // not a raw stack out of `runCli`.
@@ -74,21 +77,7 @@ export async function runNextCommand(cliContext: CliCommandContext): Promise<num
   // contradict `status` about which checkpoint is live, and the context
   // write lands in the resolved checkpoint instead of the root (#250).
   const ctx = await resolveCommandContext(stateRepo, issueValue);
-  const getNextActionUseCase = new GetNextActionUseCase(
-    ctx.repo,
-    configRepo,
-    planGenerator,
-    githubGateway,
-    undefined,
-    worktreeManager,
-    buildDetector,
-    makeInferBaseBranchUseCase(ctx.repo),
-    critique,
-    new DetectImplementationDiffUseCase(commandExecutor),
-    new FileGateReportRepository({ workspaceDir: options.workspaceDir || process.cwd() }),
-    // Issue #389: DISCOVERY's scoped-write boundary is measured, not prose.
-    new FileWorkspaceMutationProbe(commandExecutor)
-  );
+  const getNextActionUseCase = buildGetNextActionUseCase(cliContext, ctx.repo, issueValue);
   const res = await getNextActionUseCase.execute({
     configPath: options.configPath,
     issue: issueValue,
@@ -146,6 +135,25 @@ export async function runNextCommand(cliContext: CliCommandContext): Promise<num
   // they are not actionable even though none of them is a human gate.
   const actionable = persistedPause === null && res.actionType === 'subagent';
 
+  // Issue #576: the plain-language four-step view. Built from the directive's
+  // authoritative actionType plus the checkpoint facts. The use case has
+  // already run, so all existing side effects and --dry-run behaviour stand.
+  let simpleView: ReturnType<typeof buildSimpleView> | null = null;
+  if (options.simple) {
+    const ciWatch = CiWatch.fromJSON(snapshotAfter?.ciWatch);
+    const pendingProposalVo = TriageProposal.fromJSON(snapshotAfter?.triageProposal);
+    const pending =
+      pendingProposalVo && pendingProposalVo.approvedBy === null ? pendingProposalVo : null;
+    simpleView = buildSimpleView({
+      stage: truthful.currentStage,
+      mode: snapshotAfter?.mode ?? null,
+      pausedAtGate: snapshotAfter?.pausedAtGate ?? null,
+      ciWatchStatus: ciWatch?.status ?? null,
+      hasPendingTriageProposal: pending !== null,
+      actionType: res.actionType
+    });
+  }
+
   if (options.json) {
     // Machine-readable output stays a single JSON document: the pause travels as
     // data, never as prose on stdout. `actionable` is the single boolean a harness
@@ -163,7 +171,8 @@ export async function runNextCommand(cliContext: CliCommandContext): Promise<num
           worktreeStale: worktreeTruth.stalePath !== null,
           staleWorktreePath: worktreeTruth.stalePath,
           actionable,
-          pause
+          pause,
+          ...(simpleView ? { simple: simpleViewJson(simpleView) } : {})
         },
         null,
         2
@@ -193,6 +202,18 @@ export async function runNextCommand(cliContext: CliCommandContext): Promise<num
     return EXIT_CODE_SUCCESS;
   }
 
+  if (simpleView) {
+    if (worktreeTruth.stalePath) {
+      console.error(`⚠ ${worktreeTruth.stalePath}: ${staleRemediation}`);
+    }
+    console.log('\n=== CodeLoop: Next ===');
+    for (const line of renderSimpleViewLines(simpleView)) {
+      console.log(line);
+    }
+    console.log('');
+    return EXIT_CODE_SUCCESS;
+  }
+
   console.log('\n=== CodeLoop: Next Subagent Directive ===');
   if (pausedAtBreakerGate) {
     console.log(`Status       : 🛑 ${GATE_CIRCUIT_BREAKER} — ${truthful.humanSummary}`);
@@ -217,6 +238,12 @@ export async function runNextCommand(cliContext: CliCommandContext): Promise<num
   }
   console.log(`Description   : ${truthful.description}`);
   console.log(`Summary       : ${truthful.humanSummary}`);
+  if (truthful.actionType === 'wait' && typeof truthful.retryAfterSeconds === 'number') {
+    console.log(`Retry After   : ${truthful.retryAfterSeconds}s`);
+  }
+  if (truthful.warning) {
+    console.log(`Warning       : ${truthful.warning}`);
+  }
   // Issue #389: a measured write outside the stage's scope must be visible
   // in the human-readable directive, not only in `--json`.
   if (truthful.stageFindings && truthful.stageFindings.length > 0) {
@@ -446,7 +473,7 @@ export async function runHaltCommand(cliContext: CliCommandContext): Promise<num
 }
 
 export async function runAbortCommand(cliContext: CliCommandContext): Promise<number> {
-  const { stateRepo, issueValue, commandExecutor, worktreeManager, planGenerator, options } = cliContext;
+  const { stateRepo, issueValue, commandExecutor, worktreeManager, planGenerator, options, etherSandboxService, config, lifecycleWorkspaceDir } = cliContext;
 
   console.log('\n🛑 CodeLoop: Initiating Emergency Abort Protocol...');
   // The teardown must run even when the checkpoint is UNREADABLE: a corrupt
@@ -473,12 +500,14 @@ export async function runAbortCommand(cliContext: CliCommandContext): Promise<nu
   });
 
   const abortResult = await abortUseCase.execute({
-    workspaceDir: options.workspaceDir,
+    workspaceDir: lifecycleWorkspaceDir,
     issue: issueValue,
     force: options.force,
     quarantine: options.quarantine,
     noQuarantine: options.noQuarantine,
-    dryRun: options.dryRun
+    dryRun: options.dryRun,
+    etherSandboxService,
+    config
   });
 
   if (abortResult.dryRun) {
@@ -500,7 +529,7 @@ export async function runAbortCommand(cliContext: CliCommandContext): Promise<nu
 }
 
 export async function runTransitionCommand(cliContext: CliCommandContext): Promise<number> {
-  const { options, stateRepo, issueValue, worktreeManager, makeInferBaseBranchUseCase, planGenerator, commandExecutor } = cliContext;
+  const { options, stateRepo, issueValue, worktreeManager, makeInferBaseBranchUseCase, planGenerator, commandExecutor, stateRoot, lifecycleWorkspaceDir } = cliContext;
 
   if (!options.stageArg) {
     console.error('Error: Please specify target stage. Example: codeloop transition PLAN');
@@ -518,7 +547,7 @@ export async function runTransitionCommand(cliContext: CliCommandContext): Promi
       makeInferBaseBranchUseCase(ctx.repo),
       planGenerator,
       new FileGateReportRepository({
-        workspaceDir: options.workspaceDir || process.cwd(),
+        workspaceDir: stateRoot,
         issue: issueValue ?? null
       }),
       commandExecutor,
@@ -532,7 +561,12 @@ export async function runTransitionCommand(cliContext: CliCommandContext): Promi
       baseBranch: options.baseBranch,
       issue: issueValue,
       title: options.title,
-      workspaceDir: options.workspaceDir
+      workspaceDir: lifecycleWorkspaceDir,
+      skipInterview: options.skipInterview
+    });
+    await ensureCiPollerAfterCommand(cliContext, ctx.repo, issueValue ?? ctx.issue, {
+      dryRun: options.dryRun,
+      configPath: options.configPath
     });
     console.log(
       `${options.dryRun ? '[dry-run] ' : '✓ '}Transitioned to ${formatStageBadge(options.stageArg)}`
@@ -545,7 +579,7 @@ export async function runTransitionCommand(cliContext: CliCommandContext): Promi
 }
 
 export async function runDefaultCommand(cliContext: CliCommandContext): Promise<number> {
-  const { command, stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed } = cliContext;
+  const { command, stateRepo, issueValue, makeLifecycleUseCase, lifecycleWorkspaceDir, options, promptsAllowed, cleanRoomPolicy } = cliContext;
 
   if (command !== null) {
     console.error(`Error: Unknown command "${command}". Run "codeloop --help" for available commands.\n`);
@@ -577,12 +611,32 @@ export async function runDefaultCommand(cliContext: CliCommandContext): Promise<
       dryRun: options.dryRun,
       configPath: options.configPath,
       skipDiscovery: options.skipDiscovery,
+      skipInterview: options.skipInterview,
       worktree: options.noWorktree ? false : true,
       noSync: options.noSync,
+      noIngest: options.noIngest,
       baseBranch: options.baseBranch || undefined,
       planPath: options.planPath,
-      planDir: options.planDir
+      planDir: options.planDir,
+      cleanRoom: cleanRoomPolicy
     });
+    renderEtherPreflight(result.sandboxPreflight);
+    if (!options.dryRun && result.currentStage === STAGE_AWAIT_CI) {
+      await ensureCiPollerAfterCommand(cliContext, ctx.repo, issueValue ?? ctx.issue, {
+        dryRun: options.dryRun,
+        configPath: options.configPath
+      });
+    }
+
+    if (result.currentStage === STAGE_INGEST) {
+      console.log(`\n${NOTE_INGEST_PENDING}\n`);
+      return EXIT_CODE_SUCCESS;
+    }
+
+    if (result.currentStage === STAGE_INTERVIEW) {
+      console.log(`\n${NOTE_INTERVIEW_PENDING}\n`);
+      return EXIT_CODE_SUCCESS;
+    }
 
     if (result.pausedAtGate === GATE_APPROVAL) {
       const suppliedPlanPath = result.planResult?.suppliedPlanPath ?? null;

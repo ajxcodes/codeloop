@@ -1,4 +1,6 @@
-import type { PreFlightCheckResult } from '../../domain';
+import type { PreFlightCheckResult, EtherPreflightSummary, CleanRoomPolicy } from '../../domain';
+import type { EtherSandboxService } from '../ether-sandbox-service';
+import type { VisualParityService } from '../visual-parity-service';
 import { ExecutionMode, GateCommandDefinition, StageName, StateMachine, GATE_APPROVAL, GATE_COMMIT, GATE_TRIAGE, GATE_CIRCUIT_BREAKER, WorktreeDescriptor } from '../../domain';
 import { StartPlanningResult, StartPlanningUseCase } from '../start-planning';
 import { StartImplementationResult, StartImplementationUseCase } from '../start-implementation';
@@ -80,6 +82,16 @@ export interface RunLifecycleParams {
    * really have an effect.
    */
   readonly noSync?: boolean;
+  /** Explicit opt-out of configured inbound ingest (issue #609). */
+  readonly noIngest?: boolean;
+  /** Explicit opt-out of the INTERVIEW gate (issue #610). */
+  readonly skipInterview?: boolean;
+  /**
+   * Per-task clean-room input restriction policy (issue #614). Persisted to
+   * the checkpoint and ledger by `RunLifecycleUseCase.execute` before mode
+   * dispatch; absent means no policy.
+   */
+  readonly cleanRoom?: CleanRoomPolicy | null;
   readonly onProgress?: (message: string) => void;
 }
 
@@ -153,6 +165,8 @@ export interface RunLifecycleResult {
    * "attempt N, still blank" instead of repeating the same text.
    */
   readonly implementationPlanParkCount?: number;
+  /** Optional additive Ether pre-flight diagnostics (issue #608). */
+  readonly sandboxPreflight?: EtherPreflightSummary;
 }
 
 export interface RunLifecycleDependencies {
@@ -192,6 +206,10 @@ export interface RunLifecycleDependencies {
    * dispatched gate files.
    */
   readonly gateReportRepo?: GateReportRepositoryPort;
+  /** Thin Ether sandbox provider integration (issue #608). */
+  readonly etherSandboxService?: EtherSandboxService;
+  /** Optional visual-parity check (issue #613). */
+  readonly visualParityService?: VisualParityService;
 }
 
 /**

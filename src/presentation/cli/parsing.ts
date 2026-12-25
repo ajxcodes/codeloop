@@ -1,5 +1,9 @@
 import { ParsedCliArgs, CliOptions } from './types';
-import { CLI_VERSION, ROOT_BUILD_PROHIBITION_SENTENCE, BASELINE_COMMAND_CWD_CONTRACT, formatTriageActionList, formatTriageActionSideEffects, FLAG_REFUTE, PLAN_DEVIATION_EXAMPLE, PLAN_DEVIATION_PROSE_LABELS, TOKEN_TEST_METRICS, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_VERDICT_FILE, FLAG_REVIEW_OUTPUT, FLAG_VERDICT_STDIN, FLAG_CRITIQUE_REPORT, CRITIQUE_REPORT_STDIN, FLAG_REPORT_FILE, FLAG_REPORT_STDIN, FLAG_DEVIATION_FILE, FLAG_DEVIATION_STDIN, FLAG_ACK, FLAG_REASON, REGEX_POSITIONAL_ISSUE_ID } from '../../domain';
+import { consumeInterviewFlag } from './interview-flags';
+import { consumeModeFlag } from './mode-flags';
+import { consumeCleanRoomFlag } from './clean-room-flags';
+import { consumeIngestFlag } from './ingest-flags';
+import { CLI_VERSION, ROOT_BUILD_PROHIBITION_SENTENCE, BASELINE_COMMAND_CWD_CONTRACT, formatTriageActionList, formatTriageActionSideEffects, FLAG_REFUTE, PLAN_DEVIATION_EXAMPLE, PLAN_DEVIATION_PROSE_LABELS, TOKEN_TEST_METRICS, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_VERDICT_FILE, FLAG_REVIEW_OUTPUT, FLAG_VERDICT_STDIN, FLAG_CRITIQUE_REPORT, CRITIQUE_REPORT_STDIN, FLAG_REPORT_FILE, FLAG_REPORT_STDIN, FLAG_DEVIATION_FILE, FLAG_DEVIATION_STDIN, FLAG_ACK, FLAG_REASON, FLAG_USAGE_FILE, REGEX_POSITIONAL_ISSUE_ID, COMMAND_LEASE, LEASE_SUBCOMMAND_STATUS, COMMAND_ETHER, COMMAND_SWARM, COMMAND_AWAIT_CI } from '../../domain';
 
 /**
  * Command that clears a persisted gate pause (issue #218 AC4).
@@ -50,6 +54,13 @@ Operational Modes:
   commit             Draft Conventional Commit and prompt for interactive human approval
   release [branch]   Generate Milestone Release PR from phase collector to main with SemVer label (creates the release:<bump> label when missing; --dry-run validates it)
   sync               Fast-forward collector branch and process EVERY merged PR to auto-close issues
+  phase [subcommand] First-class phase orchestration (issue #593): init | status | next | prompt | merge | sync | release | merge-release | verify-release | post-release | record-check | reset | resume
+                       init <definition> validates a tracked phase definition (.codeloop/phases/<id>.json or .json path) and collector/base/milestone/order, then creates a phase checkpoint.
+                       status <phaseId> reports phase step/issues/PR/release/smoke/stop state (--json emits one document; read-only).
+                       next <phaseId> [--json] [--dry-run] returns a truthful, resumable phase directive (start/resume issue, await checks, merge, sync, release, verify, post-release, complete, blocked/human_gate).
+                       prompt <definition> renders one deterministic orchestrator prompt from the definition plus the shared invariant template; --out <path> is the only way to write it (--out + --dry-run writes nothing).
+                       Mechanical commands are idempotent and honor --dry-run: merge, sync, release, merge-release, verify-release, post-release, record-check, reset, resume.
+  swarm <milestone>  Concurrent multi-issue swarm coordinator (issue #612): resolves a milestone's dependency-ready issues, leases them, provisions isolated worktrees/checkpoints, aggregates the fleet token budget and appends schema-v1 events to .codeloop/swarm.events.jsonl. Equivalent alias: phase run <phaseId>; supports --mode serial|swarm|hybrid, --dry-run and --json.
   migrate-issue      Migrate issues across repositories: copy title/body/comments with attribution, map/filter labels, assign a destination milestone, and close the source with a back-link. Idempotent: a re-run skips an issue whose marker already exists in the destination. --dry-run prints the plan and writes nothing.
 
 Pipeline Management:
@@ -61,7 +72,9 @@ Pipeline Management:
   config             Display active configuration and model routing table
   models             List available Gemini models and mapped Antigravity tiers
   prompt [role]      Inspect subagent definition, whitelist, and system prompt (planner|discovery|implementer|gate|reviewer|triage)
-  reset              Reset .agyloop/state.json checkpoint (supports --issue <id> and --all)
+  reset              Reset .agyloop/state.json checkpoint (supports --issue <id> and --all); appends a RESET event to the event ledger
+  verify             Verify the append-only hash-chained event ledger (all scopes, or --issue <id>); exits non-zero naming the first bad seq
+  rebuild-state      Rebuild the checkpoint cache from the event ledger (supports --issue <id> and --dry-run)
   resume             Clear a persisted gate pause (CIRCUIT_BREAKER, APPROVAL, COMMIT, TRIAGE) and checkpoint the wait time
   halt --reason quota [--retry-after <s>]  Record provider quota halt (429) and checkpoint at CIRCUIT_BREAKER (exits 2)
   abort              Emergency Stop: halts subagents, clears locks, quarantines worktrees, stops sandboxes
@@ -71,11 +84,21 @@ Pipeline Management:
       Legacy {COMPLETED, pausedAtGate: COMMIT} checkpoints: 'transition' cleanses the stale pause when it reopens the run; 'implement' fails first at the plan gate and leaves it in place.
   worktree [cmd]     Manage isolated git worktrees (list | clean | prune | remove <id>)
   critique [cmd]     Manage Critique CLI installation (status | install | update)
+  ether [cmd]        Manage the Ether sandbox provider (status | install | update); pins Ether >= 0.1.5
   opencode [cmd]     Manage OpenCode integration assets (install: skill + /codeloop command)
   triage [action]    Triage PR review comments and route pipeline (${formatTriageActionList('|')}); ${formatTriageActionSideEffects()}
+  triage propose     Propose a triage disposition at TRIAGE without transitioning: requires --action <action> and optional --notes "<text>" (-m fallback; required for dismiss); a human then approves
+  triage approve     Apply the recorded triage proposal once as human approval and clear it; refuses when stale, missing or not at TRIAGE (subagents are blocked; run after operator confirmation)
+  triage --feedback <text> Record an operator free-text note (note:<sha256> dedup; opens TRIAGE from COMPLETED) at COMPLETED, AWAIT_CI or TRIAGE with an OPEN PR; refused pointing to plan deviation at other stages (root/operator only)
   review            Record an AI Reviewer Subagent's verdict (--verdict-file <path> | --review-output <text> | --verdict-stdin | --critique-report <path|-> | ${FLAG_REFUTE} <path>:<line>[#<severity>]=<reason>); with no verdict it runs the critique-based review
   gate-report       File a dispatched Quality Gate Subagent's GATE_REPORT_JSON evidence block (--report-file <path|-> | --report-stdin); 'transition REVIEW' ingests it
   deviation         File a dispatched implementer's PLAN_DEVIATION block (--deviation-file <path|-> | --deviation-stdin), acknowledge one (--ack <id> --reason <text>), or list them; 'transition REVIEW' refuses while one is unacknowledged
+  usage             Record per-stage provider token usage (--usage-file <path|->) into the task checkpoint and Summary.md, and enforce the token-budget circuit breaker; supports --json and --dry-run
+  ingest             File a per-source INGEST result (--ingest-source <name> --ingest-status COMPLETED|FAILED|SKIPPED --digest-file <path|-> [--reason <text>] [--usage-file <path|->]) into the task checkpoint and Summary.md at INGEST; with no --ingest-source, list reconciled source statuses (--json); supports --dry-run
+  interview          Record INTERVIEW spec answers (--answers-file <path> | --answers-stdin) into artifacts/plans/<issue>-<slug>/spec.md and advance to PLAN, or --skip-interview to bypass the gate; supports --json and --dry-run
+  lease [cmd]       Inspect or renew the active stage dispatch lease (status | heartbeat); status is read-only, heartbeat renews an unexpired lease (never an expired one)
+  await-ci [cmd]    Observe the AWAIT_CI CI/Critique polling job (status | tick | poll); observation-only and idempotent, atomic lock + heartbeat lease, bounded ci.timeoutSeconds stop, and Critique unavailable/non-success outcomes are named explicitly
+  mcp                Serve the stdio MCP server (codeloop mcp; newline-delimited JSON-RPC 2.0 on stdin/stdout; tools: next, status, branch-info, triage-list, gate-report, review, deviation; the child CLI inherits AGY_SUBAGENT guardrails)
         Accepted shape for --deviation-file / --deviation-stdin (one block per changed literal):
 ${PLAN_DEVIATION_EXAMPLE}
         ${PLAN_DEVIATION_PROSE_LABELS} are also accepted. Filing is legal at IMPLEMENT, QUALITY_GATE, REVIEW and COMMIT; 'transition REVIEW' and \`codeloop commit\` refuse while one is unacknowledged.
@@ -87,6 +110,9 @@ Operational Flags:
       --step         Pause compound execution after quality gates (before AI review)
   -y, --yes          Skip interactive confirmation prompt (auto-approve commit)
   -m, --message <msg> Explicit conventional commit message override; for 'triage dismiss' the dismissal notes — required, since a dismissal without them is refused and writes nothing
+      --feedback <text> Operator free-text triage note (codeloop triage --feedback; COMPLETED, AWAIT_CI or TRIAGE with OPEN PR; note: key dedup)
+      --action <action> Triage disposition action to propose (codeloop triage propose --action <action>)
+      --notes <text> Reason/notes for a proposed triage disposition (codeloop triage propose; -m fallback)
       --message-file <path> Read commit message from file
       --verdict-file <path> Read an AI Reviewer Subagent's verdict block from a file (codeloop review)
       --review-output <text> Pass an AI Reviewer Subagent's verdict block inline (codeloop review)
@@ -114,11 +140,25 @@ Operational Flags:
       --worktree     Enable git worktree isolation for task execution (default: true)
       --no-worktree  Disable worktree isolation and execute directly in root workspace
       --no-sync      Skip the automatic collector sync before implementation or planning
+      --no-ingest    Skip the configured inbound INGEST stage (plan, implement, yolo, default); preserves INITIALIZED -> DISCOVERY/PLAN
+      --clean-room   Enable clean-room input restriction policy for reimplementation tasks (plan, implement, yolo, default)
+      --clean-room-allow <path>  Allowed input path/glob (repeatable; requires --clean-room)
+      --clean-room-forbid <path> Forbidden reference path/glob (repeatable; requires --clean-room)
+      --ingest-source <name>  Ingest source name to file a result for (codeloop ingest)
+      --ingest-status <status>  Ingest status: COMPLETED | FAILED | SKIPPED (codeloop ingest)
+      --digest-file <path|->  Read the distilled digest from a file, or '-' for stdin (codeloop ingest, COMPLETED only)
+      --skip-interview  Explicit opt-in: bypass the INTERVIEW spec gate (plan, yolo, default)
+      --answers-file <path|->  Read INTERVIEW answers JSON from a file, or '-' for stdin (codeloop interview)
+      --answers-stdin  Read INTERVIEW answers JSON from stdin (codeloop interview)
       --keep-worktree Keep git worktree after commit completion (prevent auto-teardown)
       --subagents    Prune external Antigravity subagent worktrees (used with worktree prune/clean)
       --all          Include/prune all worktrees (used with worktree list/prune/clean)
       --prune-stale  Clear the checkpoint descriptor of a worktree whose directory no longer exists (used with worktree remove <id>)
-      --json         Machine-readable JSON (supported by: init, next, branch-info, status, resume, halt, critique status, triage, review, gate-report, deviation)
+      --json         Machine-readable JSON (supported by: init, next, branch-info, status, resume, halt, usage, ingest, lease status, lease heartbeat, critique status, ether status, triage, review, gate-report, deviation, await-ci status, await-ci tick, phase status, phase next, phase run, swarm)
+      --mode <mode>  Execution mode override for swarm / phase run (serial | swarm | hybrid)
+      --out <path>   Explicit output file path (only supported by phase prompt; without it the prompt goes to stdout; --dry-run writes nothing)
+      --usage-file <path|->  Read a per-stage token usage JSON payload from a file (or '-' for stdin) (codeloop usage, codeloop ingest)
+      --simple       Plain-language 4-step view (Step / Status / Flag; status and next)
       --base-branch <branch> Override base branch for worktree or milestone release
       --refresh      Force refresh of discovered Gemini models or milestone release PR
       --dry-run      Simulate execution without modifying state (mutating commands only; read-only commands refuse it — see the command table above)
@@ -170,6 +210,10 @@ Examples:
   codeloop critique status               Inspect critique resolution, installed version, and update status
   codeloop critique install              Install latest critique CLI into user data directory
   codeloop critique update               Update critique CLI to latest release
+  codeloop ether status                  Inspect Ether binary resolution, version, doctor health, and warnings
+  codeloop ether install                 Install Ether >= 0.1.5 into the managed user data directory (checksum-verified)
+  codeloop ether update                  Update the managed Ether binary to the latest release (>= 0.1.5)
+  codeloop ether install --dry-run       Preview the managed install target without writing anything
   codeloop release phase/1-bridge-arch   Generate milestone release PR to main with SemVer label
   codeloop release --dry-run             Preview calculated SemVer bump and compiled changelog
   codeloop yolo                          Unattended fast-path (auto-approves plan gate, runs gates and review)
@@ -181,7 +225,6 @@ Examples:
   codeloop worktree prune                Prune dangling worktrees and lock metadata
 `);
 }
-
 export function parseArguments(args: readonly string[]): ParsedCliArgs {
   let command: string | null = null;
   const options: CliOptions = {
@@ -202,9 +245,21 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     staged: false,
     worktree: true,
     noWorktree: false,
+    noIngest: false,
+    skipInterview: false,
+    answersFile: null,
+    answersFileRequested: false,
+    answersStdin: false,
+    ingestSource: null,
+    ingestSourceRequested: false,
+    ingestStatus: null,
+    ingestStatusRequested: false,
+    digestFile: null,
+    digestFileRequested: false,
     noSync: false,
     keepWorktree: false,
     json: false,
+    simple: false,
     baseBranch: null,
     phaseBranch: null,
     worktreeSubcommand: null,
@@ -213,7 +268,10 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     subagents: false,
     all: false,
     critiqueSubcommand: null,
+    etherSubcommand: null,
     opencodeSubcommand: null,
+    leaseSubcommand: null,
+    awaitCiSubcommand: null,
     model: null,
     force: false,
     triageAction: null,
@@ -260,19 +318,44 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
     migrationKeepSource: false,
     migrationPlansDir: null,
     migrationCreatePlanDir: false,
-    migrationValuelessFlags: []
+    migrationValuelessFlags: [],
+    feedback: null,
+    feedbackRequested: false,
+    action: null,
+    actionRequested: false,
+    notes: null,
+    notesRequested: false,
+    outPath: null,
+    outPathRequested: false,
+    usageFile: null,
+    usageFileRequested: false,
+    phaseSubcommand: null,
+    phaseArgs: [], swarmMilestone: null, mode: null, modeRequested: false,
+    cleanRoom: false,
+    cleanRoomAllowedInputs: [],
+    cleanRoomForbiddenPaths: [],
+    cleanRoomAllowRequested: false,
+    cleanRoomForbidRequested: false,
+    cleanRoomValuelessFlags: []
   };
-
   const positional: string[] = [];
   // Issue #248: the diagnostic channel for unrecognised tokens. The parser is
   // deliberately non-throwing (main() parses speculatively inside a swallowing
   // try/catch, so a throw here would be swallowed and resurface as `Fatal:` +
   // stack); the return value is the channel.
   const unknownFlags: string[] = [];
-
+  // Triage proposal and operator feedback value flags (issue #574). Valueless
+  // occurrences set Requested with null so runTriageCommand refuses loudly.
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-
+    const interviewNext = consumeInterviewFlag(args, i, arg, options);
+    if (interviewNext >= 0) { i = interviewNext; continue; }
+    const modeNext = consumeModeFlag(args, i, arg, options);
+    if (modeNext >= 0) { i = modeNext; continue; }
+    const cleanRoomNext = consumeCleanRoomFlag(args, i, arg, options);
+    if (cleanRoomNext >= 0) { i = cleanRoomNext; continue; }
+    const ingestNext = consumeIngestFlag(args, i, arg, options);
+    if (ingestNext >= 0) { i = ingestNext; continue; }
     if (arg === '--help' || arg === '-h') {
       options.help = true;
     } else if (arg === '--version' || arg === '-v') {
@@ -319,6 +402,8 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
       options.pruneStale = arg.split('=')[1] !== 'false';
     } else if (arg === '--json') {
       options.json = true;
+    } else if (arg === '--simple') {
+      options.simple = true;
     } else if (arg === '--force' || arg === '-f') {
       options.force = true;
     } else if (arg === '--quarantine') {
@@ -375,6 +460,57 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
       }
     } else if (arg.startsWith('--message-file=')) {
       options.messageFile = arg.split('=')[1] || null;
+    } else if (arg === '--feedback') {
+      options.feedbackRequested = true;
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.feedback = args[++i];
+      } else {
+        options.feedback = null;
+      }
+    } else if (arg.startsWith('--feedback=')) {
+      options.feedbackRequested = true;
+      options.feedback = arg.slice('--feedback='.length) || null;
+    } else if (arg === '--action') {
+      options.actionRequested = true;
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.action = args[++i];
+      } else {
+        options.action = null;
+      }
+    } else if (arg.startsWith('--action=')) {
+      options.actionRequested = true;
+      options.action = arg.slice('--action='.length) || null;
+    } else if (arg === '--notes') {
+      options.notesRequested = true;
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.notes = args[++i];
+      } else {
+        options.notes = null;
+      }
+    } else if (arg.startsWith('--notes=')) {
+      options.notesRequested = true;
+      options.notes = arg.slice('--notes='.length) || null;
+    } else if (arg === '--out') {
+      options.outPathRequested = true;
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        options.outPath = args[++i];
+      } else {
+        options.outPath = null;
+      }
+    } else if (arg.startsWith('--out=')) {
+      options.outPathRequested = true;
+      options.outPath = arg.slice('--out='.length) || null;
+    } else if (arg === FLAG_USAGE_FILE) {
+      // Issue #604: a literal `-` is a VALUE (stdin), never a missing value.
+      options.usageFileRequested = true;
+      if (i + 1 < args.length && (args[i + 1] === '-' || !args[i + 1].startsWith('-'))) {
+        options.usageFile = args[++i];
+      } else {
+        options.usageFile = null;
+      }
+    } else if (arg.startsWith(`${FLAG_USAGE_FILE}=`)) {
+      options.usageFileRequested = true;
+      options.usageFile = arg.split('=')[1] || null;
     } else if (arg === FLAG_PLAN_PATH) {
       // Issue #267: implemented, never silently discarded. A missing value is
       // recorded as requested-but-null so runCli can fail loudly (mirrors the
@@ -696,19 +832,15 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
       positional.push(arg);
     }
   }
-
   if (positional.length > 0) {
     let cmdIndex = 0;
-
     const match0 = positional[0].match(REGEX_POSITIONAL_ISSUE_ID);
     if (match0) {
       options.issue = match0[1];
       cmdIndex = 1;
     }
-
     if (cmdIndex < positional.length) {
       command = positional[cmdIndex];
-
       if (command === 'transition' && cmdIndex + 1 < positional.length) {
         options.stageArg = positional[cmdIndex + 1].toUpperCase();
       } else if (command === 'prompt' && cmdIndex + 1 < positional.length) {
@@ -720,10 +852,27 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
         options.phaseBranch = cmdIndex + 1 < positional.length ? positional[cmdIndex + 1] : null;
       } else if (command === 'critique') {
         options.critiqueSubcommand = cmdIndex + 1 < positional.length ? positional[cmdIndex + 1].toLowerCase() : 'status';
+      } else if (command === COMMAND_ETHER) {
+        options.etherSubcommand = cmdIndex + 1 < positional.length ? positional[cmdIndex + 1].toLowerCase() : 'status';
+      } else if (command === COMMAND_LEASE) {
+        options.leaseSubcommand =
+          cmdIndex + 1 < positional.length
+            ? positional[cmdIndex + 1].toLowerCase()
+            : LEASE_SUBCOMMAND_STATUS;
       } else if (command === 'opencode') {
         options.opencodeSubcommand = cmdIndex + 1 < positional.length ? positional[cmdIndex + 1].toLowerCase() : 'install';
       } else if (command === 'triage') {
         options.triageAction = cmdIndex + 1 < positional.length ? positional[cmdIndex + 1].toLowerCase() : null;
+      } else if (command === 'phase') {
+        options.phaseSubcommand =
+          cmdIndex + 1 < positional.length ? positional[cmdIndex + 1].toLowerCase() : null;
+        options.phaseArgs =
+          cmdIndex + 2 < positional.length ? positional.slice(cmdIndex + 2) : [];
+      } else if (command === COMMAND_SWARM) {
+        // Issue #612: `swarm <milestone>` never consumes a numeric milestone as --issue.
+        options.swarmMilestone = cmdIndex + 1 < positional.length ? positional.slice(cmdIndex + 1).join(' ').trim() || null : null;
+      } else if (command === COMMAND_AWAIT_CI) {
+        options.awaitCiSubcommand = cmdIndex + 1 < positional.length ? positional[cmdIndex + 1].toLowerCase() : 'status';
       } else if (cmdIndex + 1 < positional.length) {
         const matchNext = positional[cmdIndex + 1].match(REGEX_POSITIONAL_ISSUE_ID);
         if (matchNext) {
@@ -732,6 +881,5 @@ export function parseArguments(args: readonly string[]): ParsedCliArgs {
       }
     }
   }
-
   return { command, options, unknownFlags };
 }

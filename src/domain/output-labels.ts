@@ -183,3 +183,13 @@ export const LABEL_PLAN_DISPATCHES = 'Planner Dispatches' as const;
 
 /** Operator-facing label of the recorded blank-plan park count. */
 export const LABEL_PLAN_EMPTY_PARKS = 'Blank-Plan Parks' as const;
+
+/** Operator-facing labels of the CI watch / triage entry surfaces (issue #575). */
+export const LABEL_CI_WATCH = 'CI Watch' as const;
+
+export const LABEL_CI_STATUS = 'CI Status' as const;
+
+export const LABEL_TRIAGE_ENTRY = 'Triage Entry' as const;
+
+/** Operator-facing label of the optional visual-parity report block (issue #613). */
+export const LABEL_VISUAL_PARITY = 'Visual Parity' as const;

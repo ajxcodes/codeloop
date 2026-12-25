@@ -282,6 +282,12 @@ describe('CLI triage dismissal call site', () => {
     let checkpointAfter = '';
     try {
       process.chdir(tempDir);
+      fs.mkdirSync(path.join(tempDir, '.codeloop'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tempDir, '.codeloop', 'config.json'),
+        JSON.stringify({ triage: { requireApproval: 'never' } }),
+        'utf8'
+      );
       // The routing precondition requires the resolved checkpoint to be at
       // TRIAGE, and `--issue 259` binds `.agyloop/tasks/259.json` (#250).
       const tasksDir = path.join(tempDir, '.agyloop', 'tasks');

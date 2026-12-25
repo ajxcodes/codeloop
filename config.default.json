@@ -8,7 +8,8 @@
     "planner": "pro",
     "implementer": "inherit",
     "gate": "flash_lite",
-    "reviewer": "flash"
+    "reviewer": "flash",
+    "ingester": "flash"
   },
   "options": {
     "commitAfter": false,
@@ -22,6 +23,50 @@
     "maxConcurrentSubagents": 4,
     "maxWallClockDurationSeconds": 900,
     "tokenBudgetThreshold": 150000,
+    "leaseTtlSeconds": 120,
+    "maxLeaseAbandons": 3,
     "actionOnTrip": "pause_for_human"
+  },
+  "triage": {
+    "requireApproval": "always"
+  },
+  "ci": {
+    "requiredOnly": false,
+    "intervalSeconds": 30,
+    "graceSeconds": 30,
+    "timeoutSeconds": 900
+  },
+  "ingest": {
+    "enabled": false,
+    "sources": []
+  },
+  "phase": {
+    "execution": {
+      "mode": "serial",
+      "maxConcurrentIssues": 1,
+      "tokenBudget": null,
+      "onBudgetExhausted": "stop_new_dispatches",
+      "eventsFile": ".codeloop/swarm.events.jsonl",
+      "checkpointRoot": ".codeloop/swarm",
+      "waves": [],
+      "serialGroups": []
+    }
+  },
+  "sandbox": {
+    "ether": {
+      "enabled": true,
+      "required": false,
+      "minVersion": "0.1.5",
+      "gateHook": true,
+      "teardown": true,
+      "cloudSignals": true
+    }
+  },
+  "visualParity": {
+    "enabled": true,
+    "threshold": 0.98,
+    "baselineDir": "tests/visual/baseline",
+    "captureCommand": "npx playwright screenshot --full-page --viewport-size={width},{height} {url} {output}",
+    "captureTimeoutSeconds": 60
   }
 }

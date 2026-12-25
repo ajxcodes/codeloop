@@ -1,5 +1,6 @@
 import { RunLifecycleDependencies, RunLifecycleParams, RunLifecycleResult } from './types';
 import { StateRepository, ConfigRepository, PlanGeneratorPort, GitHubGateway, CommandExecutorPort, BuildDetectorPort, StandardsRepository, CritiquePort, ConfirmationPromptPort, WorktreeManagerPort } from '../../ports';
+import type { CodeLoopConfig } from '../../ports';
 import { StartPlanningUseCase } from '../start-planning';
 import { StartImplementationUseCase, StartImplementationResult } from '../start-implementation';
 import { RunQualityGateUseCase, QualityGateRunResult } from '../run-quality-gate';
@@ -25,8 +26,9 @@ import { resolveWorktree } from './worktree-policy';
 import { runCommitMode } from './modes/commit-mode';
 import { runYoloMode } from './modes/yolo-mode';
 import { runStandardMode } from './modes/standard-mode';
-import { rollbackRefusedNewCheckpoint } from './checkpoint-writes';
-import { persistCheckpoint } from './checkpoint-writes';
+import { rollbackRefusedNewCheckpoint, persistCheckpoint, applyCleanRoomPolicy } from './checkpoint-writes';
+import { assessTokenBudget, CB_BREAKER_TOKEN_BUDGET } from '../token-budget-breaker';
+import type { EtherSandboxService } from '../ether-sandbox-service';
 
 export class RunLifecycleUseCase {
   readonly stateRepo: StateRepository;
@@ -39,6 +41,7 @@ export class RunLifecycleUseCase {
   readonly critique?: CritiquePort;
   readonly confirmationPrompt?: ConfirmationPromptPort;
   readonly worktreeManager?: WorktreeManagerPort;
+  readonly etherSandboxService?: EtherSandboxService;
 
   readonly startPlanningUseCase: StartPlanningUseCase;
   readonly startImplementationUseCase: StartImplementationUseCase;
@@ -61,6 +64,7 @@ export class RunLifecycleUseCase {
     this.critique = deps.critique ?? deps.aiReviewer;
     this.confirmationPrompt = deps.confirmationPrompt;
     this.worktreeManager = deps.worktreeManager;
+    this.etherSandboxService = deps.etherSandboxService;
 
     const resolveSubagentUseCase = new ResolveSubagentUseCase(
       this.configRepo,
@@ -103,7 +107,8 @@ export class RunLifecycleUseCase {
         this.commandExecutor,
         this.buildDetector,
         resolveSubagentUseCase,
-        deps.gateReportRepo
+        deps.gateReportRepo,
+        deps.etherSandboxService, deps.visualParityService
       );
 
     this.runReviewUseCase =
@@ -145,7 +150,12 @@ export class RunLifecycleUseCase {
 
     this.runPreFlightCheckUseCase =
       deps.runPreFlightCheckUseCase ??
-      new RunPreFlightCheckUseCase(this.githubGateway, this.worktreeManager, this.stateRepo);
+      new RunPreFlightCheckUseCase(
+        this.githubGateway,
+        this.worktreeManager,
+        this.stateRepo,
+        deps.etherSandboxService
+      );
 
     this.detectImplementationDiffUseCase =
       deps.detectImplementationDiffUseCase ??
@@ -161,7 +171,7 @@ export class RunLifecycleUseCase {
       cwd: workspace
     });
 
-    const commitAfter = params.commitAfter ?? config.options.commitAfter ?? false;
+    const commitAfter = params.commitAfter ?? config.options?.commitAfter ?? false;
 
     // Auto-infer issue context if not explicitly provided
     let effectiveIssue =
@@ -241,10 +251,11 @@ export class RunLifecycleUseCase {
     const activeIssueToCheck = effectiveIssue;
     let preflightResult = undefined;
     if (activeIssueToCheck && !params.dryRun && !isFinishedStandardRun) {
+      const activePackage = this.configRepo.getActiveWorkspacePackage?.() ?? null;
       preflightResult = await this.runPreFlightCheckUseCase.execute({
-        issueNumber: activeIssueToCheck,
-        workspaceDir: workspace,
-        trackerRepo: config.migration?.trackerRepo
+        issueNumber: activeIssueToCheck, workspaceDir: workspace,
+        trackerRepo: config.migration?.trackerRepo, config,
+        workspacePackageName: activePackage?.name ?? null
       });
     }
 
@@ -314,12 +325,29 @@ export class RunLifecycleUseCase {
       }
     }
 
+    await applyCleanRoomPolicy(this, sm, params.cleanRoom, params.dryRun);
     // Advisory (never blocking) for a pause that was already persisted before this
     // run. This is the single chokepoint every mode flows through, so one check
     // covers `plan`, `implement`, `yolo`, `commit` and the default loop.
     const persistedPauseAdvisory = buildPersistedPauseAdvisory(this, sm);
-    const withAdvisory = (result: RunLifecycleResult): RunLifecycleResult =>
-      persistedPauseAdvisory ? { ...result, persistedPauseAdvisory } : result;
+    const withAdvisory = (result: RunLifecycleResult): RunLifecycleResult => {
+      let out = result;
+      if (persistedPauseAdvisory) {
+        out = { ...out, persistedPauseAdvisory };
+      }
+      if (preflightResult?.sandbox) {
+        out = { ...out, sandboxPreflight: preflightResult.sandbox };
+      }
+      return out;
+    };
+
+    // Issue #604: token-budget circuit breaker at lifecycle entry, reading the
+    // ledger already persisted in the checkpoint. Under-budget / ledger-free
+    // runs return null and every existing mode path is untouched.
+    const tokenBudgetTrip = await this.maybeTripTokenBudgetBreaker(sm, config, params);
+    if (tokenBudgetTrip) {
+      return withAdvisory(tokenBudgetTrip);
+    }
 
     // If preflight check detected resume mode with PR review comments, route to STAGE_TRIAGE.
     // The predicate lives in the one lifecycle re-entry policy so this rule and
@@ -746,6 +774,34 @@ export class RunLifecycleUseCase {
    * Returns `null` when the counter is under the limit; each mode then keeps
    * assembling its own fail-return, unchanged.
    */
+  /**
+   * Token-budget enforcement shared with `RecordTokenUsageUseCase` (issue #604).
+   *
+   * Reads cumulative measured tokens from the checkpoint ledger; strictly
+   * greater than `circuitBreakers.tokenBudgetThreshold` trips. Delegates to
+   * `handleCircuitBreakerTrip` so `abort` throws, `warn` returns a `[WARNING]`
+   * result and `pause_for_human` persists `GATE_CIRCUIT_BREAKER`.
+   */
+  async maybeTripTokenBudgetBreaker(
+    sm: StateMachine,
+    config: CodeLoopConfig,
+    params: RunLifecycleParams
+  ): Promise<RunLifecycleResult | null> {
+    const assessment = assessTokenBudget(sm.cumulativeTokens, config.circuitBreakers);
+    if (!assessment.exceeded) {
+      return null;
+    }
+    return this.handleCircuitBreakerTrip(
+      sm,
+      CB_BREAKER_TOKEN_BUDGET,
+      assessment.threshold,
+      assessment.cumulativeTokens,
+      assessment.actionOnTrip,
+      assessment.message,
+      params.dryRun
+    );
+  }
+
   async maybeTripGateBreaker(
     sm: StateMachine,
     params: RunLifecycleParams,

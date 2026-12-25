@@ -4,8 +4,13 @@
  * Implements AgentRunnerPort by dispatching subagent requests to the OpenCode CLI.
  */
 
-import { AgentRunnerPort, RunnerSubagentPayload, CommandExecutorPort } from '../ports';
-import { DEFAULT_OPENCODE_MODEL, QuotaExhaustedError, classifyQuotaExhaustion } from '../domain';
+import { AgentRunnerPort, AgentRunUsageReport, RunnerSubagentPayload, CommandExecutorPort } from '../ports';
+import {
+  DEFAULT_OPENCODE_MODEL,
+  QuotaExhaustedError,
+  classifyQuotaExhaustion,
+  parseOpenCodeUsageStdout
+} from '../domain';
 import { ProcessCommandExecutor } from './process-command-executor';
 
 export interface OpenCodeAgentRunnerOptions {
@@ -25,7 +30,9 @@ export class OpenCodeAgentRunner implements AgentRunnerPort {
     this.binaryPath = options.binaryPath || 'opencode';
   }
 
-  public async invokeSubagent(payload: RunnerSubagentPayload): Promise<void> {
+  public async invokeSubagent(
+    payload: RunnerSubagentPayload
+  ): Promise<AgentRunUsageReport | undefined> {
     let model = payload.model || this.defaultModel;
     if (model && !model.includes('/')) {
       model = `ollama/${model}`;
@@ -60,5 +67,17 @@ export class OpenCodeAgentRunner implements AgentRunnerPort {
         `OpenCode execution failed with exit code ${result.exitCode}: ${stderr || stdout}`
       );
     }
+
+    const usage = parseOpenCodeUsageStdout(result.stdout || '');
+    if (!usage) {
+      return undefined;
+    }
+    return {
+      provider: 'opencode',
+      model,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      cachedTokens: usage.cachedTokens
+    };
   }
 }

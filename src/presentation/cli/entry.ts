@@ -2,12 +2,12 @@ import { CliOptions } from './types';
 import { parseArguments, printHelp } from './parsing';
 import { renderAbortDryRun, renderAbortQuarantine } from './renderers';
 import { installStreamErrorGuards } from './runtime-guards';
-import { decideSignalDisposition, AbortPipelineUseCase, recordedWorktreePath, resolveSignalAbortMode, SIGNAL_ABORT_ENV } from '../../application';
-import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePlanGenerator } from '../../infrastructure';
-import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS } from '../../domain';
+import { decideSignalDisposition, AbortPipelineUseCase, recordedWorktreePath, resolveSignalAbortMode, SIGNAL_ABORT_ENV, EtherSandboxService } from '../../application';
+import { FileStateRepository, ProcessCommandExecutor, GitWorktreeManager, FilePlanGenerator, FileConfigRepository, CliEtherSandboxGateway, GithubEtherInstallerGateway, WorkspaceScopedConfigRepository, resolveWorkspaceScope } from '../../infrastructure';
+import { parseIssueToken, StateMachineSnapshot, COMMAND_NEXT, COMMAND_ABORT, EXIT_CODE_FAILURE, EXIT_CODE_SUCCESS, CLI_VERSION, FLAG_PLAN_PATH, FLAG_PLAN_DIR, FLAG_USAGE_FILE, FindingRefutation, NOTE_REFUTATION_REQUIRES_VALUE, ValidationError, COMMAND_TRIAGE, COMMAND_HALT, STATE_MUTATING_COMMANDS, ENV_CI_POLL_WORKER } from '../../domain';
 import * as fs from 'fs';
 import { formatPreservedTermination } from '../signal-termination';
-import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope } from '../cli-flags';
+import { validateUnknownFlags, validateCapability, validatePlanInputScope, validateRefutationScope, validateMigrationFlagScope, validateTriageFlagScope, validateSimpleFlagScope, validateOutFlagScope, validateUsageFileScope, validateIngestFlagScope, validateIngestValueFlags, validateInterviewFlagScope, validateInterviewValueFlags, validateModeFlagScope, validateCleanRoomFlagScope } from '../cli-flags';
 import * as path from 'path';
 import { createCommandContext } from './context';
 import { dispatch } from './dispatch';
@@ -74,6 +74,34 @@ function requestedMigrationFlags(options: CliOptions): string[] {
   return flags;
 }
 
+/** Triage-only flags present on this invocation (issue #574). */
+function requestedTriageFlags(options: CliOptions): string[] {
+  const flags: string[] = [];
+  if (options.feedbackRequested) flags.push('--feedback');
+  if (options.actionRequested) flags.push('--action');
+  if (options.notesRequested) flags.push('--notes');
+  return flags;
+}
+
+/** Best-effort scope resolution for signal/abort handlers; never throws. */
+function resolveSignalWorkspace(parsedOptions: CliOptions | null) {
+  try {
+    const rawRepo = new FileConfigRepository();
+    const rawConfig = rawRepo.loadConfig({
+      customPath: parsedOptions?.configPath ?? null,
+      cwd: parsedOptions?.workspaceDir || process.cwd()
+    });
+    const scope = resolveWorkspaceScope({
+      cwd: process.cwd(),
+      workspaceDir: parsedOptions?.workspaceDir ?? null,
+      config: rawConfig
+    });
+    return { rawRepo, rawConfig, scope };
+  } catch {
+    return null;
+  }
+}
+
 export async function main(): Promise<void> {
   const rawArgs = process.argv.slice(2);
   let parsedOptions: CliOptions | null = null;
@@ -96,24 +124,57 @@ export async function main(): Promise<void> {
     disposition: ReturnType<typeof decideSignalDisposition>
   ): Promise<void> => {
     try {
+      const resolved = resolveSignalWorkspace(parsedOptions);
       const stateRepo = new FileStateRepository({
-        workspaceDir: parsedOptions?.workspaceDir,
+        workspaceDir: resolved?.scope.stateRoot ?? parsedOptions?.workspaceDir,
         issue: issueValue
       });
+      const commandExecutor = new ProcessCommandExecutor();
+      let config;
+      try {
+        if (resolved) {
+          config = new WorkspaceScopedConfigRepository({
+            inner: resolved.rawRepo,
+            workspacePackage: resolved.scope.package
+          }).loadConfig({
+            customPath: parsedOptions?.configPath ?? null,
+            cwd: resolved.scope.workspaceDir
+          });
+        } else {
+          config = new FileConfigRepository().loadConfig({
+            customPath: parsedOptions?.configPath ?? null,
+            cwd: parsedOptions?.workspaceDir || process.cwd()
+          });
+        }
+      } catch {
+        config = undefined;
+      }
+      const etherSandboxService = new EtherSandboxService(
+        new CliEtherSandboxGateway({ commandExecutor }),
+        new GithubEtherInstallerGateway({ commandExecutor })
+      );
       const abortUseCase = new AbortPipelineUseCase({
         stateRepo,
-        commandExecutor: new ProcessCommandExecutor(),
-        worktreeManager: new GitWorktreeManager(),
-        planGenerator: new FilePlanGenerator()
+        commandExecutor,
+        worktreeManager: new GitWorktreeManager(commandExecutor, {
+          packageName: resolved?.scope.packageName ?? null,
+          packagePath: resolved?.scope.packagePath ?? null,
+          worktreesDir: resolved?.scope.worktreesDir ?? null
+        }),
+        planGenerator: new FilePlanGenerator({
+          packageName: resolved?.scope.plansPackage ?? null
+        })
       });
       const result = await abortUseCase.execute({
-        workspaceDir: parsedOptions?.workspaceDir,
+        workspaceDir: resolved?.scope.workspaceDir ?? parsedOptions?.workspaceDir,
         issue: issueValue,
         force: disposition.force,
         quarantine: parsedOptions?.quarantine === true,
         noQuarantine: !disposition.quarantine,
         dryRun: parsedOptions?.dryRun === true,
-        reason: disposition.reason
+        reason: disposition.reason,
+        etherSandboxService,
+        config
       });
       if (result.dryRun) {
         renderAbortDryRun(result);
@@ -137,8 +198,9 @@ export async function main(): Promise<void> {
 
     const parsedToken = parseIssueToken(parsedOptions?.issue);
     const issueValue = parsedToken.kind === 'valid' ? parsedToken.issue : undefined;
+    const resolved = resolveSignalWorkspace(parsedOptions);
     const stateRepo = new FileStateRepository({
-      workspaceDir: parsedOptions?.workspaceDir,
+      workspaceDir: resolved?.scope.stateRoot ?? parsedOptions?.workspaceDir,
       issue: issueValue
     });
 
@@ -205,10 +267,14 @@ export async function main(): Promise<void> {
     terminationSettled = runOperatorAbort(issueValue, disposition);
   };
 
-  process.on('SIGINT', () => runSignalTermination('SIGINT'));
-  process.on('SIGTERM', () => runSignalTermination('SIGTERM'));
-  if (process.platform !== 'win32') {
-    process.on('SIGUSR1', () => runSignalTermination('SIGUSR1'));
+  // Issue #601: the detached AWAIT_CI poll worker exits after its terminal
+  // outcome; signal handlers for operator abort must never run inside it.
+  if (process.env[ENV_CI_POLL_WORKER] !== '1') {
+    process.on('SIGINT', () => runSignalTermination('SIGINT'));
+    process.on('SIGTERM', () => runSignalTermination('SIGTERM'));
+    if (process.platform !== 'win32') {
+      process.on('SIGUSR1', () => runSignalTermination('SIGUSR1'));
+    }
   }
 
   try {
@@ -286,12 +352,31 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
     yolo: options.yolo,
     worktreeSubcommand: options.worktreeSubcommand,
     critiqueSubcommand: options.critiqueSubcommand,
+    etherSubcommand: options.etherSubcommand,
     opencodeSubcommand: options.opencodeSubcommand,
+    phaseSubcommand: options.phaseSubcommand,
+    leaseSubcommand: options.leaseSubcommand,
+    awaitCiSubcommand: options.awaitCiSubcommand,
     dryRun: options.dryRun,
     json: options.json
   });
   if (capabilityViolations.length > 0) {
     for (const line of capabilityViolations) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #612: `--mode` is scoped to `swarm` / `phase run` and must carry a
+  // valid execution mode. Refused before any adapter is constructed.
+  const modeViolations = validateModeFlagScope({
+    command: effectiveCommand,
+    phaseSubcommand: options.phaseSubcommand,
+    modeRequested: options.modeRequested,
+    mode: options.mode
+  });
+  if (modeViolations.length > 0) {
+    for (const line of modeViolations) {
       console.error(line);
     }
     return EXIT_CODE_FAILURE;
@@ -343,6 +428,130 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
   }
   if (migrationFlagViolations.length > 0 || migrationMissing.length > 0) {
     for (const line of [...migrationFlagViolations, ...migrationMissing]) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #574: triage-only flags never silently drop on other commands.
+  const triageFlagViolations = validateTriageFlagScope({
+    command: effectiveCommand,
+    flags: requestedTriageFlags(options)
+  });
+  if (triageFlagViolations.length > 0) {
+    for (const line of triageFlagViolations) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #575/#576: `--simple` is scoped to `status` and `next`.
+  const simpleViolations = validateSimpleFlagScope({
+    command: effectiveCommand,
+    simple: options.simple
+  });
+  if (simpleViolations.length > 0) {
+    for (const line of simpleViolations) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #593: `--out` is scoped to `phase prompt` and requires a value.
+  const outViolations = validateOutFlagScope({
+    command: effectiveCommand,
+    phaseSubcommand: options.phaseSubcommand,
+    outPathRequested: options.outPathRequested,
+    outPath: options.outPath
+  });
+  if (outViolations.length > 0) {
+    for (const line of outViolations) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #604: `--usage-file` is scoped to `usage` and a present-but-valueless
+  // flag is a loud refusal before any adapter is constructed.
+  const usageFileViolations = validateUsageFileScope({
+    command: effectiveCommand,
+    usageFileRequested: options.usageFileRequested
+  });
+  const usageFileMissing: string[] = [];
+  if (usageFileViolations.length === 0 && options.usageFileRequested && options.usageFile === null) {
+    usageFileMissing.push(
+      `✗ '${FLAG_USAGE_FILE}' was provided without a value. Nothing was changed; supply a usage file path (or '-').`
+    );
+  }
+  if (usageFileViolations.length > 0 || usageFileMissing.length > 0) {
+    for (const line of [...usageFileViolations, ...usageFileMissing]) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #609: ingest flags are scoped to `ingest`, `--no-ingest` to planning
+  // commands, and present-but-valueless value flags are refused loudly.
+  const ingestFlagViolations = validateIngestFlagScope({
+    command: effectiveCommand,
+    ingestSourceRequested: options.ingestSourceRequested,
+    ingestStatusRequested: options.ingestStatusRequested,
+    digestFileRequested: options.digestFileRequested,
+    noIngest: options.noIngest
+  });
+  const ingestValueViolations =
+    ingestFlagViolations.length === 0
+      ? validateIngestValueFlags({
+          ingestSourceRequested: options.ingestSourceRequested,
+          ingestSource: options.ingestSource,
+          ingestStatusRequested: options.ingestStatusRequested,
+          ingestStatus: options.ingestStatus,
+          digestFileRequested: options.digestFileRequested,
+          digestFile: options.digestFile
+        })
+      : [];
+  if (ingestFlagViolations.length > 0 || ingestValueViolations.length > 0) {
+    for (const line of [...ingestFlagViolations, ...ingestValueViolations]) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #610: INTERVIEW flags are scoped to `interview` / planning commands,
+  // and a present-but-valueless `--answers-file` is refused loudly.
+  const interviewFlagViolations = validateInterviewFlagScope({
+    command: effectiveCommand,
+    skipInterview: options.skipInterview,
+    answersFileRequested: options.answersFileRequested,
+    answersStdin: options.answersStdin
+  });
+  const interviewValueViolations =
+    interviewFlagViolations.length === 0
+      ? validateInterviewValueFlags({
+          answersFileRequested: options.answersFileRequested,
+          answersFile: options.answersFile
+        })
+      : [];
+  if (interviewFlagViolations.length > 0 || interviewValueViolations.length > 0) {
+    for (const line of [...interviewFlagViolations, ...interviewValueViolations]) {
+      console.error(line);
+    }
+    return EXIT_CODE_FAILURE;
+  }
+
+  // Issue #614: clean-room flags are scoped to task-executing commands, need
+  // both lists, and every present-but-valueless list flag is refused loudly.
+  const cleanRoomViolations = validateCleanRoomFlagScope({
+    command: effectiveCommand,
+    cleanRoom: options.cleanRoom,
+    cleanRoomAllowRequested: options.cleanRoomAllowRequested,
+    cleanRoomForbidRequested: options.cleanRoomForbidRequested,
+    allowedInputs: options.cleanRoomAllowedInputs,
+    forbiddenPaths: options.cleanRoomForbiddenPaths,
+    valuelessFlags: options.cleanRoomValuelessFlags
+  });
+  if (cleanRoomViolations.length > 0) {
+    for (const line of cleanRoomViolations) {
       console.error(line);
     }
     return EXIT_CODE_FAILURE;
@@ -411,13 +620,15 @@ export async function runCli(rawArgs: readonly string[] = process.argv.slice(2))
     lifecycleWorkspaceDir
   });
 
-  // Issue #269: `triage` is carved out because ROUTING is the subagent's job,
-  // and `halt` because the runner must be able to report quota. `review` is NOT
-  // carved out (issue #297): the dispatched reviewer only EMITS a verdict block,
-  // and the orchestrator — a root session, with no `AGY_SUBAGENT` marker — is
-  // the one that files it. A read-only agent must not hold a command that
-  // advances the checkpoint.
-  if (process.env.AGY_SUBAGENT === '1' && effectiveCommand !== COMMAND_TRIAGE && effectiveCommand !== COMMAND_HALT && (STATE_MUTATING_COMMANDS as readonly (string | null)[]).includes(effectiveCommand)) {
+  // Issue #574: triage carve-out covers read-only list mode, `propose`, and
+  // policy-permitted direct `<action>` only. `approve` and `--feedback` are
+  // root/operator-only (a subagent can never self-approve or fabricate an
+  // operator note). `halt` stays permitted so a runner can report quota.
+  const triageSubagentAllowed =
+    effectiveCommand === COMMAND_TRIAGE &&
+    !options.feedbackRequested &&
+    options.triageAction !== 'approve';
+  if (process.env.AGY_SUBAGENT === '1' && !triageSubagentAllowed && effectiveCommand !== COMMAND_HALT && (STATE_MUTATING_COMMANDS as readonly (string | null)[]).includes(effectiveCommand)) {
     console.error('Error: Execution blocked. Subagents are not permitted to mutate global pipeline state.');
     console.error(`Command '${effectiveCommand === null ? '(default)' : effectiveCommand}' violates the Zero Direct Root Mutation invariant.`);
     return EXIT_CODE_FAILURE;

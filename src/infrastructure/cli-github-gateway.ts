@@ -5,11 +5,11 @@
  * Strictly prefixes all invocations with `env GITHUB_TOKEN=''` to use the authenticated local keyring.
  */
 
-import { execSync, execFileSync } from 'child_process';
+import { execSync, execFileSync, spawnSync } from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
 import {
-  GitHubGateway,
+  VcsPlatformGateway,
   GitHubGatewayOptions,
   GitHubIssueData,
   GitHubComment,
@@ -23,6 +23,14 @@ import {
   FindPullRequestOptions,
   CreatePullRequestOptions,
   CreateLabelOptions,
+  GitHubCheckStatus,
+  GitHubCheckStatusOptions,
+  VcsFailedCheck,
+  VcsCheckLog,
+  GitHubMilestoneSummary,
+  ListPullRequestsOptions,
+  MergePullRequestOptions,
+  MergePullRequestResult,
   formatIssueForPrompt
 } from '../ports';
 import {
@@ -50,11 +58,42 @@ import {
   DISMISS_CONVERSATION_REPLY_REFERENCE,
   DISMISS_CONVERSATION_PERMALINK_TEMPLATE,
   DEFAULT_RELEASE_LABEL_COLOR,
+  DEFAULT_CI_LOG_MAX_BYTES,
+  isFailingCiConclusion,
+  truncate,
   shellQuote
 } from '../domain';
 
 /**
  * The severity classification of a single PR comment.
+ */
+/** The bounded timeout for a `gh pr checks` read (issue #575). */
+export const GH_CHECK_TIMEOUT_MS = 15000 as const;
+
+/** Bounded CI log read limits (issue #578). */
+export const GH_LOG_TIMEOUT_MS = 30000 as const;
+export const GH_LOG_MAX_BUFFER_BYTES = 1024 * 1024;
+export const GH_API_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
+
+/** Extracts a workflow run id from a GitHub Actions/details URL. */
+function deriveRunIdFromUrl(url: string | null | undefined): number | null {
+  if (typeof url !== 'string' || url.length === 0) return null;
+  for (const pattern of [/\/actions\/runs\/(\d+)/, /\/runs\/(\d+)/, /\/job\/(\d+)/]) {
+    const match = url.match(pattern);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Reads a PR's check buckets via `gh pr checks --json ...` (issue #575).
+ *
+ * `gh` exits non-zero when checks fail, so a parseable JSON array is accepted
+ * regardless of exit code; an unparseable payload, spawn error or timeout
+ * raises `GitHubContextError` naming `fetchCheckStatus` (never hangs).
  */
 export interface PrCommentClassification {
   readonly category: PRCommentCategory;
@@ -294,6 +333,15 @@ function formatArgvForError(args: readonly string[]): string {
 }
 
 /**
+ * True when `execFileSync` failed because stdout exceeded its maxBuffer.
+ */
+function isBufferOverflowError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  return code === 'ENOBUFS' || code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+}
+
+/**
  * Parses the payload of a paginated `gh api` call.
  *
  * `gh api --paginate` returns every page of a REST list endpoint. Depending on
@@ -357,8 +405,27 @@ export function parsePaginatedJsonArray(raw: string): unknown[] {
   return merged;
 }
 
+/**
+ * Builds the server-side `--jq` filter for the migration marker lookup.
+ *
+ * Only non-PR entries whose body is exactly the marker or starts with the
+ * marker followed by a newline are selected, and only `{number, body}` travels
+ * back over the wire. `JSON.stringify` produces a valid jq string literal, so
+ * arbitrary marker text cannot break out of the program.
+ */
+export function buildIssueMarkerJqFilter(marker: string): string {
+  const exact = JSON.stringify(marker);
+  const withNewline = JSON.stringify(`${marker}\n`);
+  return (
+    `[.[] | select(.pull_request == null) ` +
+    `| select(((.body // "") == ${exact}) or ((.body // "") | startswith(${withNewline}))) ` +
+    `| {number, body}]`
+  );
+}
 
-export class CliGitHubGateway implements GitHubGateway {
+export class CliGitHubGateway implements VcsPlatformGateway {
+  public readonly platform = 'github' as const;
+
   /**
    * Executes a `gh` command prefixed with `env GITHUB_TOKEN=''`.
    */
@@ -393,9 +460,17 @@ export class CliGitHubGateway implements GitHubGateway {
         cwd,
         encoding: 'utf8',
         stdio: ['pipe', 'pipe', 'pipe'],
+        maxBuffer: GH_API_MAX_BUFFER_BYTES,
         env: { ...process.env, GITHUB_TOKEN: '' }
       }).trim();
     } catch (err: unknown) {
+      if (isBufferOverflowError(err)) {
+        throw new GitHubContextError(
+          `runGhArgs: ${formatArgvForError(args)} (gh output exceeded the ${GH_API_MAX_BUFFER_BYTES}-byte buffer)`,
+          { cwd, maxBufferBytes: GH_API_MAX_BUFFER_BYTES },
+          err
+        );
+      }
       throw new GitHubContextError(`runGhArgs: ${formatArgvForError(args)}`, { cwd }, err);
     }
   }
@@ -568,7 +643,7 @@ export class CliGitHubGateway implements GitHubGateway {
 
     try {
       const jsonFields =
-        'number,title,body,state,baseRefName,headRefName,url,mergedAt,labels,mergeStateStatus,mergeable';
+        'number,title,body,state,baseRefName,headRefName,headRefOid,url,mergedAt,labels,mergeStateStatus,mergeable';
 
       const args: string[] = ['pr', 'list'];
       if (repo) args.push('--repo', repo);
@@ -595,6 +670,7 @@ export class CliGitHubGateway implements GitHubGateway {
         state?: string;
         baseRefName?: string;
         headRefName?: string;
+        headRefOid?: string;
         url?: string;
         mergedAt?: string | null;
         labels?: Array<{ name?: string } | string>;
@@ -664,6 +740,7 @@ export class CliGitHubGateway implements GitHubGateway {
         state: isMerged ? 'MERGED' : (pr.state || 'OPEN').toUpperCase(),
         baseRefName: pr.baseRefName || '',
         headRefName: pr.headRefName || '',
+        ...(pr.headRefOid ? { headRefOid: pr.headRefOid } : {}),
         url: pr.url || '',
         merged: isMerged,
         labels: prLabels,
@@ -1086,7 +1163,13 @@ export class CliGitHubGateway implements GitHubGateway {
     }
 
     const raw = this.runGhArgs(
-      ['api', `repos/${repo}/issues?state=all&per_page=100`, '--paginate'],
+      [
+        'api',
+        `repos/${repo}/issues?state=all&per_page=100`,
+        '--paginate',
+        '--jq',
+        buildIssueMarkerJqFilter(marker)
+      ],
       { cwd: options.cwd }
     );
     const entries = parsePaginatedJsonArray(raw) as Array<{
@@ -1184,6 +1267,563 @@ export class CliGitHubGateway implements GitHubGateway {
       body: (entry && entry.body) || '',
       createdAt: entry && entry.created_at
     }));
+  }
+
+  /**
+   * Reads the check statuses for a pull request (issue #575).
+   */
+  public fetchCheckStatus(
+    prNumber: number,
+    options: GitHubCheckStatusOptions = {}
+  ): GitHubCheckStatus[] {
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      return [];
+    }
+    const args: string[] = [
+      'pr',
+      'checks',
+      String(prNumber),
+      '--json',
+      'bucket,name,state,link,completedAt'
+    ];
+    if (options.requiredOnly === true) {
+      args.push('--required');
+    }
+    const result = spawnSync('gh', args, {
+      cwd: options.cwd,
+      encoding: 'utf8',
+      timeout: GH_CHECK_TIMEOUT_MS,
+      env: { ...process.env, GITHUB_TOKEN: '' }
+    });
+    if (result.error) {
+      throw new GitHubContextError(
+        `fetchCheckStatus #${prNumber}`,
+        { prNumber, cwd: options.cwd },
+        result.error
+      );
+    }
+    const stdout = (result.stdout || '').trim();
+    if (stdout.length > 0) {
+      try {
+        const parsed = JSON.parse(stdout);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter((entry) => entry && typeof entry === 'object')
+            .map((entry) => ({
+              name: typeof entry.name === 'string' ? entry.name : '',
+              state: typeof entry.state === 'string' ? entry.state : '',
+              bucket: typeof entry.bucket === 'string' ? entry.bucket.toLowerCase() : '',
+              ...(typeof entry.link === 'string' ? { link: entry.link } : {}),
+              ...(typeof entry.completedAt === 'string'
+                ? { completedAt: entry.completedAt }
+                : {})
+            }));
+        }
+      } catch {
+        // Fall through to the named error below.
+      }
+    }
+    const detail =
+      (result.stderr || '').trim() ||
+      (result.status !== null ? `gh pr checks exited ${result.status}` : 'gh pr checks failed');
+    throw new GitHubContextError(
+      `fetchCheckStatus #${prNumber}`,
+      { prNumber, cwd: options.cwd },
+      new Error(detail)
+    );
+  }
+
+  /**
+   * Reads the failing checks on the PR's CURRENT head SHA (issue #578).
+   *
+   * `gh pr view` measures the head SHA; the REST check-runs endpoint for that
+   * SHA is filtered to completed checks with `failure`, `timed_out` or
+   * `action_required`. Legacy commit statuses are merged best-effort. Every
+   * invocation is argv-only and bounded.
+   */
+  public fetchFailedChecks(
+    prNumber: number,
+    options: GitHubGatewayOptions = {}
+  ): VcsFailedCheck[] {
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      return [];
+    }
+    const cwd = options.cwd;
+    const repo = options.repo || this.getCurrentRepo(cwd);
+    if (!repo) {
+      throw new GitHubContextError(
+        `fetchFailedChecks #${prNumber}: repository could not be resolved`,
+        { prNumber, cwd }
+      );
+    }
+
+    const prResult = spawnSync(
+      'gh',
+      ['pr', 'view', String(prNumber), '--repo', repo, '--json', 'headRefOid'],
+      {
+        cwd,
+        encoding: 'utf8',
+        timeout: GH_CHECK_TIMEOUT_MS,
+        maxBuffer: GH_API_MAX_BUFFER_BYTES,
+        env: { ...process.env, GITHUB_TOKEN: '' }
+      }
+    );
+    if (prResult.error) {
+      throw new GitHubContextError(
+        `fetchFailedChecks #${prNumber} head lookup`,
+        { prNumber, cwd },
+        prResult.error
+      );
+    }
+    const prStdout = typeof prResult.stdout === 'string' ? prResult.stdout.trim() : '';
+    let headSha = '';
+    try {
+      const parsedPr = JSON.parse(prStdout) as { headRefOid?: unknown };
+      if (parsedPr && typeof parsedPr.headRefOid === 'string') {
+        headSha = parsedPr.headRefOid.trim();
+      }
+    } catch {
+      // Fall through to the named context error below.
+    }
+    if (!headSha) {
+      throw new GitHubContextError(
+        `fetchFailedChecks #${prNumber}: headRefOid missing or unparseable`,
+        { prNumber, cwd, status: prResult.status }
+      );
+    }
+
+    const runsResult = spawnSync(
+      'gh',
+      ['api', `repos/${repo}/commits/${headSha}/check-runs?per_page=100`],
+      {
+        cwd,
+        encoding: 'utf8',
+        timeout: GH_CHECK_TIMEOUT_MS,
+        maxBuffer: GH_API_MAX_BUFFER_BYTES,
+        env: { ...process.env, GITHUB_TOKEN: '' }
+      }
+    );
+    if (runsResult.error) {
+      throw new GitHubContextError(
+        `fetchFailedChecks #${prNumber} check-runs`,
+        { prNumber, cwd, headSha },
+        runsResult.error
+      );
+    }
+    const runsStdout = typeof runsResult.stdout === 'string' ? runsResult.stdout.trim() : '';
+    let rawRuns: unknown[];
+    try {
+      const parsed = JSON.parse(runsStdout) as { check_runs?: unknown };
+      if (!parsed || !Array.isArray(parsed.check_runs)) {
+        throw new Error('gh api check-runs did not return a check_runs array');
+      }
+      rawRuns = parsed.check_runs;
+    } catch (err: unknown) {
+      throw new GitHubContextError(
+        `fetchFailedChecks #${prNumber} check-runs parse`,
+        { prNumber, cwd, headSha },
+        err
+      );
+    }
+
+    const checks: VcsFailedCheck[] = [];
+    for (const raw of rawRuns) {
+      if (!raw || typeof raw !== 'object') continue;
+      const run = raw as Record<string, unknown>;
+      const status = typeof run.status === 'string' ? run.status.trim().toLowerCase() : '';
+      const conclusion =
+        typeof run.conclusion === 'string' ? run.conclusion.trim().toLowerCase() : '';
+      if (!isFailingCiConclusion(status, conclusion)) continue;
+
+      const detailsUrl =
+        typeof run.details_url === 'string' && run.details_url.trim().length > 0
+          ? run.details_url.trim()
+          : null;
+      const htmlUrl =
+        typeof run.html_url === 'string' && run.html_url.trim().length > 0
+          ? run.html_url.trim()
+          : null;
+      const url = detailsUrl ?? htmlUrl;
+      const name =
+        typeof run.name === 'string' && run.name.trim().length > 0
+          ? run.name.trim()
+          : '(unnamed)';
+      const checkRunId =
+        typeof run.id === 'number' && Number.isFinite(run.id) ? run.id : undefined;
+      const id =
+        checkRunId !== undefined
+          ? String(checkRunId)
+          : name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') ||
+            'check';
+      checks.push({
+        id,
+        ...(checkRunId !== undefined ? { checkRunId } : {}),
+        runId: deriveRunIdFromUrl(url),
+        name,
+        url,
+        status: 'completed',
+        conclusion,
+        headSha
+      });
+    }
+
+    // Best-effort legacy commit statuses: a failure here never drops check-runs.
+    try {
+      const statusResult = spawnSync(
+        'gh',
+        ['api', `repos/${repo}/commits/${headSha}/status`],
+        {
+          cwd,
+          encoding: 'utf8',
+          timeout: GH_CHECK_TIMEOUT_MS,
+          maxBuffer: GH_API_MAX_BUFFER_BYTES,
+          env: { ...process.env, GITHUB_TOKEN: '' }
+        }
+      );
+      if (!statusResult.error) {
+        const statusStdout =
+          typeof statusResult.stdout === 'string' ? statusResult.stdout.trim() : '';
+        if (statusStdout.length > 0) {
+          const parsed = JSON.parse(statusStdout) as { statuses?: unknown };
+          const statuses = Array.isArray(parsed?.statuses) ? parsed.statuses : [];
+          const seen = new Set(checks.map((check) => check.id));
+          for (const raw of statuses) {
+            if (!raw || typeof raw !== 'object') continue;
+            const entry = raw as Record<string, unknown>;
+            const state =
+              typeof entry.state === 'string' ? entry.state.trim().toLowerCase() : '';
+            if (state !== 'failure' && state !== 'error') continue;
+            const context =
+              typeof entry.context === 'string' && entry.context.trim().length > 0
+                ? entry.context.trim()
+                : '(unnamed)';
+            const slug =
+              context
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-+|-+$/g, '') || 'status';
+            const id = `status-${slug}`;
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const url =
+              typeof entry.target_url === 'string' && entry.target_url.trim().length > 0
+                ? entry.target_url.trim()
+                : null;
+            checks.push({
+              id,
+              runId: deriveRunIdFromUrl(url),
+              name: context,
+              url,
+              status: 'completed',
+              conclusion: 'failure',
+              headSha
+            });
+          }
+        }
+      }
+    } catch {
+      // Legacy commit statuses are best-effort only.
+    }
+
+    return checks;
+  }
+
+  /**
+   * Fetches a bounded failed Actions log for one check (issue #578).
+   *
+   * The workflow run id comes from `check.runId` or the check URL. Output is
+   * capped at `DEFAULT_CI_LOG_MAX_BYTES` characters.
+   */
+  public fetchCheckLog(
+    check: VcsFailedCheck,
+    options: GitHubGatewayOptions = {}
+  ): VcsCheckLog | null {
+    let runId: string | null =
+      typeof check.runId === 'number' && Number.isFinite(check.runId) && check.runId > 0
+        ? String(check.runId)
+        : null;
+    if (!runId) {
+      const derived = deriveRunIdFromUrl(check.url);
+      if (derived !== null) runId = String(derived);
+    }
+    if (!runId) return null;
+
+    const result = spawnSync('gh', ['run', 'view', runId, '--log-failed'], {
+      cwd: options.cwd,
+      encoding: 'utf8',
+      timeout: GH_LOG_TIMEOUT_MS,
+      maxBuffer: GH_LOG_MAX_BUFFER_BYTES,
+      env: { ...process.env, GITHUB_TOKEN: '' }
+    });
+    if (result.error) {
+      throw new GitHubContextError(
+        `fetchCheckLog run ${runId}`,
+        { checkId: check.id, cwd: options.cwd },
+        result.error
+      );
+    }
+    const raw = typeof result.stdout === 'string' ? result.stdout : '';
+    if (raw.trim().length === 0) {
+      return null;
+    }
+    const truncated = raw.length > DEFAULT_CI_LOG_MAX_BYTES;
+    const capped = truncate(raw, { max: DEFAULT_CI_LOG_MAX_BYTES, trim: false });
+    const log =
+      capped.length > DEFAULT_CI_LOG_MAX_BYTES
+        ? capped.slice(0, DEFAULT_CI_LOG_MAX_BYTES)
+        : capped;
+    return {
+      log,
+      truncated,
+      bytes: Buffer.byteLength(log, 'utf8')
+    };
+  }
+
+  /** Lists milestone summaries (number + title) for phase orchestration (issue #593). */
+  public listMilestoneSummaries(
+    options: GitHubGatewayOptions = {}
+  ): readonly GitHubMilestoneSummary[] {
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('listMilestoneSummaries: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+    const raw = this.runGhArgs(
+      ['api', `repos/${repo}/milestones?state=all&per_page=100`, '--paginate'],
+      { cwd: options.cwd }
+    );
+    const entries = parsePaginatedJsonArray(raw) as Array<{ number?: number; title?: string }>;
+    return entries
+      .filter(
+        (entry) =>
+          entry &&
+          typeof entry.number === 'number' &&
+          typeof entry.title === 'string' &&
+          entry.title.length > 0
+      )
+      .map((entry) => ({ number: entry.number as number, title: entry.title as string }));
+  }
+
+  /** Lists every issue in a milestone (issue #593). */
+  public listMilestoneIssues(
+    milestoneTitle: string,
+    options: GitHubGatewayOptions = {}
+  ): readonly GitHubIssueData[] {
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('listMilestoneIssues: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+    const raw = this.runGhArgs(
+      [
+        'issue',
+        'list',
+        '--repo',
+        repo,
+        '--milestone',
+        milestoneTitle,
+        '--state',
+        'all',
+        '--limit',
+        '1000',
+        '--json',
+        'number,title,body,state,labels,milestone,comments'
+      ],
+      { cwd: options.cwd }
+    );
+    const parsed = JSON.parse(raw) as Array<{
+      number?: number;
+      title?: string;
+      body?: string;
+      state?: string;
+      labels?: Array<{ name?: string } | string>;
+      milestone?: { title?: string } | null;
+      comments?: Array<{ author?: { login?: string }; body?: string; createdAt?: string }>;
+    }>;
+    if (!Array.isArray(parsed)) {
+      throw new GitHubContextError('listMilestoneIssues: gh issue list did not return a JSON array', {
+        cwd: options.cwd
+      });
+    }
+    return parsed.map((entry) => ({
+      repo,
+      number: typeof entry.number === 'number' ? entry.number : 0,
+      title: entry.title || '',
+      body: entry.body || '',
+      ...(typeof entry.state === 'string' && entry.state.trim().length > 0
+        ? { state: entry.state.trim().toUpperCase() }
+        : {}),
+      labels: (entry.labels || [])
+        .map((label) => (typeof label === 'string' ? label : label.name || ''))
+        .filter((label) => label.length > 0),
+      comments: (entry.comments || []).map((comment) => ({
+        author: (comment.author && comment.author.login) || 'unknown',
+        body: comment.body || '',
+        createdAt: comment.createdAt
+      })),
+      ...(entry.milestone?.title ? { milestone: { title: entry.milestone.title } } : {})
+    }));
+  }
+
+  private mapRawPullRequest(pr: {
+    number?: number;
+    title?: string;
+    body?: string;
+    state?: string;
+    baseRefName?: string;
+    headRefName?: string;
+    headRefOid?: string;
+    url?: string;
+    mergedAt?: string | null;
+    labels?: Array<{ name?: string } | string>;
+    mergeStateStatus?: string;
+    mergeable?: string;
+    mergeCommit?: { oid?: string } | null;
+  }): GitHubPullRequestData {
+    const labels = (pr.labels || []).map((l) => (typeof l === 'string' ? l : l.name || ''));
+    const isMerged = Boolean(pr.mergedAt || (pr.state || '').toUpperCase() === 'MERGED');
+    const mergeCommitSha =
+      pr.mergeCommit && typeof pr.mergeCommit.oid === 'string' && pr.mergeCommit.oid.trim().length > 0
+        ? pr.mergeCommit.oid.trim()
+        : undefined;
+    return {
+      number: pr.number || 0,
+      title: pr.title || '',
+      body: pr.body || '',
+      state: isMerged ? 'MERGED' : (pr.state || 'OPEN').toUpperCase(),
+      baseRefName: pr.baseRefName || '',
+      headRefName: pr.headRefName || '',
+      ...(pr.headRefOid ? { headRefOid: pr.headRefOid } : {}),
+      url: pr.url || '',
+      merged: isMerged,
+      labels,
+      ...(pr.mergeStateStatus ? { mergeStateStatus: pr.mergeStateStatus } : {}),
+      ...(pr.mergeable ? { mergeable: pr.mergeable } : {}),
+      ...(mergeCommitSha ? { mergeCommitSha } : {})
+    };
+  }
+
+  /** Lists PR candidates, preserving ambiguity for the caller to refuse (issue #593). */
+  public listPullRequests(
+    options: ListPullRequestsOptions
+  ): readonly GitHubPullRequestData[] {
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('listPullRequests: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+    const args: string[] = [
+      'pr',
+      'list',
+      '--repo',
+      repo,
+      '--state',
+      options.state || 'all',
+      '--limit',
+      '100',
+      '--json',
+      'number,title,body,state,baseRefName,headRefName,headRefOid,url,mergedAt,labels,mergeStateStatus,mergeable,mergeCommit'
+    ];
+    if (options.headBranch) args.push('--head', options.headBranch);
+    const raw = this.runGhArgs(args, { cwd: options.cwd });
+    const parsed = JSON.parse(raw) as Array<Parameters<CliGitHubGateway['mapRawPullRequest']>[0]>;
+    if (!Array.isArray(parsed)) {
+      throw new GitHubContextError('listPullRequests: gh pr list did not return a JSON array', {
+        cwd: options.cwd
+      });
+    }
+    const mapped = parsed.map((pr) => this.mapRawPullRequest(pr));
+    return options.baseBranch
+      ? mapped.filter((pr) => pr.baseRefName === options.baseBranch)
+      : mapped;
+  }
+
+  /** Fetches one PR by number including its merge commit SHA (issue #593). */
+  public fetchPullRequestByNumber(
+    prNumber: number,
+    options: GitHubGatewayOptions = {}
+  ): GitHubPullRequestData | null {
+    if (!Number.isInteger(prNumber) || prNumber <= 0) return null;
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('fetchPullRequestByNumber: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+    const raw = this.runGhArgs(
+      [
+        'pr',
+        'view',
+        String(prNumber),
+        '--repo',
+        repo,
+        '--json',
+        'number,title,body,state,baseRefName,headRefName,headRefOid,url,mergedAt,labels,mergeStateStatus,mergeable,mergeCommit'
+      ],
+      { cwd: options.cwd }
+    );
+    const parsed = JSON.parse(raw) as Parameters<CliGitHubGateway['mapRawPullRequest']>[0] | null;
+    if (!parsed) return null;
+    return this.mapRawPullRequest(parsed);
+  }
+
+  /** Merges a PR at the expected head SHA with the configured method (issue #593). */
+  public mergePullRequest(options: MergePullRequestOptions): MergePullRequestResult {
+    if (!options || !Number.isInteger(options.prNumber) || options.prNumber <= 0) {
+      throw new GitHubContextError('mergePullRequest: invalid prNumber', { options });
+    }
+    if (!['merge', 'squash', 'rebase'].includes(options.method)) {
+      throw new GitHubContextError('mergePullRequest: invalid merge method', { options });
+    }
+    if (typeof options.expectedHeadOid !== 'string' || options.expectedHeadOid.trim().length === 0) {
+      throw new GitHubContextError('mergePullRequest: expectedHeadOid is required', { options });
+    }
+    const repo = options.repo || this.getCurrentRepo(options.cwd);
+    if (!repo) {
+      throw new GitHubContextError('mergePullRequest: repository could not be resolved', {
+        cwd: options.cwd
+      });
+    }
+    const methodFlag =
+      options.method === 'squash' ? '--squash' : options.method === 'rebase' ? '--rebase' : '--merge';
+    this.runGhArgs(
+      [
+        'pr',
+        'merge',
+        String(options.prNumber),
+        '--repo',
+        repo,
+        methodFlag,
+        '--match-head-commit',
+        options.expectedHeadOid
+      ],
+      { cwd: options.cwd }
+    );
+    const pullRequest = this.fetchPullRequestByNumber(options.prNumber, { cwd: options.cwd, repo });
+    if (!pullRequest) {
+      throw new GitHubContextError('mergePullRequest: merged PR could not be re-read', {
+        prNumber: options.prNumber
+      });
+    }
+    const mergeCommitSha =
+      pullRequest.mergeCommitSha && pullRequest.mergeCommitSha.length > 0
+        ? pullRequest.mergeCommitSha
+        : null;
+    if (!mergeCommitSha) {
+      throw new GitHubContextError('mergePullRequest: merge commit SHA was not reported by gh', {
+        prNumber: options.prNumber
+      });
+    }
+    if (pullRequest.state !== 'MERGED') {
+      throw new GitHubContextError(
+        `mergePullRequest: PR #${options.prNumber} reported state '${pullRequest.state}' after merge`,
+        { prNumber: options.prNumber }
+      );
+    }
+    return { merged: true, mergeCommitSha, pullRequest };
   }
 
   public static formatIssueForPrompt(issueData: GitHubIssueData | null): string {

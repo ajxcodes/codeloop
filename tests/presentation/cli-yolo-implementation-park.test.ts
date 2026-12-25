@@ -679,7 +679,8 @@ describe('the CLI VACUOUS refusal (issue #259)', () => {
         '--title',
         'repro task',
         '--type',
-        'implementation'
+        'implementation',
+        '--skip-interview'
       ]);
       assert.strictEqual(
         planned.code,

@@ -246,7 +246,7 @@ describe('Skill <-> CLI command contract (issue #269)', () => {
       if (token.startsWith('<') || token.startsWith('-')) {
         continue;
       }
-      const allowed = family === 'triage' ? TRIAGE_DISPOSITION_ACTIONS : WORKTREE_SUBCOMMANDS;
+      const allowed = family === 'triage' ? [...TRIAGE_DISPOSITION_ACTIONS, 'propose', 'approve'] : WORKTREE_SUBCOMMANDS;
       assert.ok(
         allowed.includes(token),
         `SKILL.md documents \`codeloop ${family} ${token}\`, which is not in the ${family} vocabulary`

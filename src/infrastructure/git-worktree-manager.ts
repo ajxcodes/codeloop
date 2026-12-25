@@ -57,6 +57,9 @@ type WorkTreeProbeAnswer =
 
 export class GitWorktreeManager implements WorktreeManagerPort {
   private readonly commandExecutor: CommandExecutorPort;
+  private readonly packageName: string | null;
+  private readonly packagePath: string | null;
+  private readonly defaultWorktreesDir: string;
 
   /**
    * One git call, two answers. `--is-inside-work-tree` prints `true`/`false`
@@ -66,8 +69,33 @@ export class GitWorktreeManager implements WorktreeManagerPort {
   private static readonly WORK_TREE_PROBE =
     'git rev-parse --is-inside-work-tree --is-bare-repository';
 
-  constructor(commandExecutor?: CommandExecutorPort) {
+  constructor(
+    commandExecutor?: CommandExecutorPort,
+    options: {
+      packageName?: string | null;
+      packagePath?: string | null;
+      worktreesDir?: string | null;
+    } = {}
+  ) {
     this.commandExecutor = commandExecutor || new ProcessCommandExecutor();
+    const pkgName = typeof options.packageName === 'string' ? options.packageName.trim() : '';
+    this.packageName = pkgName || null;
+    const pkgPath = typeof options.packagePath === 'string' ? options.packagePath.trim() : '';
+    this.packagePath = pkgPath || null;
+    const explicitWorktreesDir =
+      typeof options.worktreesDir === 'string' ? options.worktreesDir.trim() : '';
+    this.defaultWorktreesDir =
+      explicitWorktreesDir ||
+      (this.packageName ? path.posix.join(DEFAULT_WORKTREES_DIR, this.packageName) : DEFAULT_WORKTREES_DIR);
+  }
+
+  private escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  /** The default worktrees directory including the package scope, when configured. */
+  public getDefaultWorktreesDir(): string {
+    return this.defaultWorktreesDir;
   }
 
   /**
@@ -133,7 +161,7 @@ export class GitWorktreeManager implements WorktreeManagerPort {
     worktreesDir?: string
   ): Promise<string> {
     const segment = String(taskId ?? '').trim();
-    const targetWorktreesDir = worktreesDir || DEFAULT_WORKTREES_DIR;
+    const targetWorktreesDir = worktreesDir || this.defaultWorktreesDir;
 
     if (!segment) {
       throw new ValidationError(
@@ -198,6 +226,18 @@ export class GitWorktreeManager implements WorktreeManagerPort {
         targetWorktreesDir,
         `worktreesDir must stay inside the repository root '${root}', got '${targetWorktreesDir}'.`
       );
+    }
+
+    if (this.packageName) {
+      const expectedWorktreesDir = path.posix.join(DEFAULT_WORKTREES_DIR, this.packageName);
+      const normalizedRelative = worktreesRelative.split(path.sep).join('/');
+      if (normalizedRelative !== expectedWorktreesDir) {
+        throw new ValidationError(
+          'worktreesDir',
+          targetWorktreesDir,
+          `Package-scoped worktreesDir must be '${expectedWorktreesDir}', got '${targetWorktreesDir}'.`
+        );
+      }
     }
 
     const candidate = path.resolve(worktreesRoot, segment);
@@ -274,7 +314,27 @@ export class GitWorktreeManager implements WorktreeManagerPort {
     slug?: string | null,
     prefix: string = DEFAULT_TASK_BRANCH_PREFIX
   ): string {
+    if (this.packageName) {
+      const cleanId = String(taskId).trim();
+      const cleanSlug = slug ? WorktreeDescriptor.slugify(slug) : '';
+      const suffix = cleanSlug
+        ? `${cleanId}-${this.packageName}-${cleanSlug}`
+        : `${cleanId}-${this.packageName}`;
+      return `${prefix}${suffix}`;
+    }
     return WorktreeDescriptor.formatBranchName(taskId, slug || undefined, prefix);
+  }
+
+  /** Branch-reuse search pattern; narrowed to the package-qualified form when scoped. */
+  private branchReusePattern(taskId: string): RegExp {
+    const escapedId = this.escapeRegExp(taskId);
+    if (this.packageName) {
+      return new RegExp(
+        `^(?:task|fix)/${escapedId}-${this.escapeRegExp(this.packageName)}(?:-[a-z0-9_-]+)?$`,
+        'i'
+      );
+    }
+    return new RegExp(`^(task|fix)/${escapedId}([-_/]|$)`, 'i');
   }
 
   /**
@@ -497,7 +557,11 @@ export class GitWorktreeManager implements WorktreeManagerPort {
         : '';
 
     const branch = this.resolveTaskBranchName(taskId, slug, options.branchPrefix);
-    const worktreePath = await this.resolveTaskWorktreePath(workspace, taskId, options.worktreesDir);
+    const worktreePath = await this.resolveTaskWorktreePath(
+      workspace,
+      taskId,
+      options.worktreesDir || this.defaultWorktreesDir
+    );
 
     // 1. Ensure .worktrees and .agyloop are ignored in root repo
     await this.ensureGitIgnore({ workspaceDir: workspace, entry: '.worktrees' });
@@ -550,7 +614,7 @@ export class GitWorktreeManager implements WorktreeManagerPort {
 
     try {
       const existingBranches = await this.listBranches({ workspaceDir: workspace, remote: false });
-      const branchPattern = new RegExp(`^(task|fix)/${taskId}([-_/]|$)`, 'i');
+      const branchPattern = this.branchReusePattern(taskId);
       const matched = existingBranches.find((b) => branchPattern.test(b));
       if (matched) {
         targetBranch = matched;
@@ -968,6 +1032,14 @@ export class GitWorktreeManager implements WorktreeManagerPort {
     const worktreesDir = path.resolve(resolvedRoot, DEFAULT_WORKTREES_DIR);
     const insideWorktrees = isPathInsideRoot(resolvedTarget, worktreesDir);
 
+    if (isSamePath(resolvedTarget, worktreesDir)) {
+      throw new WorktreeCleanupError(
+        'removeWorktree',
+        `Refusing to remove '${rawTarget}': it is the worktrees container directory, not a task worktree.`,
+        { worktreePath: rawTarget }
+      );
+    }
+
     // 1. Issue #247 (S3): refuse the repository root — and any path that CONTAINS the
     // repository root — BEFORE any side effect (no symlink unlink, no git call,
     // no rmSync). Resolve-normalized equality/containment only, never stem matching.
@@ -1338,26 +1410,59 @@ export class GitWorktreeManager implements WorktreeManagerPort {
     if (fs.existsSync(worktreesDir)) {
       const entries = fs.readdirSync(worktreesDir, { withFileTypes: true });
       const activeWorktrees = await this.listWorktrees({ workspaceDir: workspace });
-      const activePaths = new Set(activeWorktrees.map((wt) => wt.worktreePath));
+      const activePaths = new Set(activeWorktrees.map((wt) => path.resolve(wt.worktreePath)));
+      const resolvedWorktreesDir = path.resolve(worktreesDir);
+
+      // Package containers currently hosting an active worktree at depth 2
+      // (`.worktrees/<package>/<task>`): they must be traversed, never deleted.
+      const packageContainers = new Set<string>();
+      for (const activePath of activePaths) {
+        const relative = path.relative(resolvedWorktreesDir, activePath);
+        if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+          continue;
+        }
+        const segments = relative.split(path.sep);
+        if (segments.length >= 2) {
+          packageContainers.add(segments[0]);
+        }
+      }
+
+      const removeOrCount = (targetPath: string): void => {
+        if (dryRun) {
+          cleaned++;
+          return;
+        }
+        try {
+          fs.rmSync(targetPath, { recursive: true, force: true });
+          cleaned++;
+        } catch {
+          // Ignore failure on deletion
+        }
+      };
 
       for (const entry of entries) {
-        if (entry.isDirectory()) {
-          const fullPath = path.join(worktreesDir, entry.name);
-          if (!activePaths.has(fullPath)) {
-            // A dry run COUNTS the orphan it would remove — it never calls
-            // `rmSync`, so the directory survives (#248 AC-248.6).
-            if (dryRun) {
-              cleaned++;
-              continue;
-            }
-            try {
-              fs.rmSync(fullPath, { recursive: true, force: true });
-              cleaned++;
-            } catch {
-              // Ignore failure on deletion
-            }
+        if (!entry.isDirectory()) continue;
+        const fullPath = path.join(worktreesDir, entry.name);
+        const resolvedFull = path.resolve(fullPath);
+        if (activePaths.has(resolvedFull)) continue;
+
+        if (packageContainers.has(entry.name)) {
+          let children: fs.Dirent[];
+          try {
+            children = fs.readdirSync(resolvedFull, { withFileTypes: true });
+          } catch {
+            children = [];
           }
+          for (const child of children) {
+            if (!child.isDirectory()) continue;
+            const childPath = path.join(resolvedFull, child.name);
+            if (activePaths.has(path.resolve(childPath))) continue;
+            removeOrCount(childPath);
+          }
+          continue;
         }
+
+        removeOrCount(resolvedFull);
       }
     }
 
@@ -1841,6 +1946,10 @@ export class GitWorktreeManager implements WorktreeManagerPort {
   }
 
   private linkCodeloopStateIfPresent(workspace: string, worktreePath: string): void {
+    // Package-scoped state lives at the main package directory
+    // (`<mainRoot>/<packagePath>/.agyloop`), so the legacy root `.agyloop`
+    // symlink is deliberately skipped in package mode.
+    if (this.packageName) return;
     try {
       const rootCodeloop = path.join(workspace, DEFAULT_STATE_DIR);
       const targetCodeloop = path.join(worktreePath, DEFAULT_STATE_DIR);
